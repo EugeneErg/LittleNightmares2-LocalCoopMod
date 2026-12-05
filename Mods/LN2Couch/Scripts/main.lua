@@ -3,7 +3,11 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.41"
+local VERSION = "v6.42"
+-- v6.42: v6.41 вернул сараю «видим», но игра всё равно выгрузила его (лог: LVs→--s — не загружен, хотя «видим»):
+-- мод смотрел только флаг «видим». Теперь держит и «загружен» (bShouldBeLoaded, +0x150) каждый такт, и пишет
+-- каждое изменение состояния удерживаемой части уровня по кадрам (видно, перебивает ли игра). Слушатель Моно для фона
+-- ищется как в listenerTick (AkComponent «DefaultListener» у менеджера камеры игрока 1).
 -- v6.41: 1) ШЕСТАЯ ПАДАЛА СКВОЗЬ ПОЛ САРАЯ. Игра грузит части уровня по зоне подгрузки, куда последним вошёл
 -- Моно: Моно зашёл на чердак — игра выгрузила сарай (LVL_GC_161_Shed LVs→--), хотя там стояла Шестая. Теперь
 -- части уровня, нужные Шестой там, где она стоит (её зоны подгрузки), мод возвращает сразу после решения игры
@@ -2201,6 +2205,19 @@ function skeepReleaseAll(why)
   SKEEP.forced = {}
   if #names > 0 then log("подгрузка: отпускаю части уровня, что держал для Шестой (%s): %s", why, table.concat(names, ", ")) end
 end
+-- след удерживаемых частей уровня: каждое изменение (флаги «загрузить/показать», загружена/видна) с кадром
+function skeepTrace(n, lv, fromHook)
+  SKEEP.tr = SKEEP.tr or {}
+  local st = "?"
+  pcall(function()
+    st = (lv.bShouldBeLoaded and "sL" or "--") .. (lv.bShouldBeVisible and "sV" or "--") .. " " .. (lv:IsLevelLoaded() and "L" or "-") .. (lv:IsLevelVisible() and "V" or "-")
+  end)
+  if SKEEP.tr[n] ~= st then
+    SKEEP.trN = (SKEEP.trN or 0) + 1
+    if SKEEP.trN <= 200 then log("подгрузка-след: %s %s → %s (кадр %d%s)", n, SKEEP.tr[n] or "нов", st, S.frames, fromHook and ", после зоны" or "") end
+    SKEEP.tr[n] = st
+  end
+end
 function streamKeepTick(fromHook)
   if not STREAM_KEEP then return end
   if not posCoopOn() then
@@ -2217,16 +2234,25 @@ function streamKeepTick(fromHook)
     return
   end
   if S.frames < SKEEP.pauseUntil then return end
+  if not SKEEP.saidHook then SKEEP.saidHook = true; log("подгрузка: перехват зон подгрузки — %s", table.concat(SKEEP.hookRes or {}, ", ")) end
   local need = hvwCloneNeeds()
   for n in pairs(need) do
     local fb = SKEEP.fight[n]
     if not (fb and fb.hold and S.frames < fb.hold) then
       local lv = skeepLevel(n)
       if lv then
-        local V = true; pcall(function() V = lv.bShouldBeVisible end)
-        if V == false then
+        local V, SL = true, true
+        pcall(function() V = lv.bShouldBeVisible end)
+        pcall(function() SL = lv.bShouldBeLoaded end)
+        skeepTrace(n, lv, fromHook)
+        if V == false or SL == false then
           local L = false; pcall(function() L = lv:IsLevelLoaded() end)
-          pcall(function() lv:SetShouldBeLoaded(true); lv:SetShouldBeVisible(true) end)
+          local e1, e2 = "ok", "ok"
+          local ok1, r1 = pcall(function() lv:SetShouldBeLoaded(true) end); if not ok1 then e1 = tostring(r1):sub(1, 80) end
+          local ok2, r2 = pcall(function() lv:SetShouldBeVisible(true) end); if not ok2 then e2 = tostring(r2):sub(1, 80) end
+          if not ok1 then pcall(function() lv.bShouldBeLoaded = true end) end
+          local after = "?"; pcall(function() after = tostring(lv.bShouldBeLoaded) .. "/" .. tostring(lv.bShouldBeVisible) end)
+          if SKEEP.logN < 40 then log("подгрузка: %s — было загр=%s вид=%s; SetShouldBeLoaded %s, SetShouldBeVisible %s, стало %s", n, tostring(SL), tostring(V), e1, e2, after) end
           if not SKEEP.forced[n] then SKEEP.forced[n] = { wasLoaded = L, at = S.frames } else SKEEP.forced[n].at = S.frames end
           fb = fb or { n = 0, t0 = S.frames }; SKEEP.fight[n] = fb
           if S.frames - fb.t0 > 300 then fb.n = 0; fb.t0 = S.frames end
@@ -2253,12 +2279,15 @@ end
 pcall(function()
   RegisterLoadMapPreHook(function() SKEEP.forced = {}; SKEEP.lv = {}; SKEEP.fight = {}; SKEEP.pauseUntil = 0 end)
 end)
+SKEEP.hookRes = {}
 for _, fn in ipairs({ "OnBeginOverlap", "OnEndOverlap" }) do
-  pcall(function()
+  local ok, err = pcall(function()
     RegisterHook("/Script/Helios.HeliosStreamingVolume:" .. fn, function() end, function()
+      SKEEP.hookN = (SKEEP.hookN or 0) + 1
       if STREAM_KEEP and S.coop then pcall(streamKeepTick, true) end
     end)
   end)
+  SKEEP.hookRes[#SKEEP.hookRes + 1] = fn .. ":" .. (ok and "есть" or tostring(err):sub(1, 100))
 end
 
 -- v6.41: ФОН ЛОКАЦИИ И МУЗЫКА — ТОЛЬКО СЛУШАТЕЛЮ МОНО, пока есть второй слушатель
@@ -2266,16 +2295,15 @@ AMB = AMB or { set = {}, said = {} }
 function ambMonoListener()
   local pcm = nil; pcall(function() pcm = S.pc1.PlayerCameraManager end)
   if not valid(pcm) then return nil end
-  local cls = StaticFindObject("/Script/AkAudio.AkComponent")
-  local arr = nil
-  pcall(function() arr = pcm:K2_GetComponentsByClass(cls) end)
-  if not arr then pcall(function() arr = pcm:GetComponentsByClass(cls) end) end
   local found = nil
-  pcall(function()
-    local function chk(c) if valid(c) and not (LS2.comp and addrOf(c) == addrOf(LS2.comp)) then found = found or c end end
-    if type(arr) == "table" then for _, c in ipairs(arr) do chk(c) end
-    else for i = 1, arr:GetArrayNum() do chk(arr[i]) end end
-  end)
+  for _, c in ipairs(FAO_RAW("AkComponent") or {}) do
+    pcall(function()
+      if found or not valid(c) then return end
+      if LS2.comp and addrOf(c) == addrOf(LS2.comp) then return end
+      if c:GetFName():ToString() ~= "DefaultListener" then return end
+      if addrOf(c:GetOwner()) == addrOf(pcm) then found = c end
+    end)
+  end
   return found
 end
 function ambRestore(why)
@@ -2290,7 +2318,8 @@ function ambListenerTick()
   if not active then if next(AMB.set) then ambRestore("второго слушателя нет") end; return end
   local lib = StaticFindObject("/Script/Helios.Default__AudioSystemsBlueprintLibrary")
   if not valid(lib) then return end
-  local ml = ambMonoListener()
+  local ml = (AMB.mlObj and valid(AMB.mlObj) and AMB.ml == addrOf(AMB.mlObj)) and AMB.mlObj or ambMonoListener()
+  AMB.mlObj = ml
   if not ml then
     if not AMB.said.noL then AMB.said.noL = true; log("звук: слушатель Моно на камере игрока 1 не найден — фон не трогаю") end
     return

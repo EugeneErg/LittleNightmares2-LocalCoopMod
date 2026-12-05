@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.71"
+local VERSION = "v6.72"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17726,14 +17726,17 @@ function heroSpawnGuard(G, pawn, who)
   local a = addrOf(pawn)
   if G.cur ~= a then
     G.cur, G.at, G.done, G.okN, G.names, G.namesAt = a, S.frames, false, 0, nil, -999
-    pcall(function() pawn.CharacterMovement:DisableMovement() end)
     pcall(function() local l = pawn:K2_GetActorLocation(); G.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
+    G.cm = nil; pcall(function() G.cm = pawn.CharacterMovement end)
     log("появление: %s появился(ась) — стоит, пока не загрузится пол у места", who)
     CJT.untilF = S.frames + 900; CJT.last = {}
   end
   if G.done then return end
-  -- место могли поправить (точка игры, запись позиций) — берём текущее, пока не сдвинулся вниз
-  pcall(function() local l = pawn:K2_GetActorLocation(); if G.loc and (math.abs(l.X - G.loc.X) > 50 or math.abs(l.Y - G.loc.Y) > 50 or l.Z > G.loc.Z + 5) then G.loc = { X = l.X, Y = l.Y, Z = l.Z }; G.names = nil; G.okN = 0 end end)
+  -- v6.72: держим каждый кадр и жёстко: движение героя не тикает (нет силы тяжести), режим «нет движения».
+  -- В v6.71 Моно всё равно упал: игра (сон/пробуждение на точке) возвращала режим «падение» между нашими тактами
+  pcall(function() G.cm:DisableMovement(); G.cm:SetComponentTickEnabled(false); G.cm.Velocity = { X = 0, Y = 0, Z = 0 } end)
+  -- место могли поправить (точка игры переносит героя) — только скачок (>2 м), не падение
+  pcall(function() local l = pawn:K2_GetActorLocation(); if G.loc and (math.abs(l.X - G.loc.X) > 200 or math.abs(l.Y - G.loc.Y) > 200 or l.Z > G.loc.Z + 50) then G.loc = { X = l.X, Y = l.Y, Z = l.Z }; G.names = nil; G.okN = 0 end end)
   if not G.names or S.frames - G.namesAt > 30 then
     local list, how = volsAtPoint(G.loc, pawn); G.names = list; G.namesAt = S.frames
     local sig = table.concat(list, ",")
@@ -17755,13 +17758,14 @@ function heroSpawnGuard(G, pawn, who)
   if missing or #G.names == 0 then G.okN = 0 else G.okN = G.okN + 1 end
   local late = S.frames - G.at > 450 or (#G.names == 0 and S.frames - G.at > 60)
   if G.okN >= 3 or late then
-    pcall(function() pawn.CharacterMovement:SetMovementMode(1, 0) end)
+    pcall(function() G.cm:SetComponentTickEnabled(true); G.cm:SetMovementMode(1, 0) end)
     G.done = true
     log("появление: пол у места (%s) %s — отпускаю (%.1f с, частей %d)", who, late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - G.at) / 30, #G.names)
   end
 end
 function sixSpawnGuard()
-  if S.frames % 2 ~= 0 then return end
+  -- стражи уже отпустили — новых героев ищем раз в 3 такта (поиск по всем объектам не каждый кадр)
+  if HSG.six.done ~= false and HSG.mono.done ~= false and S.frames % 3 ~= 0 then return end
   local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
   heroSpawnGuard(HSG.six, six, "Шестая")
   local mono = nil

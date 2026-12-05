@@ -3,7 +3,9 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.57"
+local VERSION = "v6.58"
+-- v6.58: чёрный экран при появлении выключен (CURTAIN_BLACK = false) — и занавес v6.50, и затемнение v5.91, пока Моно
+-- ждёт клона: игрок проверяет, видна ли подмена. Отсчёт «идёт появление» (CURT.on) для подмены без ожидания остаётся.
 -- v6.57: ЗАГРУЗКА — подмена сразу, без ожидания. После загрузки клон ждал, пока настоящая Шестая «освободится»:
 -- вступительные анимации точки (SleepIdle → WakeUp, ~6 с) и «не на земле» (пол ещё грузится; с v6.52 — ещё и
 -- выключенное мной движение спрятанной Шестой). Настоящая Шестая при игре вдвоём и так спрятана с появления — пока
@@ -2588,7 +2590,9 @@ function curtainCams()
   end
   return t
 end
+CURTAIN_BLACK = false
 function curtainSet(v)
+  if not CURTAIN_BLACK then return end
   for _, cm in ipairs(curtainCams()) do pcall(function() cm:SetManualCameraFade(v, { R = 0, G = 0, B = 0, A = 1 }, false) end) end
 end
 function curtainReady()
@@ -2616,7 +2620,7 @@ function curtainTick()
     CURT.fade = CURT.fade - 1 / 15
     if CURT.fade <= 0 then
       CURT.fade = nil
-      for _, cm in ipairs(curtainCams()) do pcall(function() cm:SetManualCameraFade(0.0, { R = 0, G = 0, B = 0, A = 1 }, false); cm:StopCameraFade() end) end
+      if CURTAIN_BLACK then for _, cm in ipairs(curtainCams()) do pcall(function() cm:SetManualCameraFade(0.0, { R = 0, G = 0, B = 0, A = 1 }, false); cm:StopCameraFade() end) end end
     else curtainSet(CURT.fade) end
     return
   end
@@ -17296,6 +17300,7 @@ end
 -- v5.86: возврат к контрольной точке — уровень не перезагружается, Моно тот же; переносим его сами
 -- v5.91: чёрный экран, пока расстановка не закончена
 function posBlackHold(on)
+  if not CURTAIN_BLACK then return end
   local cm = nil; pcall(function() cm = S.pc1.PlayerCameraManager end)
   if not valid(cm) then pcall(function() local pc = FindFirstOf("BP_PlayerPawnController_C"); cm = pc.PlayerCameraManager end) end
   if not valid(cm) then return end

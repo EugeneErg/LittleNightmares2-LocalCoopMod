@@ -3,7 +3,10 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.45"
+local VERSION = "v6.46"
+-- v6.46: разведка v6.45 (перехваты SetScalarParameterValue и др. движковых функций) роняла игру внутри UE4SS
+-- (чтение 0x20 при разборе параметров перехвата, через 0.3 с после первого вызова) — перехваты убраны.
+-- Успела записать один вызов: MaterialInstanceDynamic в LVL_GC_160_Cabin_SideYard, параметр Opacity = 1.0.
 -- v6.45: 1) ЗВУК МОНО: слушатель Моно (DefaultListener на менеджере камеры игрока 1) стоял в 75–91 м от камеры Моно
 -- (разбор v6.43: «слушатель от камеры 9113 см»), слушатель игрока 2 — точно у камеры. Теперь мод каждый такт ставит
 -- слушатель Моно в точку и поворот камеры Моно (кооператив). 2) РАЗВЕДКА «КАК ИГРА ПРЯЧЕТ СТЕНЫ/ЛИСТВУ»: все вызовы
@@ -2400,7 +2403,7 @@ function monoListenerFollow()
 end
 -- v6.45: разведка способов прятать (hide_log.txt)
 HLOG = HLOG or { n = 0, per = {}, max = 3000 }
-HIDE_RECON = true
+HIDE_RECON = false   -- v6.46: роняло игру
 function hlogWrite(s)
   local f = io.open(DIR .. "hide_log.txt", HLOG.opened and "a" or "w"); HLOG.opened = true
   if f then f:write(os.date("%H:%M:%S "), s, "\n"); f:close() end

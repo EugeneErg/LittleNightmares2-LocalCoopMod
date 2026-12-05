@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.68"
+local VERSION = "v6.69"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2201,7 +2201,7 @@ function camZonesAt(p, mx, mz)
   end
   return z
 end
-function p2ExtTick()
+function p2ExtTick(force)
   -- v6.64: до клона (Шестая спит после загрузки) второй вид — второй игрок движка, а его герой спрятан у Моно:
   -- родная камера игры показала бы комнату Моно. Тогда всегда наша камера (смотрит на настоящую Шестую)
   local early = (not (AV and AV.state == "on")) and P2early() or nil
@@ -2209,7 +2209,7 @@ function p2ExtTick()
   if early then pc2, hero2 = early, S.six
   elseif AV and AV.state == "on" then pc2, hero2 = AV.pc, AV.pawn end
   if not (S.coop and valid(pc2) and valid(SPL.cam) and valid(S.mono) and valid(hero2)) then return end
-  if S.frames % 2 ~= 0 then return end
+  if S.frames % 2 ~= 0 and not force then return end
   local cm = nil; pcall(function() cm = pc2.PlayerCameraManager end)
   if not valid(cm) then return end
   local key = addrOf(cm) .. ":" .. addrOf(SPL.cam)
@@ -3010,6 +3010,9 @@ function camShakeDiag()
   end
 end
 function P2H()
+  -- v6.69: клон ещё не на месте Шестой (спрятан у Моно, пока его не покажут) — камера Шестой смотрит на неё,
+  -- иначе на два кадра вторая половина прыгала к Моно (журнал v6.68: экран 2 — 45 м туда и обратно при подмене)
+  if AVATAR_TEST and AV and AV.state == "on" and valid(AV.pawn) and not AV.sixOut and EP and EP.hidPawn and valid(EP.hidPawn) and addrOf(EP.hidPawn) == addrOf(AV.pawn) and valid(S.six) then return S.six end
   if AVATAR_TEST and AV and AV.state == "on" and valid(AV.pawn) and not AV.sixOut then return AV.pawn end
   return S.six
 end
@@ -3297,6 +3300,9 @@ pcall(function()
   end)
 end)
 function splitShow(on)
+  -- v6.69: до клона вторую половину показываем, только когда она уже смотрит через нашу камеру на Шестую
+  -- (иначе первые кадры — родная камера игры у спрятанного героя рядом с Моно: скачок на 43 м)
+  if on and not SPL.on and P2early() and not (EXT and EXT.on) then pcall(p2ExtTick, true) end
   SPL.traceUntil = math.max(SPL.traceUntil or 0, S.frames + 90)
   SPT("показ: " .. tostring(on))
   -- v2.05: перестановка половин (порядок локальных игроков) выключена: после неё

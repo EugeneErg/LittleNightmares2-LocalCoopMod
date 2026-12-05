@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.83"
+local VERSION = "v6.84"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16192,6 +16192,7 @@ function avatarTick()
   pcall(function() AV.ai0 = addrOf(pawn.Mesh:GetAnimInstance()) end)
   if not (okS and valid(pawn)) then log("опыт: второго героя создать не удалось (%s)", tostring(pawn)); if STAGE_ON and not S.noSix then showActor(S.six, true) end; return end
   AV.pawn = pawn
+  pcall(sneutApply, pawn, "клон")
   AV.sixAt, AV.monoAt, AV.deadFor = addrOf(S.six), addrOf(S.mono), 0
   local tp = "?"; pcall(function() tp = tostring(pawn:GetPawnType()) end)
   log("опыт: создан второй герой %s (тип %s)", cname(pawn), tp)
@@ -18768,6 +18769,24 @@ end
 -- зон подгрузки свой канал столкновений — клону и Шестой он «не замечать». Способ 2 (если канал общий):
 -- после входа клона/Шестой в зону сразу сообщаем зоне «вышел» и повторяем зоне Моно «вошёл»
 SNEUT = SNEUT or { done = {} }
+
+-- v6.84: герою игрока 2 — не замечать зоны подгрузки ДО переноса на место Шестой (сразу, как мод его берёт).
+-- v6.83: героя находили не всегда заранее (его берут из игры в миг подмены) — канал выключался уже после переноса
+function sneutApply(pawn, who)
+  if not valid(pawn) then return false end
+  local vch = SNEUT.channel
+  if type(vch) ~= "number" then pcall(function() local v = FindFirstOf("HeliosStreamingVolume"); vch = v.BrushComponent:GetCollisionObjectType() end); SNEUT.channel = vch end
+  if type(vch) ~= "number" or vch < 14 then return false end
+  local n = 0
+  pcall(function() pawn.CapsuleComponent:SetCollisionResponseToChannel(vch, 0); n = n + 1 end)
+  pcall(function()
+    local cls = StaticFindObject("/Script/Engine.PrimitiveComponent")
+    local arr = pawn:K2_GetComponentsByClass(cls)
+    for i = 1, #arr do pcall(function() local c = arr[i]; if valid(c) then c:SetCollisionResponseToChannel(vch, 0); n = n + 1 end end) end
+  end)
+  log("подгрузка: %s не замечает зоны подгрузки (канал %d, частей %d) — до переноса", who or cname(pawn), vch, n)
+  return true
+end
 function streamIgnoreTick()
   -- v6.82: и клон (герой игрока 2) зон подгрузки не замечает — с момента, как он создан (до переноса на место Шестой).
   -- Иначе игра выбирала части по зоне клона: встал на чердак — сарай под Моно прятался и выгружался в том же

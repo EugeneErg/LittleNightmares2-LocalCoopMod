@@ -3,7 +3,14 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.51"
+local VERSION = "v6.52"
+-- v6.52: ЗВУК МОНО — НАЙДЕНО (мост): пространственный слушатель был Моно (v6.51 — не то), а «активная звуковая зона»
+-- (FAkAudioDevice+0x3F0, по ней игра решает, что слышно: дом/сарай/улица) — AV_LivingRoom, зона клона. Её выбирают по
+-- «звуку героя»: FAkAudioDevice+0x3D8 (слабая ссылка), сеттер exe+0x1040760 ставит последнего зарегистрированного —
+-- герой игрока 2 регистрируется после Моно. Моно на улице — его звуки за стенами «дома клона». Теперь мод держит там
+-- AudioComponent Моно (native/ln2couch_ext5.dll, команда track), и пишет в журнал, какая зона активна.
+-- 2) «Больно упала» при появлении: настоящая Шестая при загрузке падала (пол под ней ещё грузился). Теперь пока она
+-- спрятана до клона — движение у неё выключено.
 -- v6.51: ЗВУК МОНО (тише, на улице не слышно прыжков и «эй», в сарае слышно). Wwise Spatial Audio (комнаты/порталы —
 -- сарай, дом, улица) считает звук для ОДНОГО слушателя: FAkAudioDevice+0x218. AddDefaultListener (exe+0x102C360) ставит
 -- туда новый слушатель, только если поле пустое, а удаление слушателя (exe+0x1049A20) поле обнуляет. Второй слушатель
@@ -2382,6 +2389,7 @@ function forgetLevelRefs(why)
   if PTB then PTB.cache = {} end
   if PTEH then PTEH.byFn = {} end
   if SHU then SHU.hid = nil end
+  if SPAT then SPAT.mc = nil end
   SKEEP.frozen, SKEEP.good, SKEEP.okN, SKEEP.seenVis = nil, nil, 0, {}
 end
 pcall(function()
@@ -2610,6 +2618,31 @@ function spatialTick()
     if SPAT.n <= 40 or SPAT.n % 50 == 0 then log("звук: пространственный слушатель Wwise был не у Моно — вернул (%s)", r) end
   elseif r and not r:find("^OK") and SPAT.last ~= r then log("звук: пространственный слушатель — %s", r) end
   SPAT.last = r
+  -- v6.52: звуковые зоны — по Моно
+  local mc = SPAT.mc
+  if not (mc and valid(mc) and SPAT.mcOwner == addrOf(S.mono)) then
+    mc = nil
+    for _, c in ipairs(FAO_RAW("AkComponent") or {}) do
+      pcall(function()
+        if mc or not valid(c) then return end
+        if c:GetFName():ToString() ~= "AudioComponent" then return end
+        local o = c:GetOwner(); if valid(o) and addrOf(o) == addrOf(S.mono) then mc = c end
+      end)
+    end
+    SPAT.mc, SPAT.mcOwner = mc, addrOf(S.mono)
+  end
+  if mc then
+    local r2 = extCall(string.format("track %x", mc:GetAddress()))
+    if r2 and not r2:find("^OK") and SPAT.lastT ~= r2 then log("звук: звуковые зоны по Моно — %s", r2) end
+    SPAT.lastT = r2
+  end
+  local av = "-"
+  pcall(function()
+    local lib = StaticFindObject("/Script/Helios.Default__AudioSystemsBlueprintLibrary")
+    local v = lib:GetActiveAudioVolume()
+    if valid(v) then av = v:GetFName():ToString() end
+  end)
+  if av ~= SPAT.av then SPAT.av = av; log("звук: активная звуковая зона — %s", av) end
 end
 function CFD.tick()
   pcall(p2ListenerTick)
@@ -2913,7 +2946,7 @@ end
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
 PEEK_DLL = DIR .. "native/ln2couch_peek.dll"
-EXT_DLL = DIR .. "native/ln2couch_ext4.dll"   -- v6.39: + время перехода; v6.40: + listen
+EXT_DLL = DIR .. "native/ln2couch_ext5.dll"   -- v6.39: + время перехода; v6.40: + listen
 SPLIT_DLL = DIR .. "native/ln2couch_split2.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
@@ -11230,12 +11263,15 @@ PTSUB_SKIP = { "Hint", "Ability", "Drop", "Crank" }
 SHU = SHU or { hid = nil, at = 0 }
 function sixHideUntilClone()
   if not (COOPCFG and COOPCFG.coop) then return end
-  if AV and AV.state == "on" then SHU.hid = nil; return end   -- дальше видимостью Шестой управляет клон-кооператив
+  if AV and AV.state == "on" then
+    if SHU.hid then pcall(function() if valid(SHU.hid) then SHU.hid.CharacterMovement:SetMovementMode(1, 0) end end) end
+    SHU.hid = nil; return
+  end   -- дальше видимостью Шестой управляет клон-кооператив
   if S.frames % 2 ~= 0 then return end
   if SHU.hid then
     if not valid(SHU.hid) then SHU.hid = nil
     elseif S.frames - SHU.at > 900 then
-      pcall(function() SHU.hid:SetActorHiddenInGame(false) end); SHU.hid = nil
+      pcall(function() SHU.hid:SetActorHiddenInGame(false); SHU.hid.CharacterMovement:SetMovementMode(1, 0) end); SHU.hid = nil
       log("Шестая: клон не занял её место за 30 с — показываю настоящую")
     end
     return
@@ -11246,6 +11282,7 @@ function sixHideUntilClone()
   SHU.done = addrOf(six)
   if hidden then return end
   pcall(function() six:SetActorHiddenInGame(true) end)
+  pcall(function() six.CharacterMovement:DisableMovement() end)   -- v6.52: не падает, пока пол грузится
   SHU.hid, SHU.at = six, S.frames
   log("Шестая: прячу настоящую с появления — её место займёт клон (не будет видно переноса)")
 end

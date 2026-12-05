@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.69"
+local VERSION = "v6.70"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2707,7 +2707,11 @@ function preSpawnLevels(pt)
     pcall(function()
       local lv = gs:GetStreamingLevel(FindFirstOf("BP_PlayerPawnController_C"), FName(n))
       if not valid(lv) then return end
-      pcall(function() lv.bShouldBlockOnLoad = true end)
+      -- v6.70: без bShouldBlockOnLoad. С ним часть добавлялась в мир за один вызов (сброс загрузки движком), мимо
+      -- машины подгрузки игры (ULevelStreamingStateMachine: BeingAddedToWorld → AddedToWorld), и сохранённое
+      -- состояние части не накладывалось: чердак был «как в начале» (ключ висит, ящики на местах).
+      -- Шестую до появления пола держит сторож (sixSpawnGuard), блокировать загрузку не нужно
+      pcall(function() lv.bShouldBlockOnLoad = false end)
       lv:SetShouldBeLoaded(true); lv:SetShouldBeVisible(true)
       got[#got + 1] = n
     end)

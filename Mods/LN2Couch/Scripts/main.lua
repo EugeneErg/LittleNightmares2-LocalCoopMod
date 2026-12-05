@@ -3,7 +3,14 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.42"
+local VERSION = "v6.43"
+-- v6.43: 1) СТЕНА САРАЯ. Для зон сценария с парой «вошёл/вышел» (прячут/показывают стены) мод больше не верит, что
+-- игра обработала клона сама (клон в списке пешек зоны, а стена не пряталась): клон вошёл — сценарию «вошёл», вышел —
+-- «вышел»; герой уже стоит в такой зоне при появлении (загрузка в сарае — стена была) — сценарию «вошёл» один раз.
+-- 2) ДВА МОНО ПРИ ЗАГРУЗКЕ: герой игрока 2 до того, как мод его возьмёт, выглядел как Моно и стоял рядом —
+-- теперь он спрятан с создания и показывается, когда кооператив включён и он на месте.
+-- 3) Звук: раз в 2 с при разделённом экране — где слушатели (Моно и игрока 2) относительно своих камер (разбор
+-- «у Моно не было звука бега»).
 -- v6.42: v6.41 вернул сараю «видим», но игра всё равно выгрузила его (лог: LVs→--s — не загружен, хотя «видим»):
 -- мод смотрел только флаг «видим». Теперь держит и «загружен» (bShouldBeLoaded, +0x150) каждый такт, и пишет
 -- каждое изменение состояния удерживаемой части уровня по кадрам (видно, перебивает ли игра). Слушатель Моно для фона
@@ -2312,7 +2319,27 @@ function ambRestore(why)
   AMB.set = {}
   if n > 0 then log("звук: фон и музыка снова для всех слушателей (%s), %d", why, n) end
 end
+function ambDiag()
+  if not (LS2.comp and valid(LS2.comp)) then return end
+  local function ds(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end
+  local t = {}
+  pcall(function()
+    local ml = AMB.mlObj
+    local cam = S.pc1.PlayerCameraManager:GetCameraLocation()
+    local l = ml:K2_GetComponentLocation()
+    t[#t + 1] = string.format("Моно: слушатель от камеры %.0f см, от героя %.0f см", ds(l, cam), ds(l, S.mono:K2_GetActorLocation()))
+  end)
+  pcall(function()
+    local cam = AV.pc.PlayerCameraManager:GetCameraLocation()
+    local l = LS2.comp:K2_GetComponentLocation()
+    t[#t + 1] = string.format("игрок 2: слушатель от камеры %.0f см, от героя %.0f см, от Моно %.0f см", ds(l, cam), ds(l, AV.pawn:K2_GetActorLocation()), ds(l, S.mono:K2_GetActorLocation()))
+  end)
+  local line = table.concat(t, " | ")
+  AMB.dn = (AMB.dn or 0) + 1
+  if AMB.dn <= 60 then log("звук-разбор: %s", line ~= "" and line or "нет данных") end
+end
 function ambListenerTick()
+  if S.frames % 60 == 38 then pcall(ambDiag) end
   if S.frames % 15 ~= 8 then return end
   local active = LS2.comp ~= nil and valid(LS2.comp)
   if not active then if next(AMB.set) then ambRestore("второго слушателя нет") end; return end
@@ -11050,15 +11077,28 @@ function ptsubTick()
       -- v6.41: Моно вышел из зоны, а клон в ней остался — сценарию «вошёл» за клона (стена сарая)
       PTSUB.monoIn = PTSUB.monoIn or {}
       local wasM = PTSUB.monoIn[k]; PTSUB.monoIn[k] = inM
-      if wasM and not inM and inC and en and e.beginFn and e.endFn and e.beginFn ~= e.endFn then
+      local pair = e.beginFn and e.endFn and e.beginFn ~= e.endFn
+      PTSUB.seen = PTSUB.seen or {}
+      local first = not PTSUB.seen[k]; PTSUB.seen[k] = true
+      if first and pair and en and (inM or inC) then
+        -- v6.43: герой уже в зоне, когда мод её увидел (появление внутри) — сценарию «вошёл» один раз
+        if inM then
+          local ok, err = pcall(function() if e.beginFn.kind == "PawnOverlapEvent" then e.lsa[e.beginFn.fn](e.lsa, S.mono) else e.lsa[e.beginFn.fn](e.lsa, e.vol, S.mono) end end)
+          log("зоны сценария: Моно уже в %s при появлении — сценарию «вошёл»: %s", e.name, ok and "вызвал" or tostring(err))
+        else
+          callH(e.beginFn, "уже в")
+          PTSUB.nat = PTSUB.nat or {}; PTSUB.nat[k] = false
+        end
+        PTSUB.inside[k] = inC
+      elseif wasM and not inM and inC and en and pair then
         PTSUB.nat = PTSUB.nat or {}; PTSUB.nat[k] = false
         callH(e.beginFn, "остался в")
         PTSUB.inside[k] = true
       elseif inC and not PTSUB.inside[k] and not inM and en then
         PTSUB.nat = PTSUB.nat or {}
         PTSUB.nat[k] = nativeC
-        if nativeC then log("зоны сценария: клон вошёл в %s — игра заметила сама, сценарию «игрок» = клон", e.name)
-        else callH(e.beginFn, "вошёл в") end
+        if nativeC and not pair then log("зоны сценария: клон вошёл в %s — игра заметила сама, сценарию «игрок» = клон", e.name)
+        else PTSUB.nat[k] = false; callH(e.beginFn, nativeC and "вошёл (игра видит, но сценарий — сам) в" or "вошёл в") end
       elseif not inC and PTSUB.inside[k] and not inM and en and not (PTSUB.nat and PTSUB.nat[k]) then
         callH(e.endFn, "вышел из")
       end
@@ -16825,6 +16865,7 @@ function p2BrainFix()
             pcall(function() pw.CharacterMovement:DisableMovement() end)
             pcall(function() pw.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)
             log("второй игрок: героя держу на месте (движение выключено), пока игра не отпустит Моно")
+            pcall(function() pw:SetActorHiddenInGame(true); EP.hidPawn, EP.hidAt = pw, S.frames; log("второй игрок: героя прячу, пока мод его не возьмёт (не будет второго Моно)") end)
           end
           local mono = nil; pcall(function() mono = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn end)
           local monoFree = false
@@ -16872,6 +16913,21 @@ end
 function earlyTick()
   if not EARLY_P2 then return end
   pcall(p2BrainFix)
+  -- v6.43: спрятанный с создания герой игрока 2 — показать, когда он клон в кооперативе и на месте
+  if EP.hidPawn then
+    local p = EP.hidPawn
+    if not valid(p) then EP.hidPawn = nil
+    else
+      local ready = AV and AV.state == "on" and valid(AV.pawn) and addrOf(AV.pawn) == addrOf(p)
+      if ready then EP.readyAt = EP.readyAt or S.frames else EP.readyAt = nil end
+      local late = S.frames - (EP.hidAt or S.frames) > 1800
+      if (EP.readyAt and S.frames - EP.readyAt >= 6) or late then
+        pcall(function() p:SetActorHiddenInGame(false) end)
+        log("второй игрок: героя показал (%s)", late and "60 с прошло" or "он клон Шестой и на месте")
+        EP.hidPawn, EP.readyAt = nil, nil
+      end
+    end
+  end
   if S.frames % 30 ~= 17 then return end
   local w = ""; pcall(function() w = UEHelpers.GetWorld():GetFullName() end)
   if not w:find("LVL_MainMenu") then return end

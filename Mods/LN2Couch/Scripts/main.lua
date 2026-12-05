@@ -3,7 +3,13 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.50"
+local VERSION = "v6.51"
+-- v6.51: ЗВУК МОНО (тише, на улице не слышно прыжков и «эй», в сарае слышно). Wwise Spatial Audio (комнаты/порталы —
+-- сарай, дом, улица) считает звук для ОДНОГО слушателя: FAkAudioDevice+0x218. AddDefaultListener (exe+0x102C360) ставит
+-- туда новый слушатель, только если поле пустое, а удаление слушателя (exe+0x1049A20) поле обнуляет. Второй слушатель
+-- (камера Шестой) создаётся заново при каждом разделении экрана — когда поле пустое, он и становился «пространственным»:
+-- звук Моно шёл через комнаты так, будто слушает Шестая. Теперь мод держит «пространственным» слушатель Моно
+-- (native/ln2couch_ext4.dll, команда spatial: поле + AK::SpatialAudio::RegisterListener exe+0x363E1B0).
 -- v6.50: ЗАНАВЕС ПРИ ПОЯВЛЕНИИ. При игре вдвоём после загрузки экраны чёрные, пока не закончена расстановка: Моно на месте,
 -- клон Шестой взят и показан, части уровня под Шестой видны (она не удерживается). Потом за 0,5 с открываются.
 -- Перенос героев и дорисовка комнат больше не видны. Не дождались за 20 с — открываются всё равно.
@@ -2589,8 +2595,25 @@ function curtainTick()
     log("занавес: открываю (%s, %.1f с)", late and ("не дождался: " .. tostring(CURT.why)) or "всё на местах", (S.frames - CURT.at) / 30)
   end
 end
+
+-- v6.51: «пространственный» слушатель Wwise — всегда слушатель Моно
+SPAT = SPAT or { last = nil, n = 0 }
+function spatialTick()
+  if not (S.coop and valid(S.pc1)) then SPAT.last = nil; return end
+  if S.frames % 15 ~= 11 then return end
+  local ml = AMB.mlObj
+  if not (ml and valid(ml)) then ml = ambMonoListener(); AMB.mlObj = ml; if ml then AMB.ml = addrOf(ml) end end
+  if not ml then return end
+  local r = extCall(string.format("spatial %x", ml:GetAddress()))
+  if r and r:find("было") then
+    SPAT.n = SPAT.n + 1
+    if SPAT.n <= 40 or SPAT.n % 50 == 0 then log("звук: пространственный слушатель Wwise был не у Моно — вернул (%s)", r) end
+  elseif r and not r:find("^OK") and SPAT.last ~= r then log("звук: пространственный слушатель — %s", r) end
+  SPAT.last = r
+end
 function CFD.tick()
   pcall(p2ListenerTick)
+  pcall(spatialTick)
   pcall(monoListenerFollow)
   pcall(ambListenerTick)
   pcall(streamKeepTick, false)
@@ -2890,7 +2913,7 @@ end
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
 PEEK_DLL = DIR .. "native/ln2couch_peek.dll"
-EXT_DLL = DIR .. "native/ln2couch_ext3.dll"   -- v6.39: + время перехода; v6.40: + listen
+EXT_DLL = DIR .. "native/ln2couch_ext4.dll"   -- v6.39: + время перехода; v6.40: + listen
 SPLIT_DLL = DIR .. "native/ln2couch_split2.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку

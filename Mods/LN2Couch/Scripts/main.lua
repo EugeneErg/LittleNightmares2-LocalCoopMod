@@ -3,7 +3,14 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.47"
+local VERSION = "v6.48"
+-- v6.48: 1) ЗОНЫ СЦЕНАРИЯ «ПОКА ХОТЬ ОДИН ВНУТРИ». Игра шлёт «вышел» каждой пешке отдельно (сценарий рассчитан на одного
+-- игрока): оба в сарае, Шестая вышла — сценарий показал стену, хотя Моно внутри. Теперь мод перехватывает сами обработчики
+-- «вышел» всех зон с парой вошёл/вышел (кто бы их ни позвал — игра или мод): после «вышел» одного героя, если второй ещё в
+-- зоне, сценарию в том же кадре — «вошёл» за второго. Прежняя замена по опросу («Моно вышел, клон остался») убрана.
+-- 2) ВИДИМЫЙ ПЕРЕНОС ШЕСТОЙ ПРИ ЗАГРУЗКЕ: игра ставит настоящую Шестую на свою точку, мод переносит её на записанное место,
+-- потом её место занимает клон — перенос был виден. Теперь при игре вдвоём настоящая Шестая спрятана с появления до того,
+-- как клон займёт её место (не взял за 30 с — показывается).
 -- v6.47: СТЕНА САРАЯ — НАЙДЕНО ИЗ ПАМЯТИ (мост): у зон сценария мод считал «вошёл» обработчик с меньшим номером узла,
 -- «вышел» — с большим. У Trigger_HideShedFront наоборот: к mOnPawnBeginOverlap (+0x290) привязан узел 4 (прячет
 -- Actor_FrontOfShed: стены и землю перед сараем), к mOnPawnEndOverlap (+0x2A0) — узел 2 (показывает). Мод звал «вошёл»
@@ -2358,6 +2365,8 @@ function forgetLevelRefs(why)
   if AMB then AMB.set = {}; AMB.mlObj = nil; AMB.ml = nil end
   if EP then EP.hidPawn, EP.readyAt = nil, nil end
   if PTB then PTB.cache = {} end
+  if PTEH then PTEH.byFn = {} end
+  if SHU then SHU.hid = nil end
   SKEEP.frozen, SKEEP.good, SKEEP.okN, SKEEP.seenVis = nil, nil, 0, {}
 end
 pcall(function()
@@ -11133,6 +11142,67 @@ PTSUB = PTSUB or { list = nil, at = -1000, inside = {}, fired = 0 }
 -- кроме зон подсказок/запретов умений/рукояток (на них клон раньше ломал управление)
 PTSUB_ALL = true
 PTSUB_SKIP = { "Hint", "Ability", "Drop", "Crank" }
+-- v6.48: настоящая Шестая при игре вдвоём спрятана с появления, пока клон не займёт её место
+SHU = SHU or { hid = nil, at = 0 }
+function sixHideUntilClone()
+  if not (COOPCFG and COOPCFG.coop) then return end
+  if AV and AV.state == "on" then SHU.hid = nil; return end   -- дальше видимостью Шестой управляет клон-кооператив
+  if S.frames % 2 ~= 0 then return end
+  if SHU.hid then
+    if not valid(SHU.hid) then SHU.hid = nil
+    elseif S.frames - SHU.at > 900 then
+      pcall(function() SHU.hid:SetActorHiddenInGame(false) end); SHU.hid = nil
+      log("Шестая: клон не занял её место за 30 с — показываю настоящую")
+    end
+    return
+  end
+  local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
+  if not valid(six) or SHU.done == addrOf(six) then return end
+  local hidden = false; pcall(function() hidden = six.bHidden == true end)
+  SHU.done = addrOf(six)
+  if hidden then return end
+  pcall(function() six:SetActorHiddenInGame(true) end)
+  SHU.hid, SHU.at = six, S.frames
+  log("Шестая: прячу настоящую с появления — её место займёт клон (не будет видно переноса)")
+end
+-- v6.48: «вышел» одного героя, а второй ещё в зоне — сценарию сразу «вошёл» за второго (для всех зон с парой)
+PTEH = PTEH or { reg = {}, byFn = {}, n = 0 }
+function ptsubEndHook(e, lsa)
+  local fnObj = nil
+  lsa:GetClass():ForEachFunction(function(fn) if fn:GetFName():ToString() == e.endFn.fn then fnObj = fn end end)
+  if not valid(fnObj) then return end
+  local a = addrOf(fnObj)
+  PTEH.byFn[a] = e   -- запись зоны обновляется при каждой пересборке списка
+  if PTEH.reg[a] then return end
+  local path = fnObj:GetFullName():gsub("^%S+%s+", "")
+  local ok, err = pcall(RegisterHook, path, function() end, function(ctx, pw)
+    pcall(function()
+      if PTEH.busy then return end
+      local en = PTEH.byFn[a]
+      if not (en and posCoopOn() and valid(en.vol) and valid(en.lsa)) then return end
+      local who = nil; pcall(function() who = pw:get() end)
+      local other, otherIsClone = nil, false
+      if valid(who) and addrOf(who) == addrOf(S.mono) then other, otherIsClone = AV.pawn, true
+      elseif valid(who) and addrOf(who) == addrOf(AV.pawn) then other = S.mono end
+      if not valid(other) then return end
+      local inside = false; pcall(function() inside = en.vol:IsOverlappingActor(other) end)
+      if not inside then return end
+      PTEH.busy = true
+      if otherIsClone then PTSUB.asP = true end
+      local okB, eB = pcall(function()
+        if en.beginFn.kind == "PawnOverlapEvent" then en.lsa[en.beginFn.fn](en.lsa, other) else en.lsa[en.beginFn.fn](en.lsa, en.vol, other) end
+      end)
+      PTSUB.asP = false
+      PTEH.busy = false
+      PTEH.n = PTEH.n + 1
+      if PTEH.n <= 60 or PTEH.n % 50 == 0 then
+        log("зоны сценария: %s — «вышел» %s, но %s ещё внутри — сценарию «вошёл» за %s: %s", en.name, otherIsClone and "Моно" or "клон", otherIsClone and "клон" or "Моно", otherIsClone and "клона" or "Моно", okB and "вызвал" or tostring(eB))
+      end
+    end)
+  end)
+  PTEH.reg[a] = true
+  log("зоны сценария: %s — перехват «вышел» (%s): %s", e.name, e.endFn.fn:match("ActorBoundEvent_%d+") or "?", ok and "есть" or tostring(err):sub(1, 120))
+end
 -- v6.47: какой обработчик сценария привязан к «вошёл» (mOnPawnBeginOverlap), какой к «вышел» (mOnPawnEndOverlap):
 -- читаем из памяти зоны TArray<FScriptDelegate{FWeakObjectPtr; FName FunctionName}> и сверяем имена функций
 PTB = PTB or { offs = nil, cache = {} }
@@ -11211,6 +11281,7 @@ local function ptsubBuild()
             local bf, ef, how = ptsubBindings(vol, fns)
             if not bf and not ef then bf, ef, how = fns[1], fns[2], "по номерам узлов" end
             list[#list + 1] = { vol = vol, name = vn, fns = fns, lsa = lsa, player = player, filter = f, beginFn = bf, endFn = ef, how = how }
+            if bf and ef and bf ~= ef then pcall(ptsubEndHook, list[#list], lsa) end
           end
         end
       end)
@@ -11285,10 +11356,6 @@ function ptsubTick()
           PTSUB.nat = PTSUB.nat or {}; PTSUB.nat[k] = false
         end
         PTSUB.inside[k] = inC
-      elseif wasM and not inM and inC and en and pair then
-        PTSUB.nat = PTSUB.nat or {}; PTSUB.nat[k] = false
-        callH(e.beginFn, "остался в")
-        PTSUB.inside[k] = true
       elseif inC and not PTSUB.inside[k] and not inM and en then
         PTSUB.nat = PTSUB.nat or {}
         PTSUB.nat[k] = nativeC
@@ -17108,6 +17175,7 @@ end
 function earlyTick()
   if not EARLY_P2 then return end
   pcall(p2BrainFix)
+  pcall(sixHideUntilClone)
   -- v6.43: спрятанный с создания герой игрока 2 — показать, когда он клон в кооперативе и на месте
   if EP.hidPawn then
     local p = EP.hidPawn

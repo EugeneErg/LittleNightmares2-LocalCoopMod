@@ -3,7 +3,14 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.58"
+local VERSION = "v6.59"
+-- v6.59: ПОЯВЛЕНИЕ НАТИВНО НА ЗАПИСАННЫХ МЕСТАХ. Моно ставит точка возрождения (HeliosPlayerStart, событие EventPlayerSpawned
+-- — телепорт и поза сна), Шестую — связанный с ней спаунер (mLinkedSpawners: BP_PlaypalSixSpawner, анимация
+-- SleepSpawn_Six_Squat). Мод перед EventPlayerSpawned (перехват события) переносит саму точку на записанное место Моно,
+-- а спаунер Шестой — на записанное место Шестой, и сразу заказывает части уровня у места Шестой (загрузить, показать,
+-- bShouldBlockOnLoad — движок догружает их, пока идёт загрузка). Игра сама ставит обеих в позах сна и будит — без переноса.
+-- Настоящая Шестая больше не прячется при появлении (видно её пробуждение), клон занимает её место после пробуждения
+-- (как до v6.57). Части уровня у Шестой держатся и до того, как клон взят (по настоящей Шестой).
 -- v6.58: чёрный экран при появлении выключен (CURTAIN_BLACK = false) — и занавес v6.50, и затемнение v5.91, пока Моно
 -- ждёт клона: игрок проверяет, видна ли подмена. Отсчёт «идёт появление» (CURT.on) для подмены без ожидания остаётся.
 -- v6.57: ЗАГРУЗКА — подмена сразу, без ожидания. После загрузки клон ждал, пока настоящая Шестая «освободится»:
@@ -2350,14 +2357,15 @@ function skeepFloorGuard(need)
 end
 function streamKeepTick(fromHook)
   if not STREAM_KEEP then return end
-  if not posCoopOn() then
+  local early = not posCoopOn() and S.coop and valid(S.mono) and AV and AV.state ~= "on"   -- v6.59: до клона — по настоящей Шестой
+  if not posCoopOn() and not early then
     if next(SKEEP.forced) then pcall(skeepReleaseAll, "кооператив выключен") end
     SKEEP.lv = {}
     return
   end
   local dead = false
   pcall(function() if S.mono:IsAlive() == false then dead = true end end)
-  pcall(function() if AV.pawn:IsAlive() == false then dead = true end end)
+  if not early then pcall(function() if AV.pawn:IsAlive() == false then dead = true end end) end
   if dead then
     SKEEP.pauseUntil = S.frames + 150
     if next(SKEEP.forced) then pcall(skeepReleaseAll, "смерть") end
@@ -2400,7 +2408,7 @@ function streamKeepTick(fromHook)
     end
   end
   -- v6.47: нужной части не видно — Шестую держим на последнем месте с полом
-  pcall(skeepFloorGuard, need)
+  if not early then pcall(skeepFloorGuard, need) end
   for n, f in pairs(SKEEP.forced) do
     if not need[n] and S.frames - f.at > 30 then
       SKEEP.forced[n] = nil
@@ -2591,6 +2599,7 @@ function curtainCams()
   return t
 end
 CURTAIN_BLACK = false
+SPAWN_NOW = false   -- v6.59: клон занимает место Шестой после её нативного пробуждения
 function curtainSet(v)
   if not CURTAIN_BLACK then return end
   for _, cm in ipairs(curtainCams()) do pcall(function() cm:SetManualCameraFade(v, { R = 0, G = 0, B = 0, A = 1 }, false) end) end
@@ -2614,8 +2623,85 @@ function gameStateLog()
   pcall(function() st = StaticFindObject("/Script/Helios.Default__WidgetHelper"):GetHeliosGameState(pc) end)
   if st ~= nil and st ~= CURT.gstate then CURT.gstate = st; log("загрузка: состояние игры — %s", tostring(st)) end
 end
+
+-- v6.59: появление нативно на записанных местах (см. заголовок)
+PRESP = PRESP or { hooked = false, tries = 0, done = {} }
+function preSpawnLevels(pt)
+  -- части уровня у точки: зоны подгрузки, в которые точка попадает
+  local names = {}
+  for _, v in ipairs(FindAllOf("HeliosStreamingVolume") or {}) do
+    pcall(function()
+      if not valid(v) then return end
+      local inside = false; pcall(function() inside = v:EncompassesPoint(pt, 0, {}) end)
+      if not inside then return end
+      local arr = v.mSublevels
+      for i = 1, arr:GetArrayNum() do local n = nil; pcall(function() n = arr[i].mSublevel:ToString() end); if n and n ~= "None" then names[n] = true end end
+    end)
+  end
+  local got = {}
+  local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+  for n in pairs(names) do
+    pcall(function()
+      local lv = gs:GetStreamingLevel(FindFirstOf("BP_PlayerPawnController_C"), FName(n))
+      if not valid(lv) then return end
+      pcall(function() lv.bShouldBlockOnLoad = true end)
+      lv:SetShouldBeLoaded(true); lv:SetShouldBeVisible(true)
+      got[#got + 1] = n
+    end)
+  end
+  return got
+end
+function preSpawnPlace(start)
+  if not (COOPCFG and COOPCFG.coop) then return end
+  if not (POS and POS.armed) then return end   -- как раньше: после смерти — где ставит игра
+  local p, hash = nil, nil
+  pcall(function() p, hash = posLookup() end)
+  if not p then return end
+  local key = hash .. ":" .. tostring(addrOf(start))
+  if PRESP.done[key] and S.frames - PRESP.done[key] < 300 then return end
+  PRESP.done[key] = S.frames
+  POSST.orig = POSST.orig or {}
+  local function move(a, to, what)
+    local full = a:GetFullName()
+    local l = a:K2_GetActorLocation(); local r = a:K2_GetActorRotation()
+    if not POSST.orig[full] then POSST.orig[full] = { loc = { X = l.X, Y = l.Y, Z = l.Z }, rot = { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }, spawner = what == "Шестой" } end
+    pcall(function() a.RootComponent:SetMobility(2) end)
+    local d = math.sqrt((l.X - to.x)^2 + (l.Y - to.y)^2 + (l.Z - to.z)^2)
+    if d < 5 then return 0 end
+    a:K2_TeleportTo({ X = to.x, Y = to.y, Z = to.z }, { Pitch = 0, Yaw = to.yaw or r.Yaw, Roll = 0 })
+    return d
+  end
+  local dm = 0
+  pcall(function() dm = move(start, p.m, "Моно") end)
+  local ds, sn, lv = -1, "-", {}
+  if p.c then
+    pcall(function()
+      local arr = start.mLinkedSpawners
+      for i = 1, arr:GetArrayNum() do
+        local sp = arr[i]
+        if valid(sp) and cname(sp):find("PlaypalSixSpawner") then ds = move(sp, p.c, "Шестой"); sn = sp:GetFName():ToString() end
+      end
+    end)
+    lv = preSpawnLevels({ X = p.c.x, Y = p.c.y, Z = p.c.z })
+    POSST.movedHash = hash; POSST.movedAt = S.frames
+  end
+  log("появление: точка %s — %s на место Моно (%.0f см), спаунер Шестой %s на её место (%.0f см), части уровня у Шестой заказаны: %s",
+    hash:sub(1, 8), start:GetFName():ToString(), dm, sn, ds, #lv > 0 and table.concat(lv, ",") or "-")
+end
+function preSpawnHook()
+  if PRESP.hooked or PRESP.tries > 600 then return end
+  local fn = "/Game/GameplayLogic/Spawn/BP_HeliosPlayerStart.BP_HeliosPlayerStart_C:EventPlayerSpawned"
+  if not valid(StaticFindObject(fn)) then return end
+  PRESP.tries = PRESP.tries + 1
+  local ok, err = pcall(RegisterHook, fn, function(ctx, player)
+    pcall(function() preSpawnPlace(ctx:get()) end)
+  end)
+  PRESP.hooked = ok
+  log("появление: перехват EventPlayerSpawned (точка возрождения) — %s", ok and "есть" or tostring(err):sub(1, 140))
+end
 function curtainTick()
   pcall(gameStateLog)
+  if S.frames % 15 == 7 then pcall(preSpawnHook) end
   if CURT.fade then
     CURT.fade = CURT.fade - 1 / 15
     if CURT.fade <= 0 then
@@ -11366,7 +11452,9 @@ PTSUB_ALL = true
 PTSUB_SKIP = { "Hint", "Ability", "Drop", "Crank" }
 -- v6.48: настоящая Шестая при игре вдвоём спрятана с появления, пока клон не займёт её место
 SHU = SHU or { hid = nil, at = 0 }
+SIX_HIDE_SPAWN = false   -- v6.59: настоящая Шестая появляется нативно (видно её пробуждение)
 function sixHideUntilClone()
+  if not SIX_HIDE_SPAWN then return end
   if not (COOPCFG and COOPCFG.coop) then return end
   if AV and AV.state == "on" then
     if SHU.hid then pcall(function() if valid(SHU.hid) then SHU.hid.CharacterMovement:SetMovementMode(1, 0) end end) end
@@ -15112,7 +15200,10 @@ function hvwCloneNeeds()
   local N = HVW.need
   if S.frames - N.at < 10 then return N.set end
   N.at = S.frames; N.set = {}
-  if not (AV and valid(AV.pawn) and not AV.sixOut) then return N.set end
+  local tgt = nil
+  if AV and valid(AV.pawn) and not AV.sixOut then tgt = AV.pawn
+  elseif COOPCFG and COOPCFG.coop and AV and AV.state ~= "on" then pcall(function() local x = FindFirstOf("BP_SixPawn_C"); if valid(x) then tgt = x end end) end
+  if not tgt then return N.set end
   if not N.vols or S.frames - N.volsAt > 600 then
     N.vols = {}; N.volsAt = S.frames
     for _, v in ipairs(FindAllOf("HeliosStreamingVolume") or {}) do
@@ -15124,12 +15215,12 @@ function hvwCloneNeeds()
       end)
     end
   end
-  local l = nil; pcall(function() l = AV.pawn:K2_GetActorLocation() end)
+  local l = nil; pcall(function() l = tgt:K2_GetActorLocation() end)
   if not l then return N.set end
   for _, e in ipairs(N.vols) do
     pcall(function()
       local inside = false
-      pcall(function() inside = e.v:IsOverlappingActor(AV.pawn) end)
+      pcall(function() inside = e.v:IsOverlappingActor(tgt) end)
       if not inside then pcall(function() inside = e.v:EncompassesPoint(l, 0, {}) end) end
       if inside then for _, n in ipairs(e.subs) do N.set[n] = true end end
     end)
@@ -15829,7 +15920,7 @@ function avatarTick()
     end
   end
   -- v6.57: появление после загрузки (занавес) — вступление спрятанной Шестой и «не на земле» не ждём
-  if busy and CURT and CURT.on and (busy == "не на земле" or busy:find("^анимация Sleep") or busy:find("^анимация WakeUp") or busy:find("SleepOnSpawn")) then
+  if busy and SPAWN_NOW and CURT and CURT.on and (busy == "не на земле" or busy:find("^анимация Sleep") or busy:find("^анимация WakeUp") or busy:find("SleepOnSpawn")) then
     if AV.loadSaid ~= busy then AV.loadSaid = busy; log("кооператив: появление после загрузки — Шестая «%s», не жду: клон сразу на её место", busy) end
     busy = nil
   end
@@ -17765,7 +17856,7 @@ end
 function posStartsRestore()
   local n = 0
   for full, o in pairs(POSST.orig or {}) do
-    for _, ps in ipairs(FindAllOf("PlayerStart") or {}) do
+    for _, ps in ipairs(FindAllOf(o.spawner and "BP_PlaypalSixSpawner_C" or "PlayerStart") or {}) do
       pcall(function() if ps:GetFullName() == full then ps:K2_TeleportTo(o.loc, o.rot); n = n + 1 end end)
     end
   end

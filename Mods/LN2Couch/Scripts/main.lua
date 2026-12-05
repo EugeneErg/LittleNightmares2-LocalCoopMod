@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.63"
+local VERSION = "v6.64"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2202,18 +2202,25 @@ function camZonesAt(p, mx, mz)
   return z
 end
 function p2ExtTick()
-  if not (S.coop and AV and AV.state == "on" and valid(AV.pc) and valid(SPL.cam) and valid(S.mono) and valid(AV.pawn)) then return end
+  -- v6.64: до клона (Шестая спит после загрузки) второй вид — второй игрок движка, а его герой спрятан у Моно:
+  -- родная камера игры показала бы комнату Моно. Тогда всегда наша камера (смотрит на настоящую Шестую)
+  local early = (not (AV and AV.state == "on")) and P2early() or nil
+  local pc2, hero2 = nil, nil
+  if early then pc2, hero2 = early, S.six
+  elseif AV and AV.state == "on" then pc2, hero2 = AV.pc, AV.pawn end
+  if not (S.coop and valid(pc2) and valid(SPL.cam) and valid(S.mono) and valid(hero2)) then return end
   if S.frames % 2 ~= 0 then return end
-  local cm = nil; pcall(function() cm = AV.pc.PlayerCameraManager end)
+  local cm = nil; pcall(function() cm = pc2.PlayerCameraManager end)
   if not valid(cm) then return end
   local key = addrOf(cm) .. ":" .. addrOf(SPL.cam)
   if EXT.key ~= key then EXT.key, EXT.on = key, nil end
   -- нужна ли «внешняя камера»
   local want, why = false, ""
-  if not SPL.on then want, why = true, "экран общий"
+  if early then want, why = true, "до клона: смотрит на Шестую"
+  elseif not SPL.on then want, why = true, "экран общий"
   else
     local zm = camZonesAt(S.mono:K2_GetActorLocation(), 300, 200)
-    local zp = camZonesAt(AV.pawn:K2_GetActorLocation(), 300, 200)
+    local zp = camZonesAt(hero2:K2_GetActorLocation(), 300, 200)
     for a, n in pairs(zp) do if zm[a] then want, why = true, "оба в зоне камеры " .. n; break end end
   end
   if want then EXT.freeAt = nil

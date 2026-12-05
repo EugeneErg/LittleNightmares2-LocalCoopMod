@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.81"
+local VERSION = "v6.82"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -15392,7 +15392,12 @@ function hvwCloneNeeds()
     pcall(function()
       local inside = false
       pcall(function() inside = e.v:IsOverlappingActor(tgt) end)
-      if not inside then pcall(function() inside = e.v:EncompassesPoint(l, 0, {}) end) end
+      -- v6.82: клон зон подгрузки не замечает (канал выключен) — по рамке зоны (EncompassesPoint из Lua не вызвать)
+      if not inside then pcall(function()
+        local o, ex = {}, {}
+        e.v:GetActorBounds(false, o, ex, false)
+        inside = o.X ~= nil and math.abs(l.X - o.X) <= ex.X and math.abs(l.Y - o.Y) <= ex.Y and math.abs(l.Z - o.Z) <= ex.Z
+      end) end
       if inside then for _, n in ipairs(e.subs) do N.set[n] = true end end
     end)
   end
@@ -18764,9 +18769,16 @@ end
 -- после входа клона/Шестой в зону сразу сообщаем зоне «вышел» и повторяем зоне Моно «вошёл»
 SNEUT = SNEUT or { done = {} }
 function streamIgnoreTick()
-  if not posCoopOn() then SNEUT.key = nil; return end
-  if S.frames % 30 ~= 17 then return end
-  local key = tostring(addrOf(AV.pawn)) .. ":" .. tostring(valid(S.six) and addrOf(S.six) or 0)
+  -- v6.82: и клон (герой игрока 2) зон подгрузки не замечает — с момента, как он создан (до переноса на место Шестой).
+  -- Иначе игра выбирала части по зоне клона: встал на чердак — сарай под Моно прятался и выгружался в том же
+  -- вызове переноса (журнал v6.81, кадр 545), удержание не успевало. Части у клона держит мод (hvwCloneNeeds)
+  if not (S.coop and COOPCFG and COOPCFG.coop) then SNEUT.key = nil; return end
+  if S.frames % 5 ~= 2 then return end
+  local p2 = nil
+  pcall(function() if AV and valid(AV.pawn) then p2 = AV.pawn elseif EP and valid(EP.hidPawn) then p2 = EP.hidPawn end end)
+  if not p2 then pcall(function() if EP2 and valid(EP2.pc) and valid(EP2.pc.Pawn) and addrOf(EP2.pc.Pawn) ~= addrOf(S.mono) then p2 = EP2.pc.Pawn end end) end
+  SNEUT.p2 = p2
+  local key = tostring(p2 and addrOf(p2) or 0) .. ":" .. tostring(valid(S.six) and addrOf(S.six) or 0)
   if SNEUT.key == key then return end
   SNEUT.key = key
   local vch, tch = nil, nil
@@ -18777,7 +18789,7 @@ function streamIgnoreTick()
   if type(vch) == "number" and vch >= 14 and vch ~= tch then
     SNEUT.mode = 1
     local res = {}
-    for _, who in ipairs({ { S.six, "Шестая" } }) do   -- v5.74: клон — замечается (подгрузка для обоих)
+    for _, who in ipairs({ { S.six, "Шестая" }, { SNEUT.p2, "клон" } }) do   -- v6.82: клон тоже не замечает (было v5.74: замечается)
       if valid(who[1]) then
         local ok = pcall(function() who[1].CapsuleComponent:SetCollisionResponseToChannel(vch, 0) end)
         local nComp = 0

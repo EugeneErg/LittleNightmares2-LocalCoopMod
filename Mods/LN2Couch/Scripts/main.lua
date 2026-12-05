@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.64"
+local VERSION = "v6.65"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2438,6 +2438,7 @@ function forgetLevelRefs(why)
   if AMB then AMB.set = {}; AMB.mlObj = nil; AMB.ml = nil end
   if EP then EP.hidPawn, EP.readyAt = nil, nil end
   if PTB then PTB.cache = {} end
+  if PTSUB then PTSUB.list = nil; PTSUB.at = -1000 end   -- v6.65: собрать заново для нового уровня (заранее, пока Шестая спит)
   if PTEH then PTEH.byFn = {} end
   if SHU then SHU.hid = nil end
   if SPAT then SPAT.mc = nil end
@@ -13769,6 +13770,13 @@ end
 function stageSixOff(reason)
   if not (valid(S.six) and valid(AV.pawn)) then return end
   placeAt(S.six, AV.pawn)
+  -- v6.65: клон показываем в тот же кадр, что прячем Шестую (раньше ждал 6 тактов — на загрузке это секунды без Шестой)
+  pcall(function()
+    if EP and EP.hidPawn and valid(EP.hidPawn) and addrOf(EP.hidPawn) == addrOf(AV.pawn) then
+      EP.hidPawn:SetActorHiddenInGame(false); EP.hidPawn, EP.readyAt = nil, nil
+      log("второй игрок: героя показал вместе с уходом Шестой за кулисы")
+    end
+  end)
   showActor(S.six, false)
   pcall(function() setAI(S.ai, false) end)   -- только «выполнять приказы»
   STAGE.latched = false; sixLatch(true)
@@ -17704,6 +17712,11 @@ function earlyTick()
   pcall(p2BrainFix)
   pcall(sixHideUntilClone)
   pcall(sixSpawnGuard)
+  -- v6.65: список зон сценария (тяжёлый: функции всех сценариев уровня + чтение памяти) — собрать, пока Шестая спит,
+  -- а не в момент, когда клон встаёт (было 1.8 с замирания игры ровно при подмене)
+  if PTSUB and not PTSUB.list and S.frames % 15 == 7 and P2early() and not (AV and AV.state == "on") then
+    local okB, lB = pcall(ptsubBuild); if okB and lB then PTSUB.list = lB; PTSUB.at = S.frames; log("зоны сценария: список собран заранее (%d)", #lB) end
+  end
   -- v6.43: спрятанный с создания герой игрока 2 — показать, когда он клон в кооперативе и на месте
   if EP.hidPawn then
     local p = EP.hidPawn

@@ -3,7 +3,17 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.40"
+local VERSION = "v6.41"
+-- v6.41: 1) ШЕСТАЯ ПАДАЛА СКВОЗЬ ПОЛ САРАЯ. Игра грузит части уровня по зоне подгрузки, куда последним вошёл
+-- Моно: Моно зашёл на чердак — игра выгрузила сарай (LVL_GC_161_Shed LVs→--), хотя там стояла Шестая. Теперь
+-- части уровня, нужные Шестой там, где она стоит (её зоны подгрузки), мод возвращает сразу после решения игры
+-- (после входа/выхода любой зоны подгрузки) и проверяет каждый такт; не нужны больше — отпускает (если они не
+-- нужны и Моно). Смерть героя / загрузка — всё отпускается и пауза (в v5.44 удержание мешало перезагрузке).
+-- 2) ЛИШНЯЯ СТЕНА САРАЯ У ШЕСТОЙ. Зоны сценария «для игрока» (Trigger_HideShedFront) слушают одного Моно: Моно
+-- вышел из сарая — сценарий вернул стену, хотя Шестая внутри. Теперь: Моно вышел, а клон остался в зоне — сценарию
+-- снова «вошёл» (за клона); клон потом выйдет — «вышел». Только для зон с парой «вошёл/вышел».
+-- 3) ФОН ЛОКАЦИИ И МУЗЫКА ЗВУЧАЛИ ДВАЖДЫ при двух слушателях: глобальный фон, фон звуковой зоны и музыка
+-- (AudioSystemsBlueprintLibrary) — только слушателю Моно (SetListeners); второй слушатель убран — как было.
 -- v6.40: ЗВУК ПРИ РАЗДЕЛЁННОМ ЭКРАНЕ (доска Шестой без звука отрыва). Слушатель Wwise один — на камере Моно (игра
 -- держит одного: RegisterDefaultListener exe+0x12647B0 удаляет прежний и создаёт новый); звуки у далёкой Шестой
 -- затухают по расстоянию до камеры Моно. Теперь, пока экран разделён, на менеджере камеры игрока 2 есть второй
@@ -2151,8 +2161,161 @@ function p2ListenerTick()
   pcall(function() local a, b = host:K2_GetActorLocation(), AV.pawn:K2_GetActorLocation(); d = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end)
   log("звук: второй слушатель — на камере игрока 2 (%s), до героя %.0f см — %s", cname(host), d, r)
 end
+
+-- v6.41: УДЕРЖАНИЕ ЧАСТЕЙ УРОВНЯ ДЛЯ ШЕСТОЙ (см. заголовок)
+SKEEP = SKEEP or { lv = {}, forced = {}, fight = {}, pauseUntil = 0, logN = 0 }
+STREAM_KEEP = true
+function skeepLevel(n)
+  local lv = SKEEP.lv[n]
+  if lv and valid(lv) then return lv end
+  lv = nil
+  SKEEP.gs = valid(SKEEP.gs) and SKEEP.gs or StaticFindObject("/Script/Engine.Default__GameplayStatics")
+  pcall(function() lv = SKEEP.gs:GetStreamingLevel(S.mono, FName(n)) end)
+  if not valid(lv) then lv = nil end
+  SKEEP.lv[n] = lv
+  return lv
+end
+-- часть уровня есть в списке зоны подгрузки, где стоит Моно (её игра держит сама — не трогаем)
+function skeepMonoHas(n)
+  for _, e in ipairs((HVW.need and HVW.need.vols) or {}) do
+    local has = false
+    for _, x in ipairs(e.subs) do if x == n then has = true; break end end
+    if has then
+      local inM = false; pcall(function() inM = e.v:IsOverlappingActor(S.mono) end)
+      if inM then return true end
+    end
+  end
+  return false
+end
+function skeepLet(n, f)
+  if skeepMonoHas(n) then return false end
+  pcall(function()
+    local lv = skeepLevel(n)
+    if lv then lv:SetShouldBeVisible(false); if not f.wasLoaded then lv:SetShouldBeLoaded(false) end end
+  end)
+  return true
+end
+function skeepReleaseAll(why)
+  local names = {}
+  for n, f in pairs(SKEEP.forced) do if valid(S.mono) and skeepLet(n, f) then names[#names + 1] = n end end
+  SKEEP.forced = {}
+  if #names > 0 then log("подгрузка: отпускаю части уровня, что держал для Шестой (%s): %s", why, table.concat(names, ", ")) end
+end
+function streamKeepTick(fromHook)
+  if not STREAM_KEEP then return end
+  if not posCoopOn() then
+    if next(SKEEP.forced) then pcall(skeepReleaseAll, "кооператив выключен") end
+    SKEEP.lv = {}
+    return
+  end
+  local dead = false
+  pcall(function() if S.mono:IsAlive() == false then dead = true end end)
+  pcall(function() if AV.pawn:IsAlive() == false then dead = true end end)
+  if dead then
+    SKEEP.pauseUntil = S.frames + 150
+    if next(SKEEP.forced) then pcall(skeepReleaseAll, "смерть") end
+    return
+  end
+  if S.frames < SKEEP.pauseUntil then return end
+  local need = hvwCloneNeeds()
+  for n in pairs(need) do
+    local fb = SKEEP.fight[n]
+    if not (fb and fb.hold and S.frames < fb.hold) then
+      local lv = skeepLevel(n)
+      if lv then
+        local V = true; pcall(function() V = lv.bShouldBeVisible end)
+        if V == false then
+          local L = false; pcall(function() L = lv:IsLevelLoaded() end)
+          pcall(function() lv:SetShouldBeLoaded(true); lv:SetShouldBeVisible(true) end)
+          if not SKEEP.forced[n] then SKEEP.forced[n] = { wasLoaded = L, at = S.frames } else SKEEP.forced[n].at = S.frames end
+          fb = fb or { n = 0, t0 = S.frames }; SKEEP.fight[n] = fb
+          if S.frames - fb.t0 > 300 then fb.n = 0; fb.t0 = S.frames end
+          fb.n = fb.n + 1
+          SKEEP.logN = SKEEP.logN + 1
+          if SKEEP.logN <= 40 or SKEEP.logN % 50 == 0 then
+            log("подгрузка: игра убрала %s (%s), а там Шестая — держу %s", n, L and "была загружена" or "выгружена", fromHook and "(сразу после решения игры)" or "(проверка такта)")
+          end
+          if fb.n > 6 then
+            fb.hold = S.frames + 600
+            log("подгрузка: игра снова и снова убирает %s (%d раз за 10 с) — не держу 20 с, чтобы не мигало", n, fb.n)
+          end
+        end
+      end
+    end
+  end
+  for n, f in pairs(SKEEP.forced) do
+    if not need[n] and S.frames - f.at > 30 then
+      SKEEP.forced[n] = nil
+      if skeepLet(n, f) then log("подгрузка: %s Шестой больше не нужна — отпускаю (как решила игра)", n) end
+    end
+  end
+end
+pcall(function()
+  RegisterLoadMapPreHook(function() SKEEP.forced = {}; SKEEP.lv = {}; SKEEP.fight = {}; SKEEP.pauseUntil = 0 end)
+end)
+for _, fn in ipairs({ "OnBeginOverlap", "OnEndOverlap" }) do
+  pcall(function()
+    RegisterHook("/Script/Helios.HeliosStreamingVolume:" .. fn, function() end, function()
+      if STREAM_KEEP and S.coop then pcall(streamKeepTick, true) end
+    end)
+  end)
+end
+
+-- v6.41: ФОН ЛОКАЦИИ И МУЗЫКА — ТОЛЬКО СЛУШАТЕЛЮ МОНО, пока есть второй слушатель
+AMB = AMB or { set = {}, said = {} }
+function ambMonoListener()
+  local pcm = nil; pcall(function() pcm = S.pc1.PlayerCameraManager end)
+  if not valid(pcm) then return nil end
+  local cls = StaticFindObject("/Script/AkAudio.AkComponent")
+  local arr = nil
+  pcall(function() arr = pcm:K2_GetComponentsByClass(cls) end)
+  if not arr then pcall(function() arr = pcm:GetComponentsByClass(cls) end) end
+  local found = nil
+  pcall(function()
+    local function chk(c) if valid(c) and not (LS2.comp and addrOf(c) == addrOf(LS2.comp)) then found = found or c end end
+    if type(arr) == "table" then for _, c in ipairs(arr) do chk(c) end
+    else for i = 1, arr:GetArrayNum() do chk(arr[i]) end end
+  end)
+  return found
+end
+function ambRestore(why)
+  local n = 0
+  for _, e in pairs(AMB.set) do pcall(function() if valid(e.c) then e.c:SetListenerToDefault(); n = n + 1 end end) end
+  AMB.set = {}
+  if n > 0 then log("звук: фон и музыка снова для всех слушателей (%s), %d", why, n) end
+end
+function ambListenerTick()
+  if S.frames % 15 ~= 8 then return end
+  local active = LS2.comp ~= nil and valid(LS2.comp)
+  if not active then if next(AMB.set) then ambRestore("второго слушателя нет") end; return end
+  local lib = StaticFindObject("/Script/Helios.Default__AudioSystemsBlueprintLibrary")
+  if not valid(lib) then return end
+  local ml = ambMonoListener()
+  if not ml then
+    if not AMB.said.noL then AMB.said.noL = true; log("звук: слушатель Моно на камере игрока 1 не найден — фон не трогаю") end
+    return
+  end
+  if AMB.ml ~= addrOf(ml) then if next(AMB.set) then ambRestore("слушатель Моно сменился") end; AMB.ml = addrOf(ml) end
+  for _, fn in ipairs({ "GetGlobalAmbienceComponent", "GetAudioVolumeAmbienceComponent", "GetMusicPlaybackComponent" }) do
+    local c = nil
+    local ok = pcall(function() c = lib[fn](lib, S.mono) end)
+    if not (ok and valid(c)) then c = nil; pcall(function() c = lib[fn](lib) end) end
+    if valid(c) then
+      local a = addrOf(c)
+      if not AMB.set[a] then
+        local okS, err = pcall(function() c:SetListeners({ ml }) end)
+        AMB.set[a] = { c = c }
+        log("звук: %s (%s) — только слушателю Моно: %s", fn, cname(c:GetOwner() or c), okS and "да" or tostring(err))
+      end
+    elseif not AMB.said[fn] then
+      AMB.said[fn] = true; log("звук: %s — нет компонента", fn)
+    end
+  end
+end
 function CFD.tick()
   pcall(p2ListenerTick)
+  pcall(ambListenerTick)
+  pcall(streamKeepTick, false)
   pcall(p2ExtTick)
   pcall(sprTick)
   do return end
@@ -10855,7 +11018,14 @@ function ptsubTick()
         PTSUB.fired = PTSUB.fired + 1
         log("зоны сценария: клон %s %s (Моно снаружи) — сценарию %s: %s", tag, e.name, h.fn:match("ActorBoundEvent_%d+_(%w+)") or h.fn, ok and "вызвал" or tostring(err))
       end
-      if inC and not PTSUB.inside[k] and not inM and en then
+      -- v6.41: Моно вышел из зоны, а клон в ней остался — сценарию «вошёл» за клона (стена сарая)
+      PTSUB.monoIn = PTSUB.monoIn or {}
+      local wasM = PTSUB.monoIn[k]; PTSUB.monoIn[k] = inM
+      if wasM and not inM and inC and en and e.beginFn and e.endFn and e.beginFn ~= e.endFn then
+        PTSUB.nat = PTSUB.nat or {}; PTSUB.nat[k] = false
+        callH(e.beginFn, "остался в")
+        PTSUB.inside[k] = true
+      elseif inC and not PTSUB.inside[k] and not inM and en then
         PTSUB.nat = PTSUB.nat or {}
         PTSUB.nat[k] = nativeC
         if nativeC then log("зоны сценария: клон вошёл в %s — игра заметила сама, сценарию «игрок» = клон", e.name)

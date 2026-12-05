@@ -3,7 +3,13 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.48"
+local VERSION = "v6.49"
+-- v6.49: перехват обработчиков сценария (v6.48) не ставится: UE4SS на этой игре не умеет перехватывать функции блюпринтов
+-- (UE4SS.log: «ProcessLocalScriptFunction is not available»; RegisterLoadMapPreHook тоже не работает: «hooking is disabled»).
+-- Теперь «пока хоть один внутри» — на уровне самой зоны: перехват её родной функции PawnTriggerVolume:OnEndOverlap.
+-- Перед ней: уходит один герой, а второй ещё в зоне — список получателей «вышел» (mOnPawnEndOverlap, TArray +0x2A0,
+-- число +0x2A8) на этот вызов обнуляется (native/ln2couch_poke.dll), после — возвращается. Набор пешек зоны игра ведёт
+-- как обычно, сценарий просто не получает «вышел», пока внутри остаётся второй.
 -- v6.48: 1) ЗОНЫ СЦЕНАРИЯ «ПОКА ХОТЬ ОДИН ВНУТРИ». Игра шлёт «вышел» каждой пешке отдельно (сценарий рассчитан на одного
 -- игрока): оба в сарае, Шестая вышла — сценарий показал стену, хотя Моно внутри. Теперь мод перехватывает сами обработчики
 -- «вышел» всех зон с парой вошёл/вышел (кто бы их ни позвал — игра или мод): после «вышел» одного героя, если второй ещё в
@@ -11165,6 +11171,74 @@ function sixHideUntilClone()
   SHU.hid, SHU.at = six, S.frames
   log("Шестая: прячу настоящую с появления — её место займёт клон (не будет видно переноса)")
 end
+-- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
+POKE = POKE or {}
+POKE_DLL = DIR .. "native/ln2couch_poke.dll"
+function pokeRun(list)
+  if not POKE.fn then
+    if POKE.failed then return nil end
+    local fn, err = nil, "нет package.loadlib"
+    if package and package.loadlib then fn, err = package.loadlib(POKE_DLL, "ln2_poke") end
+    if not fn then POKE.failed = true; log("запись памяти: библиотека не загрузилась — %s", tostring(err)); return nil end
+    POKE.fn = fn
+  end
+  local f = io.open(DIR .. "native/poke_req.txt", "w"); if not f then return nil end
+  for _, r in ipairs(list) do f:write(string.format("%x %d\n", r[1], r[2])) end
+  f:close()
+  pcall(POKE.fn)
+  local o = io.open(DIR .. "native/poke_out.txt", "r"); if not o then return nil end
+  local out = {}; for l in o:lines() do out[#out + 1] = l end; o:close()
+  return out
+end
+-- v6.49: зона сценария шлёт «вышел» только когда ушёл последний из героев
+PTEO = PTEO or { off = {}, n = 0 }
+function pteoEntry(v)
+  local a = addrOf(v)
+  for _, e in ipairs(PTSUB.list or {}) do if addrOf(e.vol) == a then return e end end
+  return nil
+end
+pcall(function()
+  local ok, err = pcall(RegisterHook, "/Script/Helios.PawnTriggerVolume:OnEndOverlap", function(ctx, p1, p2, p3, p4)
+    pcall(function()
+      if not posCoopOn() then return end
+      local v = ctx:get()
+      local e = pteoEntry(v)
+      if not (e and e.beginFn and e.endFn and e.beginFn ~= e.endFn) then return end
+      local leaving = nil
+      for _, p in ipairs({ p1, p2, p3, p4 }) do
+        pcall(function() local x = p:get(); local ax = addrOf(x); if ax and (ax == addrOf(S.mono) or ax == addrOf(AV.pawn)) then leaving = x end end)
+      end
+      if not leaving then return end
+      local other = addrOf(leaving) == addrOf(S.mono) and AV.pawn or S.mono
+      local inside = false; pcall(function() inside = v:IsOverlappingActor(other) end)
+      if not inside then return end
+      local base = v:GetAddress()
+      local r = peekRun({ { base + 0x2A8, 4 } })
+      if not (r and r[1] and r[1] ~= "ERR") then return end
+      local num = PK_i32(r[1], 0)
+      if num <= 0 or num > 64 then return end
+      local w = pokeRun({ { base + 0x2A8, 0 } })
+      if w and w[1] and w[1]:find("^OK") then
+        PTEO.off[addrOf(v)] = { base = base, num = num }
+        PTEO.n = PTEO.n + 1
+        if PTEO.n <= 60 or PTEO.n % 50 == 0 then
+          log("зоны сценария: %s — вышел %s, но %s ещё внутри — «вышел» сценарию не отдаю", e.name, addrOf(leaving) == addrOf(S.mono) and "Моно" or "клон", addrOf(other) == addrOf(S.mono) and "Моно" or "клон")
+        end
+      end
+    end)
+  end, function(ctx)
+    pcall(function()
+      local v = ctx:get()
+      local k = addrOf(v)
+      local st = k and PTEO.off[k]
+      if not st then return end
+      PTEO.off[k] = nil
+      local w = pokeRun({ { st.base + 0x2A8, st.num } })
+      if not (w and w[1] and w[1]:find("^OK")) then log("зоны сценария: список «вышел» вернуть не удалось!") end
+    end)
+  end)
+  log("зоны сценария: перехват PawnTriggerVolume:OnEndOverlap — %s", ok and "есть" or tostring(err):sub(1, 160))
+end)
 -- v6.48: «вышел» одного героя, а второй ещё в зоне — сценарию сразу «вошёл» за второго (для всех зон с парой)
 PTEH = PTEH or { reg = {}, byFn = {}, n = 0 }
 function ptsubEndHook(e, lsa)
@@ -11281,7 +11355,6 @@ local function ptsubBuild()
             local bf, ef, how = ptsubBindings(vol, fns)
             if not bf and not ef then bf, ef, how = fns[1], fns[2], "по номерам узлов" end
             list[#list + 1] = { vol = vol, name = vn, fns = fns, lsa = lsa, player = player, filter = f, beginFn = bf, endFn = ef, how = how }
-            if bf and ef and bf ~= ef then pcall(ptsubEndHook, list[#list], lsa) end
           end
         end
       end)

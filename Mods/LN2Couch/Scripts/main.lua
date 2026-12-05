@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.76"
+local VERSION = "v6.78"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2212,6 +2212,9 @@ function p2ExtTick(force)
   if S.frames % 2 ~= 0 and not force then return end
   local cm = nil; pcall(function() cm = pc2.PlayerCameraManager end)
   if not valid(cm) then return end
+  -- менеджер должен принадлежать этому контроллеру (иначе — объект прежнего мира)
+  local own = nil; pcall(function() own = cm.PCOwner end)
+  if not (valid(own) and addrOf(own) == addrOf(pc2)) then return end
   local key = addrOf(cm) .. ":" .. addrOf(SPL.cam)
   if EXT.key ~= key then EXT.key, EXT.on = key, nil end
   -- нужна ли «внешняя камера»
@@ -2462,7 +2465,13 @@ function forgetLevelRefs(why)
   if AMB then AMB.set = {}; AMB.mlObj = nil; AMB.ml = nil end
   if EP then EP.hidPawn, EP.readyAt = nil, nil end
   if PTB then PTB.cache = {} end
-  if POOB then POOB.off = {} end   -- v6.76: менеджеры «вне границ» нового уровня — выключить заново
+  if POOB then POOB.off = {} end
+  if CKV then CKV.off = {} end
+  -- v6.78: второй игрок движка и его менеджер камер — заново после перезапуска уровня. Фатал v6.76 (01:38:20):
+  -- внешняя камера запускалась у менеджера из прежнего мира (EP2.pc держался до 60 тактов) — exe+0xA27620
+  -- читает массив менеджера (+0x27D0) из освобождённой памяти
+  if EP2 then EP2.pc, EP2.at = nil, -999 end
+  if EXT then EXT.key, EXT.on = nil, nil end   -- v6.76: менеджеры «вне границ» нового уровня — выключить заново
   if PTSUB then PTSUB.list = nil; PTSUB.at = -1000 end   -- v6.65: собрать заново для нового уровня (заранее, пока Шестая спит)
   if PTEH then PTEH.byFn = {} end
   if SHU then SHU.hid = nil end
@@ -2740,10 +2749,16 @@ function preSpawnPlace(start)
     return d
   end
   local dm = 0
-  pcall(function() dm = move(start, p.m, "Моно") end)
+  -- v6.77: точка игры далеко от записанного места Моно (> 15 м) — значит, точку создал не Моно (клон зашёл в зону
+  -- контрольной точки: сохранение «чердак», а Моно в сарае). Переносить такую точку нельзя: её «сон/пробуждение»
+  -- через ~6 с перезапускает появление (журналы v6.71–v6.76). Моно — где ставит игра; Шестая — на своё место
+  local farM = false
+  pcall(function() local l = start:K2_GetActorLocation(); farM = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2) > 1500 end)
+  if farM then log("появление: точка %s далеко от записанного места Моно — её создал не Моно; Моно где ставит игра", start:GetFName():ToString())
+  else pcall(function() dm = move(start, p.m, "Моно") end) end
   -- v6.71: части у места Моно — тоже заранее (точка игры может быть далеко: чердак, а Моно записан в сарае)
   local lvm = {}
-  pcall(function() lvm = preSpawnLevels({ X = p.m.x, Y = p.m.y, Z = p.m.z }) end)
+  if not farM then pcall(function() lvm = preSpawnLevels({ X = p.m.x, Y = p.m.y, Z = p.m.z }) end) end
   local ds, sn, lv = -1, "-", {}
   if p.c then
     pcall(function()
@@ -17853,12 +17868,47 @@ function playpalBoundsTick()
     end)
   end
 end
+
+-- v6.77: КОНТРОЛЬНЫЕ ТОЧКИ — ТОЛЬКО МОНО. Клон для игры «игрок» (класс Моно) и, зайдя в зону контрольной точки
+-- (ACheckpointVolume), сохранял игру с точкой у себя, а Моно — далеко (сохранение «чердак», Моно в сарае).
+-- Зону, в которой нет Моно, а клон рядом (рамка + 3 м), выключаем (столкновения), пока клон не отойдёт
+CKV = CKV or { off = {} }
+function checkpointVolTick()
+  if S.frames % 5 ~= 1 then return end
+  local on = COOPCFG and COOPCFG.coop and AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono)
+  local cl = nil; if on then pcall(function() local l = AV.pawn:K2_GetActorLocation(); cl = { X = l.X, Y = l.Y, Z = l.Z } end) end
+  for _, v in ipairs(FindAllOf("CheckpointVolume") or {}) do
+    pcall(function()
+      if not valid(v) then return end
+      local a = addrOf(v)
+      local want = false
+      if on and cl then
+        -- выключенная зона пересечений не видит — Моно проверяем по рамке зоны
+        local o, e = {}, {}
+        v:GetActorBounds(false, o, e, false)
+        local monoIn = false
+        pcall(function() local m = S.mono:K2_GetActorLocation(); monoIn = o.X and math.abs(m.X - o.X) <= e.X and math.abs(m.Y - o.Y) <= e.Y and math.abs(m.Z - o.Z) <= e.Z end)
+        if not monoIn then
+          if o.X and math.abs(cl.X - o.X) <= e.X + 300 and math.abs(cl.Y - o.Y) <= e.Y + 300 and math.abs(cl.Z - o.Z) <= e.Z + 300 then want = true end
+        end
+      end
+      if want and not CKV.off[a] then
+        CKV.off[a] = true; v:SetActorEnableCollision(false)
+        log("контрольные точки: %s — рядом клон, Моно нет — зона выключена (точку создаёт только Моно)", v:GetFName():ToString())
+      elseif not want and CKV.off[a] then
+        CKV.off[a] = nil; v:SetActorEnableCollision(true)
+        log("контрольные точки: %s — снова как в игре", v:GetFName():ToString())
+      end
+    end)
+  end
+end
 function earlyTick()
   if not EARLY_P2 then return end
   pcall(p2BrainFix)
   pcall(sixHideUntilClone)
   pcall(sixSpawnGuard)
   pcall(playpalBoundsTick)
+  pcall(checkpointVolTick)
   pcall(camJerkTick)
   -- v6.65: список зон сценария (тяжёлый: функции всех сценариев уровня + чтение памяти) — собрать, пока Шестая спит,
   -- а не в момент, когда клон встаёт (было 1.8 с замирания игры ровно при подмене)

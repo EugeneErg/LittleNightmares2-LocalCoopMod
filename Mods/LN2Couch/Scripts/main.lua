@@ -3,7 +3,11 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.59"
+local VERSION = "v6.60"
+-- v6.60: перехват EventPlayerSpawned (блюпринт) в v6.59 не ставился (UE4SS здесь не перехватывает функции блюпринтов) —
+-- переноса не было. Теперь — родные функции: GameModeBase:SpawnDefaultPawnFor для игрока 1 (самое раннее: точка
+-- текущей контрольной точки — IsCurrentCheckpoint — и её спаунер Шестой переносятся до появления Моно),
+-- HeliosPlayerStart:Teleport и AISpawner:SpawnAI (перед ними — ещё раз, если точку/спаунер к тому времени догрузили).
 -- v6.59: ПОЯВЛЕНИЕ НАТИВНО НА ЗАПИСАННЫХ МЕСТАХ. Моно ставит точка возрождения (HeliosPlayerStart, событие EventPlayerSpawned
 -- — телепорт и поза сна), Шестую — связанный с ней спаунер (mLinkedSpawners: BP_PlaypalSixSpawner, анимация
 -- SleepSpawn_Six_Squat). Мод перед EventPlayerSpawned (перехват события) переносит саму точку на записанное место Моно,
@@ -2688,20 +2692,40 @@ function preSpawnPlace(start)
   log("появление: точка %s — %s на место Моно (%.0f см), спаунер Шестой %s на её место (%.0f см), части уровня у Шестой заказаны: %s",
     hash:sub(1, 8), start:GetFName():ToString(), dm, sn, ds, #lv > 0 and table.concat(lv, ",") or "-")
 end
+function preSpawnCurrent(why)
+  local found = 0
+  for _, st in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
+    pcall(function()
+      if not valid(st) then return end
+      local cur = false; pcall(function() cur = st:IsCurrentCheckpoint() end)
+      if cur then found = found + 1; preSpawnPlace(st) end
+    end)
+  end
+  if PRESP.saidCur ~= why then PRESP.saidCur = why; log("появление: %s — текущих точек возрождения %d", why, found) end
+end
 function preSpawnHook()
-  if PRESP.hooked or PRESP.tries > 600 then return end
-  local fn = "/Game/GameplayLogic/Spawn/BP_HeliosPlayerStart.BP_HeliosPlayerStart_C:EventPlayerSpawned"
-  if not valid(StaticFindObject(fn)) then return end
-  PRESP.tries = PRESP.tries + 1
-  local ok, err = pcall(RegisterHook, fn, function(ctx, player)
+  if PRESP.hooked then return end
+  PRESP.hooked = true
+  local r = {}
+  local ok1, e1 = pcall(RegisterHook, "/Script/Helios.HeliosPlayerStart:Teleport", function(ctx)
     pcall(function() preSpawnPlace(ctx:get()) end)
   end)
-  PRESP.hooked = ok
-  log("появление: перехват EventPlayerSpawned (точка возрождения) — %s", ok and "есть" or tostring(err):sub(1, 140))
+  r[#r + 1] = "Teleport " .. (ok1 and "есть" or tostring(e1):sub(1, 80))
+  local ok2, e2 = pcall(RegisterHook, "/Script/Helios.AISpawner:SpawnAI", function(ctx)
+    pcall(function()
+      local sp = ctx:get()
+      if not (valid(sp) and cname(sp):find("PlaypalSixSpawner")) then return end
+      PRESP.spawnAI = (PRESP.spawnAI or 0) + 1
+      log("появление: спаунер Шестой %s создаёт её", sp:GetFName():ToString())
+      preSpawnCurrent("перед созданием Шестой")
+    end)
+  end)
+  r[#r + 1] = "SpawnAI " .. (ok2 and "есть" or tostring(e2):sub(1, 80))
+  log("появление: перехваты — %s", table.concat(r, ", "))
 end
+pcall(preSpawnHook)
 function curtainTick()
   pcall(gameStateLog)
-  if S.frames % 15 == 7 then pcall(preSpawnHook) end
   if CURT.fade then
     CURT.fade = CURT.fade - 1 / 15
     if CURT.fade <= 0 then
@@ -17601,6 +17625,7 @@ pcall(function()
     pcall(function()
       if not EARLY_P2 then return end
       local id = 0; pcall(function() id = ctl:get().Player.ControllerId or 0 end)
+      if id == 0 then pcall(preSpawnCurrent, "появление Моно (SpawnDefaultPawnFor)") end   -- v6.60
       if id ~= P2_PAD then return end
       -- v5.98: такт контроллера игрока 2 — выключен, пока мод не возьмёт его героя
       pcall(function() UEHelpers.GetGameMapsSettings().bUseSplitscreen = false end)

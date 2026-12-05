@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.78"
+local VERSION = "v6.79"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18087,6 +18087,25 @@ function posLookup()
   if POS.last and POS.last.hash == hash then p = { m = POS.last.m, c = POS.last.c }
   elseif POS.root then p = posRead(POS.root .. "\\" .. hash .. "\\pos.txt") end
   if not p then log("позиции: у точки %s (%s) позиций нет — герои там, где их ставит игра", hash:sub(1, 8), why); return nil end
+  -- v6.79: запись не от этой контрольной точки — Моно записан дальше 15 м от точки игры (точку создал не Моно,
+  -- а клон: сохранение «чердак», Моно в сарае). Такую запись не применяем НИГДЕ (все пути переноса идут через
+  -- posLookup): герои — где ставит игра. Иначе Моно переносили в незагруженный сарай → смерть / перезапуск
+  local far, sn, sd = false, "-", 0
+  pcall(function()
+    for _, st in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
+      if valid(st) and st:IsCurrentCheckpoint() then
+        local full = st:GetFullName()
+        local o = POSST and POSST.orig and POSST.orig[full]
+        local l = o and o.loc or st:K2_GetActorLocation()
+        local d = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2)
+        if d > 1500 then far, sn, sd = true, st:GetFName():ToString(), d end
+      end
+    end
+  end)
+  if far then
+    if POS.farSaid ~= hash then POS.farSaid = hash; log("позиции: точка %s — запись не от этой контрольной точки (%s в %.0f м от записанного Моно): не применяю, герои — где ставит игра", hash:sub(1, 8), sn, sd / 100) end
+    return nil
+  end
   return p, hash, why
 end
 

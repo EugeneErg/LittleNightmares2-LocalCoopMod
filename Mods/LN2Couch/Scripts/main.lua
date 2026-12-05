@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.61"
+local VERSION = "v6.62"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2634,18 +2634,37 @@ end
 
 -- v6.59: появление нативно на записанных местах (см. заголовок)
 PRESP = PRESP or { hooked = false, tries = 0, done = {} }
-function preSpawnLevels(pt)
-  -- части уровня у точки: зоны подгрузки, в которые точка попадает
-  local names = {}
+
+-- v6.62: в какие зоны подгрузки попадает точка. EncompassesPoint(pt, 0, {}) из Lua возвращал «нет» (части не находились) —
+-- проверяем по рамке кисти зоны (Bounds) и, если есть герой, по пересечению с ним; заказать лишнюю часть безвредно
+function volsAtPoint(pt, actor)
+  local names, how = {}, {}
   for _, v in ipairs(FindAllOf("HeliosStreamingVolume") or {}) do
     pcall(function()
       if not valid(v) then return end
-      local inside = false; pcall(function() inside = v:EncompassesPoint(pt, 0, {}) end)
+      local inside, m = false, nil
+      if actor and valid(actor) then pcall(function() if v:IsOverlappingActor(actor) then inside, m = true, "пересеч" end end) end
+      if not inside then pcall(function() local r = v:EncompassesPoint(pt, 0.0); if r == true then inside, m = true, "точка" end end) end
+      if not inside then pcall(function()
+        local b = v.BrushComponent.Bounds; local o, e = b.Origin, b.BoxExtent
+        if math.abs(pt.X - o.X) <= e.X and math.abs(pt.Y - o.Y) <= e.Y and math.abs(pt.Z - o.Z) <= e.Z then inside, m = true, "рамка" end
+      end) end
       if not inside then return end
+      how[m] = (how[m] or 0) + 1
       local arr = v.mSublevels
       for i = 1, arr:GetArrayNum() do local n = nil; pcall(function() n = arr[i].mSublevel:ToString() end); if n and n ~= "None" then names[n] = true end end
     end)
   end
+  local list = {}; for n in pairs(names) do list[#list + 1] = n end; table.sort(list)
+  local hs = {}; for k, c in pairs(how) do hs[#hs + 1] = k .. " " .. c end
+  return list, table.concat(hs, ", ")
+end
+function preSpawnLevels(pt)
+  -- части уровня у точки: зоны подгрузки, в которые точка попадает
+  local names = {}
+  local list, how = volsAtPoint(pt)
+  for _, n in ipairs(list) do names[n] = true end
+  PRESP.how = how
   local got = {}
   local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
   for n in pairs(names) do
@@ -2958,6 +2977,25 @@ function P2H()
   if AVATAR_TEST and AV and AV.state == "on" and valid(AV.pawn) and not AV.sixOut then return AV.pawn end
   return S.six
 end
+-- v6.62: до клона (Шестая ещё спит после загрузки) второй вид — тот же второй игрок движка, что потом поведёт клон;
+-- смотрит на настоящую Шестую, чтобы экран делился сразу после загрузки, а не когда клон встанет
+function P2early()
+  if not (AVATAR_TEST and COOPCFG and COOPCFG.coop and S.coop) or P2borrow() then return nil end
+  if SN and SN.state == "on" then return nil end
+  if not valid(S.six) then return nil end
+  if EP2.pc and valid(EP2.pc) and S.frames - EP2.at < 60 then return EP2.pc end
+  EP2.pc, EP2.at = nil, S.frames
+  for _, cn in ipairs({ "BP_PlayerPawnController_C", "PlayerController" }) do
+    for _, c in ipairs(FindAllOf(cn) or {}) do
+      if not EP2.pc and valid(c) and addrOf(c) ~= addrOf(S.pc1) and pcId(c) == P2_PAD then
+        local cam = nil; pcall(function() cam = c.PlayerCameraManager end)
+        if valid(cam) then EP2.pc = c end
+      end
+    end
+  end
+  return EP2.pc
+end
+EP2 = EP2 or { at = -999 }
 function P2borrow() return AVATAR_TEST and AV and AV.state == "on" and valid(AV.pc) and not (STAGE and STAGE.taken) end
 SPLIT_ENABLED = true
 ROOM_CAMERA = true
@@ -2969,7 +3007,15 @@ function splitInit()
   -- v3.07: в кооперативе с клоном второй вид — контроллер клона; пока клона
   -- нет (первые секунды), разделение не включаем — иначе игроков станет три
   if AVATAR_TEST then
-    if not P2borrow() then return false end
+    if not P2borrow() then
+      local epc = P2early()
+      if not valid(epc) then return false end
+      if not valid(SPL.pc) then
+        SPL.pc = epc; SPL.borrowed = true; SPL.pcAddr = epc:GetAddress(); SPL.pcCls = cname(epc)
+        pcall(function() SPL.lp = epc.Player end)
+        log("экран: второй вид сразу после загрузки — второй игрок движка (%s, номер %s), смотрит на Шестую, пока клон не встанет", cname(epc), tostring(pcId(epc)))
+      end
+    end
     if not valid(SPL.pc) then
       SPL.pc = AV.pc; SPL.borrowed = true; SPL.pcAddr = AV.pc:GetAddress(); SPL.pcCls = cname(AV.pc)
       pcall(function() SPL.lp = AV.pc.Player end)
@@ -17593,18 +17639,10 @@ end
 
 -- v6.61: Шестая после загрузки ждёт пол в позе сна
 SSG = SSG or {}
-function ssgLevels(pt)
-  local names = {}
-  for _, v in ipairs(FindAllOf("HeliosStreamingVolume") or {}) do
-    pcall(function()
-      if not valid(v) then return end
-      local inside = false; pcall(function() inside = v:EncompassesPoint(pt, 0, {}) end)
-      if not inside then return end
-      local arr = v.mSublevels
-      for i = 1, arr:GetArrayNum() do local n = nil; pcall(function() n = arr[i].mSublevel:ToString() end); if n and n ~= "None" then names[#names + 1] = n end end
-    end)
-  end
-  return names
+function ssgLevels(pt, six)
+  local list, how = volsAtPoint(pt, six)
+  if how ~= SSG.how then SSG.how = how; log("появление: части у Шестой — %s (найдено: %s)", #list > 0 and table.concat(list, ",") or "-", how ~= "" and how or "ничего") end
+  return list
 end
 function ssgLevel(n)
   local lv = nil
@@ -17615,14 +17653,12 @@ function ssgLevel(n)
   return valid(lv) and lv or nil
 end
 function sixSpawnGuard()
-  if not (COOPCFG and COOPCFG.coop) then return end
   if S.frames % 2 ~= 0 then return end
   local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
   if not valid(six) then SSG.cur = nil; return end
   local a = addrOf(six)
   if SSG.cur ~= a then
     SSG.cur, SSG.at, SSG.done, SSG.okN, SSG.names, SSG.namesAt = a, S.frames, false, 0, nil, -999
-    if not (POS and POS.armed) then SSG.done = true; return end
     pcall(function() six.CharacterMovement:DisableMovement() end)
     pcall(function() local l = six:K2_GetActorLocation(); SSG.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
     log("появление: Шестая появилась — стоит в своей позе, пока не загрузится пол у её места")
@@ -17630,7 +17666,7 @@ function sixSpawnGuard()
   if SSG.done then return end
   -- место могли поправить (запись позиций) — берём текущее, пока она не сдвинулась вниз
   pcall(function() local l = six:K2_GetActorLocation(); if SSG.loc and (math.abs(l.X - SSG.loc.X) > 50 or math.abs(l.Y - SSG.loc.Y) > 50 or l.Z > SSG.loc.Z + 5) then SSG.loc = { X = l.X, Y = l.Y, Z = l.Z }; SSG.names = nil end end)
-  if not SSG.names or S.frames - SSG.namesAt > 30 then SSG.names = ssgLevels(SSG.loc); SSG.namesAt = S.frames end
+  if not SSG.names or S.frames - SSG.namesAt > 30 then SSG.names = ssgLevels(SSG.loc, six); SSG.namesAt = S.frames end
   local missing = nil
   for _, n in ipairs(SSG.names) do
     local lv = ssgLevel(n)
@@ -17644,8 +17680,8 @@ function sixSpawnGuard()
     if math.abs(l.Z - SSG.loc.Z) > 5 then six:K2_SetActorLocation(SSG.loc, false, {}, true) end
     six.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 }
   end)
-  if missing then SSG.okN = 0 else SSG.okN = SSG.okN + 1 end
-  local late = S.frames - SSG.at > 450
+  if missing or #SSG.names == 0 then SSG.okN = 0 else SSG.okN = SSG.okN + 1 end
+  local late = S.frames - SSG.at > 450 or (#SSG.names == 0 and S.frames - SSG.at > 60)
   if SSG.okN >= 3 or late then
     pcall(function() six.CharacterMovement:SetMovementMode(1, 0) end)
     SSG.done = true
@@ -18879,6 +18915,10 @@ local function Tick()
       -- игры «напарник», и в одиночку он тащил ящик с силой Шестой (0.2)
       if S.frames % 5 == 0 then pcall(dragDynTick); DRAGM.on = true end
       if S.frames % 10 == 0 then pcall(dragRecon) end
+    elseif P2early() then
+      -- v6.62: кооператив включён, клон ещё не встал (Шестая спит) — экран уже делится, второй вид на Шестой
+      SPT("такт: экран (до клона)")
+      pcall(splitTick)
     elseif S.p2ai then
       -- Шестой управляет её ИИ — экран общий
       if SPL.pcAddr or SPL.camAddr then pcall(SPL.safeOff, "Шестая под ИИ") end

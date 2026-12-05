@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.66"
+local VERSION = "v6.67"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -15333,8 +15333,15 @@ pcall(function()
       local w = wc:get()
       if not (w and cname(w):find("HidingVolume")) then return end
       -- v5.78: мешаем только «спрятать» из-за клона: клона в зоне нет — прячет игра
+      -- v6.67: герой второго игрока — «игрок» для игры с момента, как его переносят на место Шестой, ещё ДО AV.state=="on"
+      -- (журнал v6.65/v6.66: клон встал на чердак, InCabin/155_Attic спрятали сарай для всех, Моно провалился)
       local cloneIn = false
-      pcall(function() if AV and AV.state == "on" and valid(AV.pawn) then cloneIn = w:IsOverlappingActor(AV.pawn) end end)
+      pcall(function()
+        for _, pw in ipairs({ AV and AV.pawn, EP and EP.hidPawn }) do
+          if not cloneIn and valid(pw) and addrOf(pw) ~= addrOf(S.mono) then cloneIn = w:IsOverlappingActor(pw) end
+        end
+        if not cloneIn and EP2 and valid(EP2.pc) then local pw = EP2.pc.Pawn; if valid(pw) and addrOf(pw) ~= addrOf(S.mono) then cloneIn = w:IsOverlappingActor(pw) end end
+      end)
       if not cloneIn then return end
       local monoIn = false; pcall(function() monoIn = w:IsOverlappingActor(S.mono) end)
       local st = sub:get()
@@ -17684,6 +17691,7 @@ function sixSpawnGuard()
     pcall(function() six.CharacterMovement:DisableMovement() end)
     pcall(function() local l = six:K2_GetActorLocation(); SSG.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
     log("появление: Шестая появилась — стоит в своей позе, пока не загрузится пол у её места")
+    CJT.untilF = S.frames + 900; CJT.last = {}
   end
   if SSG.done then return end
   -- место могли поправить (запись позиций) — берём текущее, пока она не сдвинулась вниз
@@ -17710,11 +17718,36 @@ function sixSpawnGuard()
     log("появление: пол у Шестой %s — отпускаю (%.1f с, частей %d)", late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - SSG.at) / 30, #SSG.names)
   end
 end
+
+-- v6.67: разведка «камера дёрнулась» после загрузки: скачки вида у обоих менеджеров камер (15 с после появления Шестой)
+CJT = CJT or { untilF = -1, last = {} }
+function camJerkTick()
+  if S.frames > CJT.untilF then return end
+  for i, pc in ipairs({ S.pc1, SPL and SPL.pc }) do
+    pcall(function()
+      if not valid(pc) then return end
+      local cm = pc.PlayerCameraManager; if not valid(cm) then return end
+      local l = cm:GetCameraLocation(); local r = cm:GetCameraRotation()
+      local cur = { x = l.X, y = l.Y, z = l.Z, p = r.Pitch, yw = r.Yaw, f = S.frames }
+      local o = CJT.last[i]
+      if o and cur.f - o.f <= 2 then
+        local d = math.sqrt((cur.x - o.x) ^ 2 + (cur.y - o.y) ^ 2 + (cur.z - o.z) ^ 2)
+        local dy = math.abs(((cur.yw - o.yw) + 540) % 360 - 180); local dp = math.abs(cur.p - o.p)
+        if d > 40 or dy > 4 or dp > 4 then
+          local vt = "-"; pcall(function() vt = cname(pc:GetViewTarget()) end)
+          log("камера-скачок: экран %d, кадр %d — сдвиг %.0f см, поворот %.1f°, наклон %.1f° | вид %s | внешняя %s | Шестая %s", i, S.frames, d, dy, dp, vt, tostring(EXT and EXT.on), (AV and AV.state == "on") and "клон" or "спит/ИИ")
+        end
+      end
+      CJT.last[i] = cur
+    end)
+  end
+end
 function earlyTick()
   if not EARLY_P2 then return end
   pcall(p2BrainFix)
   pcall(sixHideUntilClone)
   pcall(sixSpawnGuard)
+  pcall(camJerkTick)
   -- v6.65: список зон сценария (тяжёлый: функции всех сценариев уровня + чтение памяти) — собрать, пока Шестая спит,
   -- а не в момент, когда клон встаёт (было 1.8 с замирания игры ровно при подмене)
   if PTSUB and not PTSUB.list and S.frames % 15 == 7 and P2early() and not (AV and AV.state == "on") then

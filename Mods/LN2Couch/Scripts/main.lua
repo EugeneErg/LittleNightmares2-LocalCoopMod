@@ -3,7 +3,10 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.49"
+local VERSION = "v6.50"
+-- v6.50: ЗАНАВЕС ПРИ ПОЯВЛЕНИИ. При игре вдвоём после загрузки экраны чёрные, пока не закончена расстановка: Моно на месте,
+-- клон Шестой взят и показан, части уровня под Шестой видны (она не удерживается). Потом за 0,5 с открываются.
+-- Перенос героев и дорисовка комнат больше не видны. Не дождались за 20 с — открываются всё равно.
 -- v6.49: перехват обработчиков сценария (v6.48) не ставится: UE4SS на этой игре не умеет перехватывать функции блюпринтов
 -- (UE4SS.log: «ProcessLocalScriptFunction is not available»; RegisterLoadMapPreHook тоже не работает: «hooking is disabled»).
 -- Теперь «пока хоть один внутри» — на уровне самой зоны: перехват её родной функции PawnTriggerVolume:OnEndOverlap.
@@ -2532,6 +2535,58 @@ if HIDE_RECON then
       end)
     end)
     pcall(hlogWrite, "перехват " .. fp .. ": " .. (ok and "есть" or tostring(err):sub(1, 120)))
+  end
+end
+
+-- v6.50: занавес при появлении (см. заголовок)
+CURT = CURT or { mono = nil, on = false, at = 0, okN = 0, fade = nil }
+function curtainCams()
+  local t = {}
+  for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+    pcall(function() if valid(c) then local cm = c.PlayerCameraManager; if valid(cm) then t[#t + 1] = cm end end end)
+  end
+  return t
+end
+function curtainSet(v)
+  for _, cm in ipairs(curtainCams()) do pcall(function() cm:SetManualCameraFade(v, { R = 0, G = 0, B = 0, A = 1 }, false) end) end
+end
+function curtainReady()
+  if not (S.coop and AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono)) then return false, "кооператив" end
+  if EP and EP.hidPawn then return false, "клон не показан" end
+  if SKEEP and SKEEP.frozen then return false, "Шестая ждёт пол" end
+  local need = {}; pcall(function() need = hvwCloneNeeds() end)
+  for n in pairs(need) do
+    local lv = skeepLevel(n)
+    if lv then local vis = true; pcall(function() vis = lv:IsLevelVisible() end); if not vis then return false, "часть " .. n end end
+  end
+  return true
+end
+function curtainTick()
+  if CURT.fade then
+    CURT.fade = CURT.fade - 1 / 15
+    if CURT.fade <= 0 then
+      CURT.fade = nil
+      for _, cm in ipairs(curtainCams()) do pcall(function() cm:SetManualCameraFade(0.0, { R = 0, G = 0, B = 0, A = 1 }, false); cm:StopCameraFade() end) end
+    else curtainSet(CURT.fade) end
+    return
+  end
+  if not (COOPCFG and COOPCFG.coop) then if CURT.on then CURT.on = false; CURT.fade = 1.0 end; return end
+  local m = nil; pcall(function() m = FindFirstOf("BP_PlayerPawn_C") end)
+  local am = addrOf(m)
+  -- новый Моно (загрузка / возрождение) — занавес
+  if am and am ~= CURT.mono and not (AV and AV.state == "on" and valid(AV.pawn) and addrOf(AV.pawn) == am) then
+    CURT.mono = am
+    CURT.on, CURT.at, CURT.okN = true, S.frames, 0
+    log("занавес: появление героев — экраны чёрные до конца расстановки")
+  end
+  if not CURT.on then return end
+  curtainSet(1.0)
+  local ready, why = curtainReady()
+  if ready then CURT.okN = CURT.okN + 1 else CURT.okN = 0; CURT.why = why end
+  local late = S.frames - CURT.at > 600
+  if CURT.okN >= 10 or late then
+    CURT.on = false; CURT.fade = 1.0
+    log("занавес: открываю (%s, %.1f с)", late and ("не дождался: " .. tostring(CURT.why)) or "всё на местах", (S.frames - CURT.at) / 30)
   end
 end
 function CFD.tick()
@@ -18163,6 +18218,7 @@ local function Tick()
   do local okV, eV = pcall(voidTick); if not okV and not VOID.err then VOID.err = true; log("пустота: ошибка %s", tostring(eV)) end end
   if S.frames % 10 == 0 then pcall(posSixLate) end
   pcall(posLockTick)
+  pcall(curtainTick)
   do local okEp, eEp = pcall(earlyTick); if not okEp and not EP.err then EP.err = true; log("второй игрок (до загрузки): ошибка %s", tostring(eEp)) end end
   do local okR, eR = pcall(posRestartTick); if not okR and not POS.rstErr then POS.rstErr = true; log("позиции (возврат): ошибка %s", tostring(eR)) end end
   do local okH, eH = pcall(posHoldTick); if not okH and not POS.holdErr then POS.holdErr = true; log("позиции (пол): ошибка %s", tostring(eH)) end end

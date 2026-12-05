@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.70"
+local VERSION = "v6.71"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2740,6 +2740,9 @@ function preSpawnPlace(start)
   end
   local dm = 0
   pcall(function() dm = move(start, p.m, "Моно") end)
+  -- v6.71: части у места Моно — тоже заранее (точка игры может быть далеко: чердак, а Моно записан в сарае)
+  local lvm = {}
+  pcall(function() lvm = preSpawnLevels({ X = p.m.x, Y = p.m.y, Z = p.m.z }) end)
   local ds, sn, lv = -1, "-", {}
   if p.c then
     pcall(function()
@@ -2752,8 +2755,8 @@ function preSpawnPlace(start)
     lv = preSpawnLevels({ X = p.c.x, Y = p.c.y, Z = p.c.z })
     POSST.movedHash = hash; POSST.movedAt = S.frames
   end
-  log("появление: точка %s — %s на место Моно (%.0f см), спаунер Шестой %s на её место (%.0f см), части уровня у Шестой заказаны: %s",
-    hash:sub(1, 8), start:GetFName():ToString(), dm, sn, ds, #lv > 0 and table.concat(lv, ",") or "-")
+  log("появление: точка %s — %s на место Моно (%.0f см), спаунер Шестой %s на её место (%.0f см), части заказаны: у Моно %s; у Шестой %s",
+    hash:sub(1, 8), start:GetFName():ToString(), dm, sn, ds, #lvm > 0 and table.concat(lvm, ",") or "-", #lv > 0 and table.concat(lv, ",") or "-")
 end
 function preSpawnCurrent(why)
   local found = 0
@@ -17715,24 +17718,29 @@ function ssgLevel(n)
   end)
   return valid(lv) and lv or nil
 end
-function sixSpawnGuard()
-  if S.frames % 2 ~= 0 then return end
-  local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
-  if not valid(six) then SSG.cur = nil; return end
-  local a = addrOf(six)
-  if SSG.cur ~= a then
-    SSG.cur, SSG.at, SSG.done, SSG.okN, SSG.names, SSG.namesAt = a, S.frames, false, 0, nil, -999
-    pcall(function() six.CharacterMovement:DisableMovement() end)
-    pcall(function() local l = six:K2_GetActorLocation(); SSG.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
-    log("появление: Шестая появилась — стоит в своей позе, пока не загрузится пол у её места")
+-- v6.71: сторож пола для обоих героев: после загрузки герой стоит (движение выключено), пока у его места
+-- не видны части уровня (зоны подгрузки, которые он пересекает); заказывает их каждый такт
+HSG = HSG or { six = {}, mono = {} }
+function heroSpawnGuard(G, pawn, who)
+  if not valid(pawn) then G.cur = nil; return end
+  local a = addrOf(pawn)
+  if G.cur ~= a then
+    G.cur, G.at, G.done, G.okN, G.names, G.namesAt = a, S.frames, false, 0, nil, -999
+    pcall(function() pawn.CharacterMovement:DisableMovement() end)
+    pcall(function() local l = pawn:K2_GetActorLocation(); G.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
+    log("появление: %s появился(ась) — стоит, пока не загрузится пол у места", who)
     CJT.untilF = S.frames + 900; CJT.last = {}
   end
-  if SSG.done then return end
-  -- место могли поправить (запись позиций) — берём текущее, пока она не сдвинулась вниз
-  pcall(function() local l = six:K2_GetActorLocation(); if SSG.loc and (math.abs(l.X - SSG.loc.X) > 50 or math.abs(l.Y - SSG.loc.Y) > 50 or l.Z > SSG.loc.Z + 5) then SSG.loc = { X = l.X, Y = l.Y, Z = l.Z }; SSG.names = nil end end)
-  if not SSG.names or S.frames - SSG.namesAt > 30 then SSG.names = ssgLevels(SSG.loc, six); SSG.namesAt = S.frames end
+  if G.done then return end
+  -- место могли поправить (точка игры, запись позиций) — берём текущее, пока не сдвинулся вниз
+  pcall(function() local l = pawn:K2_GetActorLocation(); if G.loc and (math.abs(l.X - G.loc.X) > 50 or math.abs(l.Y - G.loc.Y) > 50 or l.Z > G.loc.Z + 5) then G.loc = { X = l.X, Y = l.Y, Z = l.Z }; G.names = nil; G.okN = 0 end end)
+  if not G.names or S.frames - G.namesAt > 30 then
+    local list, how = volsAtPoint(G.loc, pawn); G.names = list; G.namesAt = S.frames
+    local sig = table.concat(list, ",")
+    if sig ~= G.sig then G.sig = sig; log("появление: части у места (%s) — %s (найдено: %s)", who, #list > 0 and sig or "-", how ~= "" and how or "ничего") end
+  end
   local missing = nil
-  for _, n in ipairs(SSG.names) do
+  for _, n in ipairs(G.names) do
     local lv = ssgLevel(n)
     if lv then
       local vis = false; pcall(function() vis = lv:IsLevelVisible() end)
@@ -17740,17 +17748,26 @@ function sixSpawnGuard()
     end
   end
   pcall(function()
-    local l = six:K2_GetActorLocation()
-    if math.abs(l.Z - SSG.loc.Z) > 5 then six:K2_SetActorLocation(SSG.loc, false, {}, true) end
-    six.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 }
+    local l = pawn:K2_GetActorLocation()
+    if math.abs(l.Z - G.loc.Z) > 5 then pawn:K2_SetActorLocation(G.loc, false, {}, true) end
+    pawn.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 }
   end)
-  if missing or #SSG.names == 0 then SSG.okN = 0 else SSG.okN = SSG.okN + 1 end
-  local late = S.frames - SSG.at > 450 or (#SSG.names == 0 and S.frames - SSG.at > 60)
-  if SSG.okN >= 3 or late then
-    pcall(function() six.CharacterMovement:SetMovementMode(1, 0) end)
-    SSG.done = true
-    log("появление: пол у Шестой %s — отпускаю (%.1f с, частей %d)", late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - SSG.at) / 30, #SSG.names)
+  if missing or #G.names == 0 then G.okN = 0 else G.okN = G.okN + 1 end
+  local late = S.frames - G.at > 450 or (#G.names == 0 and S.frames - G.at > 60)
+  if G.okN >= 3 or late then
+    pcall(function() pawn.CharacterMovement:SetMovementMode(1, 0) end)
+    G.done = true
+    log("появление: пол у места (%s) %s — отпускаю (%.1f с, частей %d)", who, late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - G.at) / 30, #G.names)
   end
+end
+function sixSpawnGuard()
+  if S.frames % 2 ~= 0 then return end
+  local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
+  heroSpawnGuard(HSG.six, six, "Шестая")
+  local mono = nil
+  pcall(function() local pc = S.pc1; if valid(pc) then mono = pc.Pawn end end)
+  if not valid(mono) then mono = S.mono end
+  if valid(mono) and cname(mono) == "BP_PlayerPawn_C" then heroSpawnGuard(HSG.mono, mono, "Моно") end
 end
 
 -- v6.67: разведка «камера дёрнулась» после загрузки: скачки вида у обоих менеджеров камер (15 с после появления Шестой)

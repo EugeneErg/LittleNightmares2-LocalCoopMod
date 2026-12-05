@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.84"
+local VERSION = "v6.85"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18102,7 +18102,13 @@ function posCurrent()
   end
   f:close()
   if POS_LOAD and POS_LOAD.hash and os.time() - (POS_LOAD.at or 0) < 180 then local h = POS_LOAD.hash; POS_LOAD = nil; return h, "выбранная в списке" end
-  local slot = CPM and CPM.playSlot or (CPM and CPM.menuSlot) or nil
+  -- v6.85: слот — тот, что сейчас активен у игры (SaveSystem.GetActiveSaveSlotIndex). «Продолжить» в главном меню
+  -- грузит активный слот, а мод брал слот из своего меню (открытого на слоте 1) — у той точки мест нет → старый способ
+  local gslot = nil
+  pcall(function() local lib = StaticFindObject("/Script/Helios.Default__SaveSystemBlueprintLibrary"); local v = lib:GetActiveSaveSlotIndex(); if type(v) == "number" and v >= 0 then gslot = v end end)
+  local slot = gslot
+  if slot == nil then slot = CPM and CPM.playSlot or (CPM and CPM.menuSlot) or nil end
+  if gslot ~= nil and CPM and CPM.playSlot ~= nil and CPM.playSlot ~= gslot and POS.slotSaid ~= gslot then POS.slotSaid = gslot; log("позиции: активный слот игры %d, а мод думал %d — беру слот игры", gslot + 1, CPM.playSlot + 1) end
   if slot ~= nil and cur[slot] then return cur[slot], "текущая в слоте " .. (slot + 1) end
   if newest then return newest.h, "последняя записанная (слот " .. (newest.s + 1) .. ")" end
 end

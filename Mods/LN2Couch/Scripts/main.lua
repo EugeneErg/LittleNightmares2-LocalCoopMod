@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.73"
+local VERSION = "v6.74"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -15365,7 +15365,9 @@ function hvwCloneNeeds()
 end
 pcall(function()
   RegisterHook("/Script/Helios.SublevelInvisibileRequestsBlueprintLibrary:HideSublevel", function(ctx, sub, wc)
-    if not HVW.active then return end
+    -- v6.74: не только когда hvwTick «активен» — при подмене после перезапуска появления он ещё выключен
+    -- (журнал v6.73: 01:29:01.02 _155_Attic спрятала сарай для всех, через кадр — выгрузка, Моно упал)
+    if not (HVW.active or (COOPCFG and COOPCFG.coop and S.coop)) then return end
     pcall(function()
       local w = wc:get()
       if not (w and cname(w):find("HidingVolume")) then return end
@@ -17734,7 +17736,10 @@ function heroSpawnGuard(G, pawn, who)
   if G.done then return end
   -- v6.72: держим каждый кадр и жёстко: движение героя не тикает (нет силы тяжести), режим «нет движения».
   -- В v6.71 Моно всё равно упал: игра (сон/пробуждение на точке) возвращала режим «падение» между нашими тактами
-  pcall(function() G.cm:DisableMovement(); G.cm:SetComponentTickEnabled(false); G.cm.Velocity = { X = 0, Y = 0, Z = 0 } end)
+  -- v6.74: режим движения НЕ трогаем (сон на точке — это режим «нет движения» самой игры; принудительная «ходьба»
+  -- при отпускании ломала сон, и через ~2 с игра перезапускала появление обоих — журналы v6.71–v6.73).
+  -- Держим только тем, что движение героя не тикает (нет силы тяжести) и скорость 0
+  pcall(function() G.cm:SetComponentTickEnabled(false); G.cm.Velocity = { X = 0, Y = 0, Z = 0 } end)
   -- место могли поправить (точка игры переносит героя) — только скачок (>2 м), не падение
   pcall(function() local l = pawn:K2_GetActorLocation(); if G.loc and (math.abs(l.X - G.loc.X) > 200 or math.abs(l.Y - G.loc.Y) > 200 or l.Z > G.loc.Z + 50) then G.loc = { X = l.X, Y = l.Y, Z = l.Z }; G.names = nil; G.okN = 0 end end)
   if not G.names or S.frames - G.namesAt > 30 then
@@ -17758,7 +17763,7 @@ function heroSpawnGuard(G, pawn, who)
   if missing or #G.names == 0 then G.okN = 0 else G.okN = G.okN + 1 end
   local late = S.frames - G.at > 450 or (#G.names == 0 and S.frames - G.at > 60)
   if G.okN >= 3 or late then
-    pcall(function() G.cm:SetComponentTickEnabled(true); G.cm:SetMovementMode(1, 0) end)
+    pcall(function() G.cm:SetComponentTickEnabled(true) end)
     G.done = true
     log("появление: пол у места (%s) %s — отпускаю (%.1f с, частей %d)", who, late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - G.at) / 30, #G.names)
   end

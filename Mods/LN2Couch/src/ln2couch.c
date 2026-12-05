@@ -85,6 +85,8 @@ static void *g_six = 0;
 static struct { void *a; int f; } g_pin[PIN_MAX]; static int g_npin = 0;
 static int pinFlags(void *actor) { if (!actor) return 0; for (int i = 0; i < g_npin; i++) if (g_pin[i].a == actor) return g_pin[i].f; return 0; }
 static void *g_mono = 0, *g_clone = 0, *g_monoCls = 0, *g_cloneCls = 0;
+static int g_monoIdx = -1, g_cloneIdx = -1;
+static unsigned char *g_uoa = 0; static int g_uoaOk = 0;   /* GUObjectArray (moved up: heroOk uses it) */   /* index in GUObjectArray, taken while the hero is alive */
 static void *cActor = 0, *cComp = 0, *cScene = 0;
 static void *cExcl[16]; static int nExcl = 0;
 static int offRoot = -1, offRel = -1, offOwner = -1, offAttach = -1;
@@ -193,7 +195,19 @@ static int isA(void *obj, void *cls)
     for (int i = 0; c && i < 40; i++) { if (c == cls) return 1; c = rdp(c, OFF_SUPER); }
     return 0;
 }
-static int heroOk(void *p, void *cls) { return p && readable(p, 0x40) && rdp(p, OFF_CLASS) == cls; }
+/* v6.80: a hero pointer from Lua may outlive the hero (death, level restart) — its memory can be freed while the
+   page-region cache of readable() still says "committed" (fatal 01:54:14, decide+0xF6 reading hero+0x10).
+   When the object list is known, the hero is checked there first (the list itself is always valid memory) */
+static int uoAlive(void *obj, int idx);
+static int heroOk(void *p, void *cls)
+{
+    if (!p) return 0;
+    if (g_uoaOk) {
+        int idx = p == g_mono ? g_monoIdx : (p == g_clone ? g_cloneIdx : -1);
+        if (idx < 0 || !uoAlive(p, idx)) return 0;
+    }
+    return readable(p, 0x40) && rdp(p, OFF_CLASS) == cls;
+}
 /* the actor's world location: root → (up the attachments) → RelativeLocation */
 static int actorLoc(void *actor, float out[3])
 {
@@ -336,7 +350,6 @@ static void *hexp(const char *s) { return (void *)(uintptr_t)_strtoui64(s, 0, 16
    UE4.26: FUObjectArray { int32 x3; bool; FChunkedFixedUObjectArray ObjObjects @0x10 { FUObjectItem** Objects;
    FUObjectItem* Prealloc; int32 Max, Num, MaxChunks, NumChunks } }, FUObjectItem { UObject* Object; int32 Flags;
    int32 ClusterRoot; int32 Serial } = 0x18, a chunk holds 65536 items. Flags: Unreachable 1<<28, PendingKill 1<<29 */
-static unsigned char *g_uoa = 0; static int g_uoaOk = 0;
 static int uoAlive(void *obj, int idx)
 {
     if (!g_uoa || !obj || idx < 0) return 0;
@@ -430,8 +443,8 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "block")) g_block = atoi(v);
         else if (!strcmp(k, "owner")) g_ownerRule = atoi(v);
         else if (!strcmp(k, "radius")) g_radius = atof(v);
-        else if (!strcmp(k, "mono")) { g_mono = hexp(v); g_monoCls = g_mono && readable(g_mono, 0x20) ? rdp(g_mono, OFF_CLASS) : 0; }
-        else if (!strcmp(k, "clone")) { g_clone = hexp(v); g_cloneCls = g_clone && readable(g_clone, 0x20) ? rdp(g_clone, OFF_CLASS) : 0; }
+        else if (!strcmp(k, "mono")) { g_mono = hexp(v); g_monoCls = g_mono && readable(g_mono, 0x20) ? rdp(g_mono, OFF_CLASS) : 0; g_monoIdx = g_mono && readable((char *)g_mono + 0xC, 4) ? *(int *)((char *)g_mono + 0xC) : -1; }
+        else if (!strcmp(k, "clone")) { g_clone = hexp(v); g_cloneCls = g_clone && readable(g_clone, 0x20) ? rdp(g_clone, OFF_CLASS) : 0; g_cloneIdx = g_clone && readable((char *)g_clone + 0xC, 4) ? *(int *)((char *)g_clone + 0xC) : -1; }
         else if (!strcmp(k, "six")) g_six = hexp(v);
         else if (!strcmp(k, "unpinall")) g_npin = 0;
         else if (!strcmp(k, "pin")) {   /* pin=<address hex>,<flags> */

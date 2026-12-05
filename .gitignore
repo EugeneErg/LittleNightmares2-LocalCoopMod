@@ -1,0 +1,4 @@
+*.dll
+*.txt
+!Mods/LN2Couch/src/BUILD.txt
+*.dmp

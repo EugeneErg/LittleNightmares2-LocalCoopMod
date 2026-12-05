@@ -1,0 +1,14 @@
+Исходники библиотек LN2Couch (native\*.dll)
+
+  ln2couch_who.c    -> ln2couch_who.dll     «кто игрок»: ближайший герой (v5.25)
+  ln2couch_input.c  -> ln2couch_input4.dll  ln2_bind (ввод второго контроллера), ln2_lock (блокировка ввода)
+  ln2couch_split.c  -> ln2couch_split.dll   ln2_split (левая/правая половина экрана)
+
+ln2couch_input.c и ln2couch_split.c восстановлены по готовым dll (исходники были потеряны);
+поведение то же. Сборка (mingw-w64, GCC 13):
+
+  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch_input4.dll ln2couch_input.c -Wl,--kill-at
+  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch_split.dll  ln2couch_split.c -Wl,--kill-at
+  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch_who.dll    ln2couch_who.c   -Wl,--kill-at
+
+Пока игра запущена, dll заняты — собирать под новым именем и менять имя в main.lua (IN_DLL, SPLIT_DLL).

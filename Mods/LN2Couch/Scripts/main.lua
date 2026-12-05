@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.75"
+local VERSION = "v6.76"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2462,6 +2462,7 @@ function forgetLevelRefs(why)
   if AMB then AMB.set = {}; AMB.mlObj = nil; AMB.ml = nil end
   if EP then EP.hidPawn, EP.readyAt = nil, nil end
   if PTB then PTB.cache = {} end
+  if POOB then POOB.off = {} end   -- v6.76: менеджеры «вне границ» нового уровня — выключить заново
   if PTSUB then PTSUB.list = nil; PTSUB.at = -1000 end   -- v6.65: собрать заново для нового уровня (заранее, пока Шестая спит)
   if PTEH then PTEH.byFn = {} end
   if SHU then SHU.hid = nil end
@@ -17815,11 +17816,49 @@ function camJerkTick()
     end)
   end
 end
+
+-- v6.76: «Шестая вне границ» — UPlaypalOutOfBoundsManager: Шестая далеко от игрока и давно не видна на его
+-- экране (mUseRecentlyRendered) → игра пытается вернуть её, а не выйдет — перезапускает игрока (TryRespawningPlayer).
+-- Вдвоём Шестая далеко и на экране Моно не видна — это нормально: менеджер выключаем, пока кооператив включён
+POOB = POOB or { off = {}, hooked = false }
+function playpalBoundsTick()
+  if not POOB.hooked then
+    POOB.hooked = true
+    local okH = pcall(function()
+      RegisterHook("/Script/Helios.PlaypalOutOfBoundsManager:TryRespawningPlayer_Blueprint", function(ctx)
+        log("Шестая вне границ: игра пытается вернуть её / перезапустить игрока (%s)", (COOPCFG and COOPCFG.coop) and "кооператив — менеджер должен быть выключен" or "один игрок")
+      end)
+    end)
+    log("Шестая вне границ: перехват TryRespawningPlayer — %s", okH and "есть" or "нет")
+  end
+  if S.frames % 15 ~= 3 then return end
+  local want = COOPCFG and COOPCFG.coop
+  for _, c in ipairs(FindAllOf("PlaypalOutOfBoundsManager") or {}) do
+    pcall(function()
+      if not valid(c) then return end
+      local a = addrOf(c)
+      if want and not POOB.off[a] then
+        POOB.off[a] = { c = c, rr = c.mUseRecentlyRendered, tb = c.mUseTeleportBounds }
+        c.mUseRecentlyRendered = false
+        c.mUseTeleportBounds = false
+        pcall(function() c:SetComponentTickEnabled(false) end)
+        local own = "?"; pcall(function() own = cname(c:GetOwner()) end)
+        log("Шестая вне границ: менеджер на %s выключен (было: «не видна на экране» %s, границы %s)", own, tostring(POOB.off[a].rr), tostring(POOB.off[a].tb))
+      elseif not want and POOB.off[a] then
+        local o = POOB.off[a]; POOB.off[a] = nil
+        c.mUseRecentlyRendered = o.rr; c.mUseTeleportBounds = o.tb
+        pcall(function() c:SetComponentTickEnabled(true) end)
+        log("Шестая вне границ: менеджер снова как в игре (кооператив выключен)")
+      end
+    end)
+  end
+end
 function earlyTick()
   if not EARLY_P2 then return end
   pcall(p2BrainFix)
   pcall(sixHideUntilClone)
   pcall(sixSpawnGuard)
+  pcall(playpalBoundsTick)
   pcall(camJerkTick)
   -- v6.65: список зон сценария (тяжёлый: функции всех сценариев уровня + чтение памяти) — собрать, пока Шестая спит,
   -- а не в момент, когда клон встаёт (было 1.8 с замирания игры ровно при подмене)

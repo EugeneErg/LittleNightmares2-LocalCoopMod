@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.80"
+local VERSION = "v6.81"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2387,6 +2387,22 @@ function monoNeeds()
   MNEED.set = set
   return set
 end
+
+-- v6.81: часть n прячет зона-прятка (BP_SublevelHidingVolume), в которой стоит Моно (как в игре без мода)
+function monoHidesLevel(n)
+  local res = false
+  pcall(function()
+    for _, v in ipairs(FindAllOf("BP_SublevelHidingVolume_C") or {}) do
+      if res then break end
+      pcall(function()
+        if not valid(v) or not v:IsOverlappingActor(S.mono) then return end
+        local arr = v.SublevelsToHide
+        for i = 1, arr:GetArrayNum() do local nm = nil; pcall(function() nm = arr[i].mLevelName:ToString() end); if nm == n then res = true end end
+      end)
+    end
+  end)
+  return res
+end
 function streamKeepTick(fromHook)
   if not STREAM_KEEP then return end
   local early = not posCoopOn() and S.coop and valid(S.mono) and AV and AV.state ~= "on"   -- v6.59: до клона — по настоящей Шестой
@@ -2425,7 +2441,11 @@ function streamKeepTick(fromHook)
         -- нужное только Моно: держим лишь «загружена» (выгрузку из-за чужой зоны); «спрятана» при загруженной —
         -- это зона, прячущая части для Моно, как в игре — не трогаем
         local monoOnly = not cneed[n]
-        if (V == false and not monoOnly) or SL == false then
+        -- v6.81: «спрятана» у нужной Моно части — законно, только если её прячет зона-прятка, в которой стоит Моно.
+        -- Иначе это игра выбрала части по чужой зоне (клон встал на чердак: сарай sLsV → sL-- → выгружен, Моно упал)
+        local legitHide = false
+        if monoOnly and V == false and SL ~= false then legitHide = monoHidesLevel(n) end
+        if (V == false and not legitHide) or SL == false then
           local L = false; pcall(function() L = lv:IsLevelLoaded() end)
           local e1, e2 = "ok", "ok"
           local ok1, r1 = pcall(function() lv:SetShouldBeLoaded(true) end); if not ok1 then e1 = tostring(r1):sub(1, 80) end

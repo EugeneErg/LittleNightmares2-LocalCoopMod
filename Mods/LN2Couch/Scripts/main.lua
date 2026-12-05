@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.85"
+local VERSION = "v6.86"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17928,11 +17928,34 @@ function checkpointVolTick()
     end)
   end
 end
+
+-- v6.86: ЗАТЕМНЕНИЕ — НА ОБОИХ ЭКРАНАХ. Смерть и «начать с контрольной точки» игра затемняет камерой игрока 1
+-- (fade менеджера камер: SpawningSystem mDeathAndRespawnFadeTime / mCameraFadeHeadstartTime) — при разделённом
+-- экране чернела только половина Моно. Повторяем затемнение игрока 1 на менеджере камер игрока 2 каждый кадр
+FADEM = FADEM or { on = false }
+function fadeMirrorTick()
+  local pc2 = (SPL and valid(SPL.pc)) and SPL.pc or nil
+  local cm1, cm2 = nil, nil
+  pcall(function() cm1 = S.pc1.PlayerCameraManager end)
+  pcall(function() cm2 = pc2.PlayerCameraManager end)
+  if not (valid(cm1) and valid(cm2)) or addrOf(cm1) == addrOf(cm2) then FADEM.on = false; return end
+  local en, amt, col = false, 0, nil
+  pcall(function() en = cm1.bEnableFading; amt = cm1.FadeAmount; local c = cm1.FadeColor; col = { R = c.R, G = c.G, B = c.B, A = c.A } end)
+  if en and amt and amt > 0.001 and col then
+    pcall(function() cm2:SetManualCameraFade(amt, col, false) end)
+    if not FADEM.on then FADEM.on = true; log("затемнение: у Моно %.2f — повторяю на экране Шестой", amt) end
+  elseif FADEM.on then
+    FADEM.on = false
+    pcall(function() cm2:StopCameraFade() end)
+    log("затемнение: у Моно кончилось — снимаю и с экрана Шестой")
+  end
+end
 function earlyTick()
   if not EARLY_P2 then return end
   pcall(p2BrainFix)
   pcall(sixHideUntilClone)
   pcall(sixSpawnGuard)
+  pcall(fadeMirrorTick)
   pcall(playpalBoundsTick)
   pcall(checkpointVolTick)
   pcall(camJerkTick)

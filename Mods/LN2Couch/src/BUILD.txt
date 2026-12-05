@@ -1,14 +1,19 @@
-Исходники библиотек LN2Couch (native\*.dll)
+Исходник родной библиотеки LN2Couch: ln2couch.c -> native\ln2couch10.dll (одна на всё; номер в имени растёт,
+пока запущенная игра держит прежний файл).
 
-  ln2couch_who.c    -> ln2couch_who.dll     «кто игрок»: ближайший герой (v5.25)
-  ln2couch_input.c  -> ln2couch_input4.dll  ln2_bind (ввод второго контроллера), ln2_lock (блокировка ввода)
-  ln2couch_split.c  -> ln2couch_split.dll   ln2_split (левая/правая половина экрана)
+  ln2_who    «кто игрок»: ближайший герой + журнал, кто спрашивает (native\who_log.txt)
+  ln2_bind   ввод второго контроллера
+  ln2_lock   блокировка ввода на доске героя
+  ln2_split  половины экрана: слева/справа и сверху/снизу
+  ln2_peek   чтение памяти игры
+  ln2_poke   запись 4 байт в память игры
+  ln2_ext    внешняя камера игрока 2; слушатели Wwise (listen / spatial / track)
+  ln2_aud    звуковые зоны для двух героинь (приглушение «хоть одна там» + второй слушатель не выбирает зону)
 
-ln2couch_input.c и ln2couch_split.c восстановлены по готовым dll (исходники были потеряны);
-поведение то же. Сборка (mingw-w64, GCC 13):
+Запрос — native\<x>_req.txt, ответ — native\<x>_out.txt; Lua: package.loadlib(путь, "<функция>")().
 
-  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch_input4.dll ln2couch_input.c -Wl,--kill-at
-  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch_split.dll  ln2couch_split.c -Wl,--kill-at
-  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch_who.dll    ln2couch_who.c   -Wl,--kill-at
+Сборка (mingw-w64):
+  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch10.dll ln2couch.c -Wl,--kill-at
 
-Пока игра запущена, dll заняты — собирать под новым именем и менять имя в main.lua (IN_DLL, SPLIT_DLL).
+Старые отдельные исходники (ln2couch_input.c, ln2couch_split*.c, ln2couch_who.c, ln2couch_peek.c, ln2couch_poke.c,
+ln2couch_ext.c, ln2couch_aud.c) оставлены для истории; правки — только в ln2couch.c.

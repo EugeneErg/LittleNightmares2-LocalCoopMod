@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.86"
+local VERSION = "v6.87"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17934,7 +17934,11 @@ end
 -- экране чернела только половина Моно. Повторяем затемнение игрока 1 на менеджере камер игрока 2 каждый кадр
 FADEM = FADEM or { on = false }
 function fadeMirrorTick()
-  local pc2 = (SPL and valid(SPL.pc)) and SPL.pc or nil
+  -- v6.87: только при включённом кооперативе и разделённом экране. До загрузки S.pc1 — контроллер мира меню,
+  -- уже удалённый: чтение его свойств роняло игру (фатал 02:19:37, UE4SS.dll+0x223AAD, до появления героев)
+  if not (S.coop and SPL and SPL.on and S.pc1 and SPL.pc) then if FADEM.on then FADEM.on = false end; return end
+  if not (valid(S.pc1) and valid(SPL.pc)) then return end
+  local pc2 = SPL.pc
   local cm1, cm2 = nil, nil
   pcall(function() cm1 = S.pc1.PlayerCameraManager end)
   pcall(function() cm2 = pc2.PlayerCameraManager end)

@@ -3,7 +3,12 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.44"
+local VERSION = "v6.45"
+-- v6.45: 1) ЗВУК МОНО: слушатель Моно (DefaultListener на менеджере камеры игрока 1) стоял в 75–91 м от камеры Моно
+-- (разбор v6.43: «слушатель от камеры 9113 см»), слушатель игрока 2 — точно у камеры. Теперь мод каждый такт ставит
+-- слушатель Моно в точку и поворот камеры Моно (кооператив). 2) РАЗВЕДКА «КАК ИГРА ПРЯЧЕТ СТЕНЫ/ЛИСТВУ»: все вызовы
+-- SetActorHiddenInGame / SetVisibility / SetHiddenInGame / параметров материалов / HideSublevel — в hide_log.txt
+-- (кто, что, значение, кадр; кто из героев где) — чтобы сделать правило «хоть один внутри — спрятано» для всех способов.
 -- v6.44: ФАТАЛ после загрузки точки (UE4SS.dll+0x406264, чтение 0xFFFF…FFFF — тот же, что в 15:37): мод держал
 -- ссылки на объекты прошлого уровня (второй слушатель LS2.comp, компоненты фона AMB, слушатель Моно) и проверял их
 -- IsValid — по освобождённой памяти. Теперь при смене уровня / выключении кооператива эти ссылки забываются сразу.
@@ -2378,8 +2383,83 @@ function ambListenerTick()
     end
   end
 end
+
+-- v6.45: слушатель Моно — в камере Моно
+function monoListenerFollow()
+  if not (S.coop and valid(S.pc1)) then return end
+  local ml = AMB.mlObj
+  if not (ml and valid(ml)) then
+    if S.frames % 30 ~= 4 then return end
+    ml = ambMonoListener(); AMB.mlObj = ml; if ml then AMB.ml = addrOf(ml) end
+    if not ml then return end
+  end
+  pcall(function()
+    local cm = S.pc1.PlayerCameraManager
+    ml:K2_SetWorldLocationAndRotation(cm:GetCameraLocation(), cm:GetCameraRotation(), false, {}, true)
+  end)
+end
+-- v6.45: разведка способов прятать (hide_log.txt)
+HLOG = HLOG or { n = 0, per = {}, max = 3000 }
+HIDE_RECON = true
+function hlogWrite(s)
+  local f = io.open(DIR .. "hide_log.txt", HLOG.opened and "a" or "w"); HLOG.opened = true
+  if f then f:write(os.date("%H:%M:%S "), s, "\n"); f:close() end
+end
+function hlogWho(o)
+  local n = "?"
+  pcall(function() n = o:GetFName():ToString() end)
+  pcall(function() local ow = o:GetOwner(); if ow then n = ow:GetFName():ToString() .. "." .. n end end)
+  pcall(function() local lv = o:GetOuter(); for _ = 1, 4 do if lv and cname(lv) == "Level" then n = n .. " @" .. lv:GetOuter():GetFName():ToString(); break end; lv = lv:GetOuter() end end)
+  return n
+end
+function hlogVal(a)
+  local v = "?"
+  pcall(function() local x = a:get(); v = tostring(x); pcall(function() v = x:ToString() end); pcall(function() v = x:GetFName():ToString() end) end)
+  return v
+end
+function hlogHeroes()
+  local t = {}
+  pcall(function() local ml = S.mono:K2_GetActorLocation(); t[#t + 1] = string.format("М(%.0f,%.0f,%.0f)", ml.X, ml.Y, ml.Z) end)
+  pcall(function() local cl = AV.pawn:K2_GetActorLocation(); t[#t + 1] = string.format("Ш(%.0f,%.0f,%.0f)", cl.X, cl.Y, cl.Z) end)
+  return table.concat(t, " ")
+end
+if HIDE_RECON then
+  for _, fp in ipairs({
+    "/Script/Engine.Actor:SetActorHiddenInGame",
+    "/Script/Engine.SceneComponent:SetVisibility",
+    "/Script/Engine.SceneComponent:SetHiddenInGame",
+    "/Script/Engine.SceneComponent:ToggleVisibility",
+    "/Script/Engine.PrimitiveComponent:SetScalarParameterValueOnMaterials",
+    "/Script/Engine.MaterialInstanceDynamic:SetScalarParameterValue",
+    "/Script/Engine.KismetMaterialLibrary:SetScalarParameterValue",
+    "/Script/Engine.PrimitiveComponent:SetOwnerNoSee",
+    "/Script/Engine.PrimitiveComponent:SetCollisionEnabled",
+    "/Script/Helios.SublevelInvisibileRequestsBlueprintLibrary:HideSublevel",
+    "/Script/Helios.SublevelInvisibileRequestsBlueprintLibrary:ReleaseHidLevelRequest",
+  }) do
+    local ok, err = pcall(function()
+      RegisterHook(fp, function(ctx, a1, a2, a3)
+        if HLOG.n >= HLOG.max or not S.coop then return end
+        pcall(function()
+          local o = ctx:get()
+          local who = hlogWho(o)
+          local fn = fp:match(":(.+)$")
+          local args = hlogVal(a1) .. ", " .. hlogVal(a2) .. (a3 and (", " .. hlogVal(a3)) or "")
+          if fn == "HideSublevel" or fn == "ReleaseHidLevelRequest" then pcall(function() args = a1:get().mLevelName:ToString() .. " от " .. hlogWho(a2:get()) end) end
+          local key = fn .. who .. args
+          local c = (HLOG.per[key] or 0) + 1; HLOG.per[key] = c
+          if c > 3 then return end
+          HLOG.n = HLOG.n + 1
+          hlogWrite(string.format("к%d %s %s (%s)%s | %s", S.frames, fn, who, args, PTSUB.asP and " [мод зовёт сценарий]" or "", hlogHeroes()))
+        end)
+      end)
+    end)
+    pcall(hlogWrite, "перехват " .. fp .. ": " .. (ok and "есть" or tostring(err):sub(1, 120)))
+  end
+end
 function CFD.tick()
   pcall(p2ListenerTick)
+  pcall(monoListenerFollow)
   pcall(ambListenerTick)
   pcall(streamKeepTick, false)
   pcall(p2ExtTick)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.67"
+local VERSION = "v6.68"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2370,6 +2370,20 @@ function skeepFloorGuard(need)
     SKEEP.frozen = nil; SKEEP.pauseUntil = S.frames + 300
   end
 end
+
+-- v6.68: части уровня, которые нужны Моно там, где он (зоны подгрузки, которые он пересекает); кэш на 10 тактов
+MNEED = MNEED or { at = -999, set = {} }
+function monoNeeds()
+  if S.frames - MNEED.at < 10 and not MNEED.dirty then return MNEED.set end
+  MNEED.at, MNEED.dirty = S.frames, false
+  local set = {}
+  if valid(S.mono) then
+    local l = nil; pcall(function() l = S.mono:K2_GetActorLocation() end)
+    if l then local list = volsAtPoint({ X = l.X, Y = l.Y, Z = l.Z }, S.mono); for _, n in ipairs(list) do set[n] = true end end
+  end
+  MNEED.set = set
+  return set
+end
 function streamKeepTick(fromHook)
   if not STREAM_KEEP then return end
   local early = not posCoopOn() and S.coop and valid(S.mono) and AV and AV.state ~= "on"   -- v6.59: до клона — по настоящей Шестой
@@ -2388,7 +2402,14 @@ function streamKeepTick(fromHook)
   end
   if S.frames < SKEEP.pauseUntil then return end
   if not SKEEP.saidHook then SKEEP.saidHook = true; log("подгрузка: перехват зон подгрузки — %s", table.concat(SKEEP.hookRes or {}, ", ")) end
-  local need = hvwCloneNeeds()
+  -- v6.68: подгрузка для ОБОИХ. Игра грузит части по последней зоне, в которую вошёл «игрок»; герой игрока 2
+  -- для неё тоже игрок (класс Моно). Встал на чердак — игра выгрузила сарай под Моно (журнал v6.67: LVL_GC_161_Shed LVs→--).
+  -- Держим и нужное Шестой, и нужное Моно (зоны, которые Моно пересекает)
+  local need, cneed = {}, hvwCloneNeeds()
+  for n in pairs(cneed) do need[n] = true end
+  local mn = monoNeeds()
+  for n in pairs(mn) do need[n] = true end
+  SKEEP.monoNeed = mn
   for n in pairs(need) do
     local fb = SKEEP.fight[n]
     if not (fb and fb.hold and S.frames < fb.hold) then
@@ -2398,7 +2419,10 @@ function streamKeepTick(fromHook)
         pcall(function() V = lv.bShouldBeVisible end)
         pcall(function() SL = lv.bShouldBeLoaded end)
         skeepTrace(n, lv, fromHook)
-        if V == false or SL == false then
+        -- нужное только Моно: держим лишь «загружена» (выгрузку из-за чужой зоны); «спрятана» при загруженной —
+        -- это зона, прячущая части для Моно, как в игре — не трогаем
+        local monoOnly = not cneed[n]
+        if (V == false and not monoOnly) or SL == false then
           local L = false; pcall(function() L = lv:IsLevelLoaded() end)
           local e1, e2 = "ok", "ok"
           local ok1, r1 = pcall(function() lv:SetShouldBeLoaded(true) end); if not ok1 then e1 = tostring(r1):sub(1, 80) end
@@ -2412,7 +2436,7 @@ function streamKeepTick(fromHook)
           fb.n = fb.n + 1
           SKEEP.logN = SKEEP.logN + 1
           if SKEEP.logN <= 40 or SKEEP.logN % 50 == 0 then
-            log("подгрузка: игра убрала %s (%s), а там Шестая — держу %s", n, L and "была загружена" or "выгружена", fromHook and "(сразу после решения игры)" or "(проверка такта)")
+            log("подгрузка: игра убрала %s (%s), а там %s — держу %s", n, L and "была загружена" or "выгружена", (SKEEP.monoNeed and SKEEP.monoNeed[n]) and "Моно" or "Шестая", fromHook and "(сразу после решения игры)" or "(проверка такта)")
           end
           if fb.n > 6 then
             fb.hold = S.frames + 600
@@ -2423,9 +2447,9 @@ function streamKeepTick(fromHook)
     end
   end
   -- v6.47: нужной части не видно — Шестую держим на последнем месте с полом
-  if not early then pcall(skeepFloorGuard, need) end
+  if not early then pcall(skeepFloorGuard, cneed) end
   for n, f in pairs(SKEEP.forced) do
-    if not need[n] and S.frames - f.at > 30 then
+    if not need[n] and S.frames - f.at > 30 then   -- v6.68: need = Шестой + Моно
       SKEEP.forced[n] = nil
       if skeepLet(n, f) then log("подгрузка: %s Шестой больше не нужна — отпускаю (как решила игра)", n) end
     end

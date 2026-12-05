@@ -3,7 +3,10 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.43"
+local VERSION = "v6.44"
+-- v6.44: ФАТАЛ после загрузки точки (UE4SS.dll+0x406264, чтение 0xFFFF…FFFF — тот же, что в 15:37): мод держал
+-- ссылки на объекты прошлого уровня (второй слушатель LS2.comp, компоненты фона AMB, слушатель Моно) и проверял их
+-- IsValid — по освобождённой памяти. Теперь при смене уровня / выключении кооператива эти ссылки забываются сразу.
 -- v6.43: 1) СТЕНА САРАЯ. Для зон сценария с парой «вошёл/вышел» (прячут/показывают стены) мод больше не верит, что
 -- игра обработала клона сама (клон в списке пешек зоны, а стена не пряталась): клон вошёл — сценарию «вошёл», вышел —
 -- «вышел»; герой уже стоит в такой зоне при появлении (загрузка в сарае — стена была) — сценарию «вошёл» один раз.
@@ -2283,8 +2286,15 @@ function streamKeepTick(fromHook)
     end
   end
 end
+-- v6.44: ссылки на объекты уровня — забыть при смене уровня (IsValid по освобождённой памяти роняет UE4SS)
+function forgetLevelRefs(why)
+  SKEEP.forced = {}; SKEEP.lv = {}; SKEEP.fight = {}; SKEEP.pauseUntil = 0; SKEEP.tr = {}
+  if LS2 then LS2.comp, LS2.host = nil, nil end
+  if AMB then AMB.set = {}; AMB.mlObj = nil; AMB.ml = nil end
+  if EP then EP.hidPawn, EP.readyAt = nil, nil end
+end
 pcall(function()
-  RegisterLoadMapPreHook(function() SKEEP.forced = {}; SKEEP.lv = {}; SKEEP.fight = {}; SKEEP.pauseUntil = 0 end)
+  RegisterLoadMapPreHook(function() forgetLevelRefs("загрузка") end)
 end)
 SKEEP.hookRes = {}
 for _, fn in ipairs({ "OnBeginOverlap", "OnEndOverlap" }) do
@@ -18171,6 +18181,7 @@ local function Tick()
       if AV and (AV.state or valid(AV.pawn)) then pcall(avTeardown, "смена уровня / перезапуск точки") end
       pcall(removeExtraPlayers, "смена уровня")
       log("смена уровня или герои пропали — кооператив выключен")
+      pcall(forgetLevelRefs, "герои пропали")
       S.coop = false; S.prev = {}; S.driving = false; S.noSix = nil
       S.mono, S.six, S.ai, S.sixHD, S.monoHD = nil, nil, nil, nil, nil   -- v4.11: старые герои удаляются с уровнем
       LSN.helperA = nil

@@ -3,7 +3,15 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.46"
+local VERSION = "v6.47"
+-- v6.47: СТЕНА САРАЯ — НАЙДЕНО ИЗ ПАМЯТИ (мост): у зон сценария мод считал «вошёл» обработчик с меньшим номером узла,
+-- «вышел» — с большим. У Trigger_HideShedFront наоборот: к mOnPawnBeginOverlap (+0x290) привязан узел 4 (прячет
+-- Actor_FrontOfShed: стены и землю перед сараем), к mOnPawnEndOverlap (+0x2A0) — узел 2 (показывает). Мод звал «вошёл»
+-- = показать: при появлении Моно в сарае, когда Шестая оставалась в зоне, и т. д. Теперь «вошёл/вышел» для всех зон
+-- берутся из самих привязок делегатов зоны (имена функций в памяти), а не из номеров узлов.
+-- 2) Шестая падала сквозь пол дома после загрузки: игра выгружала части дома (Моно в сарае) быстрее, чем мод их
+-- возвращал. Теперь, пока нужной Шестой части уровня нет на экране (не видна), Шестая стоит на последнем месте, где пол
+-- был, — движение выключено; часть вернулась — отпускается (так же для любой части уровня, не только дома).
 -- v6.46: разведка v6.45 (перехваты SetScalarParameterValue и др. движковых функций) роняла игру внутри UE4SS
 -- (чтение 0x20 при разборе параметров перехвата, через 0.3 с после первого вызова) — перехваты убраны.
 -- Успела записать один вызов: MaterialInstanceDynamic в LVL_GC_160_Cabin_SideYard, параметр Opacity = 1.0.
@@ -2236,6 +2244,53 @@ function skeepTrace(n, lv, fromHook)
     SKEEP.tr[n] = st
   end
 end
+function skeepFloorGuard(need)
+  local p = AV.pawn
+  local missing = nil
+  for n in pairs(need) do
+    local lv = skeepLevel(n)
+    if lv then
+      local vis = true; pcall(function() vis = lv:IsLevelVisible() end)
+      SKEEP.seenVis = SKEEP.seenVis or {}
+      if vis then SKEEP.seenVis[n] = true
+      elseif SKEEP.seenVis[n] then missing = n; break end   -- только та, что была видна при Шестой и пропала
+    end
+  end
+  local mode = -1; pcall(function() mode = p.CharacterMovement.MovementMode end)
+  if not missing then
+    if SKEEP.frozen then
+      SKEEP.okN = (SKEEP.okN or 0) + 1
+      if SKEEP.okN >= 3 then
+        pcall(function() p.CharacterMovement:SetMovementMode(1, 0) end)
+        log("подгрузка: части уровня под Шестой снова на месте — отпускаю её (держал %.1f с)", (S.frames - SKEEP.frozen) / 30)
+        SKEEP.frozen, SKEEP.okN = nil, 0
+      end
+    elseif mode == 1 then
+      pcall(function() local l = p:K2_GetActorLocation(); SKEEP.good = { X = l.X, Y = l.Y, Z = l.Z } end)
+    end
+    return
+  end
+  SKEEP.okN = 0
+  if not SKEEP.frozen then
+    SKEEP.frozen = S.frames
+    pcall(function() p.CharacterMovement:DisableMovement() end)
+    log("подгрузка: под Шестой нет части уровня %s — держу её на месте, пока не появится", missing)
+  end
+  if SKEEP.good then
+    pcall(function()
+      local l = p:K2_GetActorLocation()
+      if math.abs(l.Z - SKEEP.good.Z) > 5 or math.abs(l.X - SKEEP.good.X) > 50 or math.abs(l.Y - SKEEP.good.Y) > 50 then
+        p:K2_SetActorLocation(SKEEP.good, false, {}, true)
+      end
+      p.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 }
+    end)
+  end
+  if S.frames - SKEEP.frozen > 450 then
+    pcall(function() p.CharacterMovement:SetMovementMode(1, 0) end)
+    log("подгрузка: часть %s так и не появилась за 15 с — Шестую отпускаю", missing)
+    SKEEP.frozen = nil; SKEEP.pauseUntil = S.frames + 300
+  end
+end
 function streamKeepTick(fromHook)
   if not STREAM_KEEP then return end
   if not posCoopOn() then
@@ -2287,6 +2342,8 @@ function streamKeepTick(fromHook)
       end
     end
   end
+  -- v6.47: нужной части не видно — Шестую держим на последнем месте с полом
+  pcall(skeepFloorGuard, need)
   for n, f in pairs(SKEEP.forced) do
     if not need[n] and S.frames - f.at > 30 then
       SKEEP.forced[n] = nil
@@ -2300,6 +2357,8 @@ function forgetLevelRefs(why)
   if LS2 then LS2.comp, LS2.host = nil, nil end
   if AMB then AMB.set = {}; AMB.mlObj = nil; AMB.ml = nil end
   if EP then EP.hidPawn, EP.readyAt = nil, nil end
+  if PTB then PTB.cache = {} end
+  SKEEP.frozen, SKEEP.good, SKEEP.okN, SKEEP.seenVis = nil, nil, 0, {}
 end
 pcall(function()
   RegisterLoadMapPreHook(function() forgetLevelRefs("загрузка") end)
@@ -11074,6 +11133,47 @@ PTSUB = PTSUB or { list = nil, at = -1000, inside = {}, fired = 0 }
 -- кроме зон подсказок/запретов умений/рукояток (на них клон раньше ломал управление)
 PTSUB_ALL = true
 PTSUB_SKIP = { "Hint", "Ability", "Drop", "Crank" }
+-- v6.47: какой обработчик сценария привязан к «вошёл» (mOnPawnBeginOverlap), какой к «вышел» (mOnPawnEndOverlap):
+-- читаем из памяти зоны TArray<FScriptDelegate{FWeakObjectPtr; FName FunctionName}> и сверяем имена функций
+PTB = PTB or { offs = nil, cache = {} }
+function ptsubBindings(vol, fns)
+  local k = addrOf(vol)
+  if PTB.cache[k] then local c = PTB.cache[k]; return c.b, c.e, c.how end
+  if not PTB.offs then
+    PTB.offs = {}
+    pcall(function()
+      local cls = StaticFindObject("/Script/Helios.PawnTriggerVolume")
+      cls:ForEachProperty(function(pr)
+        local pn = pr:GetFName():ToString()
+        if pn == "mOnPawnBeginOverlap" or pn == "mOnPawnEndOverlap" then PTB.offs[pn] = pr:GetOffset_Internal() end
+      end)
+    end)
+    log("зоны сценария: привязки «вошёл/вышел» в памяти зоны — +%s / +%s", PTB.offs.mOnPawnBeginOverlap and string.format("%X", PTB.offs.mOnPawnBeginOverlap) or "?", PTB.offs.mOnPawnEndOverlap and string.format("%X", PTB.offs.mOnPawnEndOverlap) or "?")
+  end
+  local ob, oe = PTB.offs.mOnPawnBeginOverlap, PTB.offs.mOnPawnEndOverlap
+  if not (ob and oe) then return nil end
+  local byIdx = {}
+  for _, h in ipairs(fns) do pcall(function() byIdx[FName(h.fn):GetComparisonIndex()] = h end) end
+  local base = vol:GetAddress()
+  local r = peekRun({ { base + ob, 16 }, { base + oe, 16 } })
+  if not (r and r[1] and r[2] and r[1] ~= "ERR" and r[2] ~= "ERR") then return nil end
+  local function bound(hx)
+    local data, num = PK_u64(hx, 0), PK_i32(hx, 8)
+    if num <= 0 or num > 16 or data == 0 then return nil end
+    local r2 = peekRun({ { data, 16 * num } })
+    if not (r2 and r2[1] and r2[1] ~= "ERR") then return nil end
+    for i = 0, num - 1 do local h = byIdx[PK_u32(r2[1], i * 16 + 8)]; if h then return h end end
+    return nil
+  end
+  local b, e = bound(r[1]), bound(r[2])
+  local how = "по привязкам"
+  PTB.cache[k] = { b = b, e = e, how = how }
+  if b and e and b.node > e.node then
+    PTB.swapped = (PTB.swapped or 0) + 1
+    log("зоны сценария: у %s «вошёл» — узел %d, «вышел» — узел %d (не по порядку номеров)", vol:GetFName():ToString(), b.node, e.node)
+  end
+  return b, e, how
+end
 local function ptsubBuild()
   local list = {}
   local lsas = {}
@@ -11108,7 +11208,9 @@ local function ptsubBuild()
             local f = -1; pcall(function() f = vol.mPawnFilter.mPawnFilter end)
             local player = f >= 0 and (f // 2) % 2 == 1
             table.sort(fns, function(a, b) return a.node < b.node end)
-            list[#list + 1] = { vol = vol, name = vn, fns = fns, lsa = lsa, player = player, filter = f, beginFn = fns[1], endFn = fns[2] }
+            local bf, ef, how = ptsubBindings(vol, fns)
+            if not bf and not ef then bf, ef, how = fns[1], fns[2], "по номерам узлов" end
+            list[#list + 1] = { vol = vol, name = vn, fns = fns, lsa = lsa, player = player, filter = f, beginFn = bf, endFn = ef, how = how }
           end
         end
       end)

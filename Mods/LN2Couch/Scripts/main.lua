@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.87"
+local VERSION = "v6.88"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17954,11 +17954,68 @@ function fadeMirrorTick()
     log("затемнение: у Моно кончилось — снимаю и с экрана Шестой")
   end
 end
+
+-- v6.88: затемнение — по вызовам. v6.87: опрос полей менеджера (bEnableFading/FadeAmount) затемнения не видел ни разу,
+-- экран Шестой чернел, только когда второй вид убирали. Перехватываем StartCameraFade / StopCameraFade /
+-- SetManualCameraFade у менеджеров камер: вызов для камеры игрока 1 повторяем на камере второго вида (и пишем в журнал)
+function fadeHooks()
+  if FADEM.hooked then return end
+  FADEM.hooked = true
+  local function other(ctx)
+    if not (S.coop and SPL and SPL.on and SPL.pc and S.pc1) then return nil end
+    local cm = ctx:get()
+    local cm1, cm2 = nil, nil
+    pcall(function() cm1 = S.pc1.PlayerCameraManager end)
+    pcall(function() cm2 = SPL.pc.PlayerCameraManager end)
+    if not (valid(cm1) and valid(cm2)) or addrOf(cm) ~= addrOf(cm1) or addrOf(cm1) == addrOf(cm2) then return nil end
+    return cm2
+  end
+  local res = {}
+  local ok1 = pcall(function()
+    RegisterHook("/Script/Engine.PlayerCameraManager:StartCameraFade", function(ctx, fa, ta, dur, col, au, hold)
+      if FADEM.busy then return end
+      pcall(function()
+        local a, b, d, h = fa:get(), ta:get(), dur:get(), hold:get()
+        local c = col:get(); local cc = { R = c.R, G = c.G, B = c.B, A = c.A }
+        FADEM.n = (FADEM.n or 0) + 1
+        if FADEM.n <= 30 then log("затемнение: StartCameraFade %.2f→%.2f за %.2f с у %s", a, b, d, cname(ctx:get():GetOwner())) end
+        local cm2 = other(ctx); if not cm2 then return end
+        FADEM.busy = true; pcall(function() cm2:StartCameraFade(a, b, d, cc, false, h) end); FADEM.busy = false
+      end)
+    end)
+  end)
+  res[#res + 1] = "Start " .. (ok1 and "есть" or "нет")
+  local ok2 = pcall(function()
+    RegisterHook("/Script/Engine.PlayerCameraManager:StopCameraFade", function(ctx)
+      if FADEM.busy then return end
+      pcall(function()
+        local cm2 = other(ctx); if not cm2 then return end
+        FADEM.busy = true; pcall(function() cm2:StopCameraFade() end); FADEM.busy = false
+      end)
+    end)
+  end)
+  res[#res + 1] = "Stop " .. (ok2 and "есть" or "нет")
+  local ok3 = pcall(function()
+    RegisterHook("/Script/Engine.PlayerCameraManager:SetManualCameraFade", function(ctx, amt, col, au)
+      if FADEM.busy then return end
+      pcall(function()
+        local a = amt:get(); local c = col:get(); local cc = { R = c.R, G = c.G, B = c.B, A = c.A }
+        FADEM.m = (FADEM.m or 0) + 1
+        if FADEM.m <= 10 then log("затемнение: SetManualCameraFade %.2f у %s", a, cname(ctx:get():GetOwner())) end
+        local cm2 = other(ctx); if not cm2 then return end
+        FADEM.busy = true; pcall(function() cm2:SetManualCameraFade(a, cc, false) end); FADEM.busy = false
+      end)
+    end)
+  end)
+  res[#res + 1] = "Manual " .. (ok3 and "есть" or "нет")
+  log("затемнение: перехваты — %s", table.concat(res, ", "))
+end
 function earlyTick()
   if not EARLY_P2 then return end
   pcall(p2BrainFix)
   pcall(sixHideUntilClone)
   pcall(sixSpawnGuard)
+  pcall(fadeHooks)
   pcall(fadeMirrorTick)
   pcall(playpalBoundsTick)
   pcall(checkpointVolTick)

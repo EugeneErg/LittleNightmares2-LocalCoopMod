@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.65"
+local VERSION = "v6.66"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11819,8 +11819,11 @@ function ptsubTick()
           local ok, err = pcall(function() if e.beginFn.kind == "PawnOverlapEvent" then e.lsa[e.beginFn.fn](e.lsa, S.mono) else e.lsa[e.beginFn.fn](e.lsa, e.vol, S.mono) end end)
           log("зоны сценария: Моно уже в %s при появлении — сценарию «вошёл»: %s", e.name, ok and "вызвал" or tostring(err))
         else
-          callH(e.beginFn, "уже в")
-          PTSUB.nat = PTSUB.nat or {}; PTSUB.nat[k] = false
+          -- v6.66: клон «появился» в зоне — это место, где стояла настоящая Шестая (не игрок): игра этой зоне
+          -- «вошёл» не отдавала. Сценарий за клона не зовём — иначе срабатывает сюжет впереди Моно
+          -- (чердак: PawnTriggerVolume16_3 после загрузки — пол под Моно пропал, он погиб). «Вышел» тоже не отдаём.
+          PTSUB.nat = PTSUB.nat or {}; PTSUB.nat[k] = true
+          log("зоны сценария: клон уже в %s при появлении (там стояла Шестая) — сценарию не отдаю", e.name)
         end
         PTSUB.inside[k] = inC
       elseif inC and not PTSUB.inside[k] and not inM and en then

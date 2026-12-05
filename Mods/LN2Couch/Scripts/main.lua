@@ -3,7 +3,12 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.56"
+local VERSION = "v6.57"
+-- v6.57: ЗАГРУЗКА — подмена сразу, без ожидания. После загрузки клон ждал, пока настоящая Шестая «освободится»:
+-- вступительные анимации точки (SleepIdle → WakeUp, ~6 с) и «не на земле» (пол ещё грузится; с v6.52 — ещё и
+-- выключенное мной движение спрятанной Шестой). Настоящая Шестая при игре вдвоём и так спрятана с появления — пока
+-- идёт появление героев (занавес), эти причины клона не задерживают: он занимает её место сразу. В журнал — смены
+-- состояния игры (GetHeliosGameState: загрузка/игра), чтобы видеть, где кончается её собственный экран загрузки.
 -- v6.56: у Шестой во дворе не было звука. Журнал: зону Шестой мод передавал раз в 0,5 с, а игра пересчитывает приглушение
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
@@ -2597,7 +2602,16 @@ function curtainReady()
   end
   return true
 end
+function gameStateLog()
+  local pc = S.pc1
+  if not valid(pc) then pcall(function() pc = FindFirstOf("BP_PlayerPawnController_C") end) end
+  if not valid(pc) then return end
+  local st = nil
+  pcall(function() st = StaticFindObject("/Script/Helios.Default__WidgetHelper"):GetHeliosGameState(pc) end)
+  if st ~= nil and st ~= CURT.gstate then CURT.gstate = st; log("загрузка: состояние игры — %s", tostring(st)) end
+end
 function curtainTick()
+  pcall(gameStateLog)
   if CURT.fade then
     CURT.fade = CURT.fade - 1 / 15
     if CURT.fade <= 0 then
@@ -15809,6 +15823,11 @@ function avatarTick()
       if AV.takeSaid ~= busy then AV.takeSaid = busy; log("кооператив: Шестая %s (%s) — забираю сразу", toPlayer and "идёт к игроку" or "создана модом и выполняет то, что дала ей точка появления", busy) end
       busy = nil
     end
+  end
+  -- v6.57: появление после загрузки (занавес) — вступление спрятанной Шестой и «не на земле» не ждём
+  if busy and CURT and CURT.on and (busy == "не на земле" or busy:find("^анимация Sleep") or busy:find("^анимация WakeUp") or busy:find("SleepOnSpawn")) then
+    if AV.loadSaid ~= busy then AV.loadSaid = busy; log("кооператив: появление после загрузки — Шестая «%s», не жду: клон сразу на её место", busy) end
+    busy = nil
   end
   if busy then
     if AV.waitWhy ~= busy then AV.waitWhy = busy; log("кооператив ждёт: Шестая занята игрой (%s) — клон появится, когда она освободится", busy) end

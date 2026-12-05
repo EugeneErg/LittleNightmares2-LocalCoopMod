@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.72"
+local VERSION = "v6.73"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18491,9 +18491,11 @@ function posLockTick()
       for _, ps in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
         pcall(function() local l = ps:K2_GetActorLocation(); local d = (l.X - ml.X)^2 + (l.Y - ml.Y)^2 + (l.Z - ml.Z)^2; if d < bd then bd = d; best = ps end end)
       end
+      -- v6.73: НЕ будим. PawnFinishedWakeUp у точки чердака (перенесённой на место Моно) через 0.15 с перезапускал
+      -- появление обоих (журналы v6.71, v6.72: «бужу» → «кладёт запрет» → появление заново) — выглядело как смерть.
+      -- Точка теперь своя и родная (перенесена до появления), Моно встаёт по кнопке, как в игре
       if best then
-        local ok1 = pcall(function() best:PawnFinishedWakeUp(m) end)
-        log("позиции: Моно всё ещё «спит» на точке возрождения %s (%.0f см) — бужу (%s)", best:GetFName():ToString(), math.sqrt(bd), ok1 and "ok" or "ошибка")
+        log("позиции: Моно «спит» на точке возрождения %s (%.0f см) — встанет по кнопке, как в игре (не бужу)", best:GetFName():ToString(), math.sqrt(bd))
       end
       return
     end

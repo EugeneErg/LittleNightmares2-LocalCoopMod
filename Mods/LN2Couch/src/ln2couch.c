@@ -961,7 +961,8 @@ __declspec(dllexport) int ln2_ext(void *L)
  * Second call site: exe+0x104A2BF (in exe+0x104A2B0, the per-listener choice of the active volume, rbx = listener
  * component) calls FAkAudioDevice::Get (exe+0x1034AB0); for the listener given by "skip <hex>" we return 0 and the
  * function exits — hero 2's listener hears (its listener flag +0x2F0 stays set) but does not choose the active volume.
- * Lua: package.loadlib(DLL, "ln2_aud")(); request native/aud_req.txt: "hook" | "unhook" | "b <hex> <on 0/1>" | "skip <hex>"
+ * Lua: package.loadlib(DLL, "ln2_aud")(); request native/aud_req.txt: "hook" | "unhook" | "b <volume hex> <on 0/1>"
+ *      | "c <hero-2 AkComponent hex> <on 0/1>" (zone read live from comp+0x474 at each decision) | "skip <listener hex>"
  * response native/aud_out.txt.
  * Build: x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch_aud.dll ln2couch_aud.c -Wl,--kill-at
  */
@@ -970,6 +971,7 @@ __declspec(dllexport) int ln2_ext(void *L)
 typedef void *(*WeakGetFn)(void *);
 static WeakGetFn audv_get = 0;
 static void *audv_B = 0;
+static unsigned char *audv_C = 0;   /* hero 2 AkComponent: its zone is read live (comp+0x474) */
 static volatile int audv_on = 0;
 static unsigned char *audv_tramp = 0;
 static unsigned char audv_orig[2][5];
@@ -990,7 +992,14 @@ void *__cdecl aud_pick(void *activeWeak, unsigned char *comp, int site)
     audv_hits++;
     void *E = audv_get(comp + VOLOFF[site]);
     if (E == A) return A;
-    if (E == audv_B) { audv_toB++; return audv_B; }
+    void *B = audv_B;
+    if (audv_C) {
+        MEMORY_BASIC_INFORMATION mi;
+        if (VirtualQuery(audv_C + VOLOFF[0], &mi, sizeof mi) && mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+            B = audv_get(audv_C + VOLOFF[0]);
+        else return A;
+    }
+    if (E == B) { audv_toB++; return B; }
     return A;
 }
 void *__cdecl aud_dev(void *listener)
@@ -1073,8 +1082,11 @@ __declspec(dllexport) int ln2_aud(void *L)
         audv_hooked = 0; audv_on = 0;
         fprintf(out, "OK unhook\n");
     } else if (n >= 3 && !strcmp(cmd, "b")) {
-        audv_B = (void *)(uintptr_t)b; audv_on = on ? 1 : 0;
+        audv_B = (void *)(uintptr_t)b; audv_C = 0; audv_on = on ? 1 : 0;
         fprintf(out, "OK b %llx on %d hits %lld toB %lld\n", b, audv_on, audv_hits, audv_toB);
+    } else if (n >= 3 && !strcmp(cmd, "c")) {
+        audv_C = (unsigned char *)(uintptr_t)b; audv_B = 0; audv_on = on ? 1 : 0;
+        fprintf(out, "OK c %llx on %d hits %lld toB %lld\n", b, audv_on, audv_hits, audv_toB);
     } else if (n >= 2 && !strcmp(cmd, "skip")) {
         audv_skip = (void *)(uintptr_t)b;
         fprintf(out, "OK skip %llx skipped %lld\n", b, audv_skipped);

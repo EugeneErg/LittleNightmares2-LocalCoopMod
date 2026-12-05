@@ -3,7 +3,12 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.55"
+local VERSION = "v6.56"
+-- v6.56: у Шестой во дворе не было звука. Журнал: зону Шестой мод передавал раз в 0,5 с, а игра пересчитывает приглушение
+-- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
+-- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
+-- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch11.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -831,7 +836,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch10.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch11.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -2406,7 +2411,7 @@ function forgetLevelRefs(why)
   if PTEH then PTEH.byFn = {} end
   if SHU then SHU.hid = nil end
   if SPAT then SPAT.mc = nil end
-  if AUD then AUD.comp = nil; AUD.skip = nil; if AUD.on then AUD.on = false; pcall(audCall, "b 0 0"); pcall(audCall, "skip 0") end end
+  if AUD then AUD.comp = nil; AUD.skip = nil; AUD.csent = nil; AUD.mc = nil; if AUD.on then AUD.on = false end; pcall(audCall, "c 0 0"); pcall(audCall, "skip 0") end
   SKEEP.frozen, SKEEP.good, SKEEP.okN, SKEEP.seenVis = nil, nil, 0, {}
 end
 pcall(function()
@@ -2680,7 +2685,7 @@ function audTick()
   if S.frames % 15 ~= 13 then return end
   local split = S.coop and AV and AV.state == "on" and valid(AV.pawn) and LS2 and LS2.comp and valid(LS2.comp)
   if not split then
-    if AUD.on then AUD.on = false; audCall("b 0 0"); audCall("skip 0"); AUD.skip = nil; log("звук: зона Шестой больше не учитывается (экран общий)") end
+    if AUD.on then AUD.on = false; audCall("c 0 0"); audCall("skip 0"); AUD.skip = nil; AUD.csent = nil; log("звук: зона Шестой больше не учитывается (экран общий)") end
     return
   end
   if not AUD.hooked then
@@ -2701,13 +2706,29 @@ function audTick()
     end
     AUD.comp, AUD.owner = c, addrOf(AV.pawn)
   end
-  local b, bn = 0, "улица"
-  if c then pcall(function() local v = c:GetCurrentAudioVolume(); if valid(v) then b = v:GetAddress(); bn = v:GetFName():ToString() end end) end
+  local bn = "улица"
+  if c then pcall(function() local v = c:GetCurrentAudioVolume(); if valid(v) then bn = v:GetFName():ToString() end end) end
+  -- «звук героя» для выбора активной зоны — Моно
+  local mc = AUD.mc
+  if not (mc and valid(mc) and AUD.mowner == addrOf(S.mono)) then
+    mc = nil
+    for _, x in ipairs(FAO_RAW("AkComponent") or {}) do
+      pcall(function()
+        if mc or not valid(x) then return end
+        if x:GetFName():ToString() ~= "AudioComponent" then return end
+        local o = x:GetOwner(); if valid(o) and addrOf(o) == addrOf(S.mono) then mc = x end
+      end)
+    end
+    AUD.mc, AUD.mowner = mc, addrOf(S.mono)
+  end
+  if mc then local rt = extCall(string.format("track %x", mc:GetAddress())); if rt and not rt:find("^OK") and AUD.lastT ~= rt then AUD.lastT = rt; log("звук: «звук героя» — Моно: %s", rt) end end
   local sk = LS2.comp:GetAddress()
   if AUD.skip ~= sk then AUD.skip = sk; log("звук: второй слушатель не выбирает звуковую зону — %s", tostring(audCall(string.format("skip %x", sk)))) end
-  local r = audCall(string.format("b %x 1", b))
+  if not c then return end
+  local r = nil
+  if AUD.csent ~= addrOf(c) then AUD.csent = addrOf(c); r = audCall(string.format("c %x 1", c:GetAddress())) end
   AUD.on = true
-  if bn ~= AUD.last then AUD.last = bn; log("звук: зона Шестой — %s (%s)", bn, tostring(r)) end
+  if bn ~= AUD.last then AUD.last = bn; log("звук: зона Шестой — %s%s", bn, r and (" (" .. r .. ")") or "") end
 end
 function CFD.tick()
   pcall(p2ListenerTick)
@@ -3011,9 +3032,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch10.dll"
-EXT_DLL = DIR .. "native/ln2couch10.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch10.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch11.dll"
+EXT_DLL = DIR .. "native/ln2couch11.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch11.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -11354,7 +11375,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch10.dll"
+POKE_DLL = DIR .. "native/ln2couch11.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end

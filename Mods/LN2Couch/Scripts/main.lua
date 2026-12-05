@@ -3,7 +3,15 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.60"
+local VERSION = "v6.61"
+-- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
+-- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
+-- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
+-- выгружает и не прячет: только держит нужное Шестой; ненужное просто перестаёт держать — дальше решает игра.
+-- v6.60 сработал: точка и спаунер Шестой переносились до появления (журнал: Моно на месте 0 см).
+-- 2) Шестая после загрузки падала: игра выгружала части дома (Моно в сарае) раньше, чем мод их удерживал (кооператив
+-- включается через секунду после её появления). Теперь с появления настоящей Шестой после загрузки: она стоит в своей
+-- позе сна (движение выключено), а мод каждый такт заказывает части уровня у её места, пока они не станут видны.
 -- v6.60: перехват EventPlayerSpawned (блюпринт) в v6.59 не ставился (UE4SS здесь не перехватывает функции блюпринтов) —
 -- переноса не было. Теперь — родные функции: GameModeBase:SpawnDefaultPawnFor для игрока 1 (самое раннее: точка
 -- текущей контрольной точки — IsCurrentCheckpoint — и её спаунер Шестой переносятся до появления Моно),
@@ -2286,12 +2294,8 @@ function skeepMonoHas(n)
   return false
 end
 function skeepLet(n, f)
-  if skeepMonoHas(n) then return false end
-  pcall(function()
-    local lv = skeepLevel(n)
-    if lv then lv:SetShouldBeVisible(false); if not f.wasLoaded then lv:SetShouldBeLoaded(false) end end
-  end)
-  return true
+  -- v6.61: ничего не выгружаем и не прячем (иначе машина зон игры падает) — просто перестаём держать
+  return not skeepMonoHas(n)
 end
 function skeepReleaseAll(why)
   local names = {}
@@ -17586,10 +17590,73 @@ function p2BrainFix()
     end
   end
 end
+
+-- v6.61: Шестая после загрузки ждёт пол в позе сна
+SSG = SSG or {}
+function ssgLevels(pt)
+  local names = {}
+  for _, v in ipairs(FindAllOf("HeliosStreamingVolume") or {}) do
+    pcall(function()
+      if not valid(v) then return end
+      local inside = false; pcall(function() inside = v:EncompassesPoint(pt, 0, {}) end)
+      if not inside then return end
+      local arr = v.mSublevels
+      for i = 1, arr:GetArrayNum() do local n = nil; pcall(function() n = arr[i].mSublevel:ToString() end); if n and n ~= "None" then names[#names + 1] = n end end
+    end)
+  end
+  return names
+end
+function ssgLevel(n)
+  local lv = nil
+  pcall(function()
+    local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    lv = gs:GetStreamingLevel(FindFirstOf("BP_PlayerPawnController_C"), FName(n))
+  end)
+  return valid(lv) and lv or nil
+end
+function sixSpawnGuard()
+  if not (COOPCFG and COOPCFG.coop) then return end
+  if S.frames % 2 ~= 0 then return end
+  local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
+  if not valid(six) then SSG.cur = nil; return end
+  local a = addrOf(six)
+  if SSG.cur ~= a then
+    SSG.cur, SSG.at, SSG.done, SSG.okN, SSG.names, SSG.namesAt = a, S.frames, false, 0, nil, -999
+    if not (POS and POS.armed) then SSG.done = true; return end
+    pcall(function() six.CharacterMovement:DisableMovement() end)
+    pcall(function() local l = six:K2_GetActorLocation(); SSG.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
+    log("появление: Шестая появилась — стоит в своей позе, пока не загрузится пол у её места")
+  end
+  if SSG.done then return end
+  -- место могли поправить (запись позиций) — берём текущее, пока она не сдвинулась вниз
+  pcall(function() local l = six:K2_GetActorLocation(); if SSG.loc and (math.abs(l.X - SSG.loc.X) > 50 or math.abs(l.Y - SSG.loc.Y) > 50 or l.Z > SSG.loc.Z + 5) then SSG.loc = { X = l.X, Y = l.Y, Z = l.Z }; SSG.names = nil end end)
+  if not SSG.names or S.frames - SSG.namesAt > 30 then SSG.names = ssgLevels(SSG.loc); SSG.namesAt = S.frames end
+  local missing = nil
+  for _, n in ipairs(SSG.names) do
+    local lv = ssgLevel(n)
+    if lv then
+      local vis = false; pcall(function() vis = lv:IsLevelVisible() end)
+      if not vis then missing = missing or n; pcall(function() lv:SetShouldBeLoaded(true); lv:SetShouldBeVisible(true) end) end
+    end
+  end
+  pcall(function()
+    local l = six:K2_GetActorLocation()
+    if math.abs(l.Z - SSG.loc.Z) > 5 then six:K2_SetActorLocation(SSG.loc, false, {}, true) end
+    six.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 }
+  end)
+  if missing then SSG.okN = 0 else SSG.okN = SSG.okN + 1 end
+  local late = S.frames - SSG.at > 450
+  if SSG.okN >= 3 or late then
+    pcall(function() six.CharacterMovement:SetMovementMode(1, 0) end)
+    SSG.done = true
+    log("появление: пол у Шестой %s — отпускаю (%.1f с, частей %d)", late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - SSG.at) / 30, #SSG.names)
+  end
+end
 function earlyTick()
   if not EARLY_P2 then return end
   pcall(p2BrainFix)
   pcall(sixHideUntilClone)
+  pcall(sixSpawnGuard)
   -- v6.43: спрятанный с создания герой игрока 2 — показать, когда он клон в кооперативе и на месте
   if EP.hidPawn then
     local p = EP.hidPawn

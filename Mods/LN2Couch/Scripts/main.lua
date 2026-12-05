@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.82"
+local VERSION = "v6.83"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18776,7 +18776,14 @@ function streamIgnoreTick()
   if S.frames % 5 ~= 2 then return end
   local p2 = nil
   pcall(function() if AV and valid(AV.pawn) then p2 = AV.pawn elseif EP and valid(EP.hidPawn) then p2 = EP.hidPawn end end)
-  if not p2 then pcall(function() if EP2 and valid(EP2.pc) and valid(EP2.pc.Pawn) and addrOf(EP2.pc.Pawn) ~= addrOf(S.mono) then p2 = EP2.pc.Pawn end end) end
+  -- после перезапуска точки EP.hidPawn/EP2 сброшены — ищем любого героя класса Моно, кроме пешки игрока 1
+  -- (журнал v6.82: после «начать с контрольной точки» клону канал выключен через 1.5 с — уже после переноса)
+  if not p2 then pcall(function()
+    local m1 = nil; pcall(function() m1 = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn end)
+    for _, pw in ipairs(FindAllOf("BP_PlayerPawn_C") or {}) do
+      if not p2 and valid(pw) and not (valid(m1) and addrOf(pw) == addrOf(m1)) and not (valid(S.mono) and addrOf(pw) == addrOf(S.mono)) then p2 = pw end
+    end
+  end) end
   SNEUT.p2 = p2
   local key = tostring(p2 and addrOf(p2) or 0) .. ":" .. tostring(valid(S.six) and addrOf(S.six) or 0)
   if SNEUT.key == key then return end

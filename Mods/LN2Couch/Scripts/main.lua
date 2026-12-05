@@ -3,7 +3,12 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.52"
+local VERSION = "v6.53"
+-- v6.53: ЗВУК МОНО — ИСПРАВЛЕНО (проверено вживую через мост, игрок подтвердил). Активную звуковую зону
+-- (FAkAudioDevice+0x3F0) каждый кадр выбирает КАЖДЫЙ слушатель с флагом AkComponent+0x2F0 (exe+0x104A2B0 выходит, если
+-- флаг 0); AddDefaultListener ставит этот флаг и второму слушателю — зона шла за камерой Шестой (чердак, гостиная), и
+-- звуки Моно на улице глушились «стенами». Теперь у второго слушателя флаг снимается (он слушает, но зону не выбирает).
+-- «track» из v6.52 убран (не помогал: зону перебивал второй слушатель).
 -- v6.52: ЗВУК МОНО — НАЙДЕНО (мост): пространственный слушатель был Моно (v6.51 — не то), а «активная звуковая зона»
 -- (FAkAudioDevice+0x3F0, по ней игра решает, что слышно: дом/сарай/улица) — AV_LivingRoom, зона клона. Её выбирают по
 -- «звуку героя»: FAkAudioDevice+0x3D8 (слабая ссылка), сеттер exe+0x1040760 ставит последнего зарегистрированного —
@@ -2216,6 +2221,7 @@ function p2ListenerTick()
     LS2.failAt = S.frames + 300; log("звук: второй слушатель не подключён — %s", tostring(r)); return
   end
   LS2.comp, LS2.host = c, addrOf(host)
+  pcall(ls2ZoneFlagOff)
   local d = -1
   pcall(function() local a, b = host:K2_GetActorLocation(), AV.pawn:K2_GetActorLocation(); d = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end)
   log("звук: второй слушатель — на камере игрока 2 (%s), до героя %.0f см — %s", cname(host), d, r)
@@ -2606,6 +2612,22 @@ end
 
 -- v6.51: «пространственный» слушатель Wwise — всегда слушатель Моно
 SPAT = SPAT or { last = nil, n = 0 }
+-- v6.53: второй слушатель не выбирает звуковую зону (флаг AkComponent+0x2F0)
+function ls2ZoneFlagOff()
+  if LS2 and LS2.comp and valid(LS2.comp) then
+    local a2 = LS2.comp:GetAddress()
+    local r = peekRun({ { a2 + 0x2F0, 4 } })
+    if r and r[1] and r[1] ~= "ERR" then
+      local v = PK_u32(r[1], 0)
+      if v % 256 ~= 0 then
+        local nv = v - (v % 256); if nv >= 2147483648 then nv = nv - 4294967296 end
+        local w = pokeRun({ { a2 + 0x2F0, nv } })
+        SPAT.flagN = (SPAT.flagN or 0) + 1
+        if SPAT.flagN <= 20 or SPAT.flagN % 50 == 0 then log("звук: второй слушатель больше не выбирает звуковую зону — %s", w and w[1] or "?") end
+      end
+    end
+  end
+end
 function spatialTick()
   if not (S.coop and valid(S.pc1)) then SPAT.last = nil; return end
   if S.frames % 15 ~= 11 then return end
@@ -2618,24 +2640,7 @@ function spatialTick()
     if SPAT.n <= 40 or SPAT.n % 50 == 0 then log("звук: пространственный слушатель Wwise был не у Моно — вернул (%s)", r) end
   elseif r and not r:find("^OK") and SPAT.last ~= r then log("звук: пространственный слушатель — %s", r) end
   SPAT.last = r
-  -- v6.52: звуковые зоны — по Моно
-  local mc = SPAT.mc
-  if not (mc and valid(mc) and SPAT.mcOwner == addrOf(S.mono)) then
-    mc = nil
-    for _, c in ipairs(FAO_RAW("AkComponent") or {}) do
-      pcall(function()
-        if mc or not valid(c) then return end
-        if c:GetFName():ToString() ~= "AudioComponent" then return end
-        local o = c:GetOwner(); if valid(o) and addrOf(o) == addrOf(S.mono) then mc = c end
-      end)
-    end
-    SPAT.mc, SPAT.mcOwner = mc, addrOf(S.mono)
-  end
-  if mc then
-    local r2 = extCall(string.format("track %x", mc:GetAddress()))
-    if r2 and not r2:find("^OK") and SPAT.lastT ~= r2 then log("звук: звуковые зоны по Моно — %s", r2) end
-    SPAT.lastT = r2
-  end
+  pcall(ls2ZoneFlagOff)
   local av = "-"
   pcall(function()
     local lib = StaticFindObject("/Script/Helios.Default__AudioSystemsBlueprintLibrary")

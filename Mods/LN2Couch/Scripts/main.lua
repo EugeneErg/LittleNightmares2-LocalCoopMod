@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.74"
+local VERSION = "v6.75"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2755,6 +2755,8 @@ function preSpawnPlace(start)
     lv = preSpawnLevels({ X = p.c.x, Y = p.c.y, Z = p.c.z })
     POSST.movedHash = hash; POSST.movedAt = S.frames
   end
+  -- v6.75: сторож пола — сразу (Моно уже создан, его вот-вот перенесут на место, где пол ещё грузится)
+  pcall(sixSpawnGuard)
   log("появление: точка %s — %s на место Моно (%.0f см), спаунер Шестой %s на её место (%.0f см), части заказаны: у Моно %s; у Шестой %s",
     hash:sub(1, 8), start:GetFName():ToString(), dm, sn, ds, #lvm > 0 and table.concat(lvm, ",") or "-", #lv > 0 and table.concat(lv, ",") or "-")
 end
@@ -17727,9 +17729,11 @@ function heroSpawnGuard(G, pawn, who)
   if not valid(pawn) then G.cur = nil; return end
   local a = addrOf(pawn)
   if G.cur ~= a then
-    G.cur, G.at, G.done, G.okN, G.names, G.namesAt = a, S.frames, false, 0, nil, -999
+    G.cur, G.at, G.done, G.okN, G.names, G.namesAt, G.slip = a, S.frames, false, 0, nil, -999, 0
     pcall(function() local l = pawn:K2_GetActorLocation(); G.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
     G.cm = nil; pcall(function() G.cm = pawn.CharacterMovement end)
+    G.grav = nil; pcall(function() G.grav = G.cm.GravityScale end)
+    if not G.grav or G.grav == 0 then G.grav = 1.0 end
     log("появление: %s появился(ась) — стоит, пока не загрузится пол у места", who)
     CJT.untilF = S.frames + 900; CJT.last = {}
   end
@@ -17739,6 +17743,10 @@ function heroSpawnGuard(G, pawn, who)
   -- v6.74: режим движения НЕ трогаем (сон на точке — это режим «нет движения» самой игры; принудительная «ходьба»
   -- при отпускании ломала сон, и через ~2 с игра перезапускала появление обоих — журналы v6.71–v6.73).
   -- Держим только тем, что движение героя не тикает (нет силы тяжести) и скорость 0
+  -- v6.75: и сила тяжести 0 — в v6.74 Моно всё равно падал между кадрами (такт движения игра, видимо, включала),
+  -- мод возвращал его назад, а за кадр-провал (до 9 м на рывке загрузки) он задевал зону смерти под сараем:
+  -- через ~6 с игра перезапускала уровень (без DeathSystem.Kill)
+  pcall(function() G.cm.GravityScale = 0 end)
   pcall(function() G.cm:SetComponentTickEnabled(false); G.cm.Velocity = { X = 0, Y = 0, Z = 0 } end)
   -- место могли поправить (точка игры переносит героя) — только скачок (>2 м), не падение
   pcall(function() local l = pawn:K2_GetActorLocation(); if G.loc and (math.abs(l.X - G.loc.X) > 200 or math.abs(l.Y - G.loc.Y) > 200 or l.Z > G.loc.Z + 50) then G.loc = { X = l.X, Y = l.Y, Z = l.Z }; G.names = nil; G.okN = 0 end end)
@@ -17757,13 +17765,17 @@ function heroSpawnGuard(G, pawn, who)
   end
   pcall(function()
     local l = pawn:K2_GetActorLocation()
-    if math.abs(l.Z - G.loc.Z) > 5 then pawn:K2_SetActorLocation(G.loc, false, {}, true) end
+    if math.abs(l.Z - G.loc.Z) > 5 then
+      G.slip = (G.slip or 0) + 1
+      if G.slip <= 5 then log("появление: %s сполз на %.0f см, пока ждёт пол — возвращаю (такт движения %s, тяжесть %s)", who, l.Z - G.loc.Z, tostring(G.cm:IsComponentTickEnabled()), tostring(G.cm.GravityScale)) end
+      pawn:K2_SetActorLocation(G.loc, false, {}, true)
+    end
     pawn.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 }
   end)
   if missing or #G.names == 0 then G.okN = 0 else G.okN = G.okN + 1 end
   local late = S.frames - G.at > 450 or (#G.names == 0 and S.frames - G.at > 60)
   if G.okN >= 3 or late then
-    pcall(function() G.cm:SetComponentTickEnabled(true) end)
+    pcall(function() G.cm.GravityScale = G.grav or 1.0; G.cm.Velocity = { X = 0, Y = 0, Z = 0 }; G.cm:SetComponentTickEnabled(true) end)
     G.done = true
     log("появление: пол у места (%s) %s — отпускаю (%.1f с, частей %d)", who, late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - G.at) / 30, #G.names)
   end
@@ -17775,6 +17787,7 @@ function sixSpawnGuard()
   heroSpawnGuard(HSG.six, six, "Шестая")
   local mono = nil
   pcall(function() local pc = S.pc1; if valid(pc) then mono = pc.Pawn end end)
+  if not valid(mono) then pcall(function() mono = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn end) end
   if not valid(mono) then mono = S.mono end
   if valid(mono) and cname(mono) == "BP_PlayerPawn_C" then heroSpawnGuard(HSG.mono, mono, "Моно") end
 end

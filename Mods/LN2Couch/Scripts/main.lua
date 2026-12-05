@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.62"
+local VERSION = "v6.63"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2644,18 +2644,22 @@ function volsAtPoint(pt, actor)
       if not valid(v) then return end
       local inside, m = false, nil
       if actor and valid(actor) then pcall(function() if v:IsOverlappingActor(actor) then inside, m = true, "пересеч" end end) end
-      if not inside then pcall(function() local r = v:EncompassesPoint(pt, 0.0); if r == true then inside, m = true, "точка" end end) end
+      -- v6.63: EncompassesPoint у зоны не функция движка (из Lua не вызвать), Bounds не свойство —
+      -- рамка зоны через GetActorBounds(только столкновения, начало, размер, с детьми) — 4 параметра (проверено мостом)
       if not inside then pcall(function()
-        local b = v.BrushComponent.Bounds; local o, e = b.Origin, b.BoxExtent
-        if math.abs(pt.X - o.X) <= e.X and math.abs(pt.Y - o.Y) <= e.Y and math.abs(pt.Z - o.Z) <= e.Z then inside, m = true, "рамка" end
+        local o, e = {}, {}
+        v:GetActorBounds(false, o, e, false)
+        if o.X and e.X and math.abs(pt.X - o.X) <= e.X and math.abs(pt.Y - o.Y) <= e.Y and math.abs(pt.Z - o.Z) <= e.Z then inside, m = true, "рамка" end
       end) end
       if not inside then return end
       how[m] = (how[m] or 0) + 1
       local arr = v.mSublevels
-      for i = 1, arr:GetArrayNum() do local n = nil; pcall(function() n = arr[i].mSublevel:ToString() end); if n and n ~= "None" then names[n] = true end end
+      for i = 1, arr:GetArrayNum() do local n = nil; pcall(function() n = arr[i].mSublevel:ToString() end); if n and n ~= "None" then names[n] = names[n] or m; if m == "пересеч" then names[n] = m end end end
     end)
   end
-  local list = {}; for n in pairs(names) do list[#list + 1] = n end; table.sort(list)
+  -- с героем: если он уже пересекает зоны — только их (как решает игра); рамка — когда героя ещё нет
+  local only = (how["пересеч"] or 0) > 0 and "пересеч" or nil
+  local list = {}; for n, m in pairs(names) do if not only or m == only then list[#list + 1] = n end end; table.sort(list)
   local hs = {}; for k, c in pairs(how) do hs[#hs + 1] = k .. " " .. c end
   return list, table.concat(hs, ", ")
 end
@@ -18740,7 +18744,7 @@ local function Tick()
     if valid(m) and valid(s6) then
       S.spawnWant = nil; S.noSixAt = nil; S.monoOk = nil
       S.seenBoth = S.seenBoth or S.frames
-      if S.frames - S.seenBoth >= 9 then S.seenBoth = nil; log("кооператив: оба героя есть после загрузки — включаю"); setCoop(true) end
+      if S.frames - S.seenBoth >= 1 then S.seenBoth = nil; log("кооператив: оба героя есть после загрузки — включаю"); setCoop(true) end
     elseif valid(m) and NOSIX_SPAWN and S.noSixFor ~= addrOf(m) then
       local grounded = false; pcall(function() grounded = m.CharacterMovement.MovementMode == 1 end)
       if POS.deferMono or POS.restart then grounded = true end   -- v5.96: Моно во вступлении точки — Шестую не ждём

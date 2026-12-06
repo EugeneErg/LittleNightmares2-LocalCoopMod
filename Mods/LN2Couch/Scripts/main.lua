@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.11"
+local VERSION = "v7.12"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18688,6 +18688,10 @@ function sixPlayerTick()
   if not (S.coop and valid(S.mono) and valid(S.pc1)) then if SIXP.on then sixPlayerRelease("кооператив выключен") end; return end
   local six = S.six
   if not valid(six) then return end
+  -- v7.12: возраст Шестой считаем с первого кадра, когда мод её видит (журнал v7.11: «только появилась» спустя 10 с —
+  -- отсчёт начинался с первого вопроса «готова ли», а до него такт выходил раньше по причинам «занята»)
+  SIXP.born = SIXP.born or {}
+  if not SIXP.born[addrOf(six)] then SIXP.born[addrOf(six)] = S.frames end
   pcall(orlHook)
   if not ORL.cur and ORDR and ORDR.cur and valid(ORDR.cur.o) then pcall(orlAdopt, ORDR.cur.o, "ИИ уже исполняет") end
   if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); ORL.cur = nil end end

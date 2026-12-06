@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.35"
+local VERSION = "v7.36"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14271,12 +14271,10 @@ end
 -- зов Шестой-игрока: если игра сама не начала жест (её ввод «позвать» на этой кнопке), играем её анимацию зова в
 -- сторону Моно поверх движения (слот анимации) и её голос «Friendly_Call»
 function sixPlayerCall(second)
-  local ai = nil; pcall(function() ai = S.six.Mesh:GetAnimInstance() end)
-  local cur = nil; pcall(function() local m = ai:GetCurrentActiveMontage(); if valid(m) then cur = m:GetFName():ToString() end end)
-  if cur and cur:find("Call") then log("Шестая-игрок: зов — %s (%s)", second and "зов мода, как у Шестой под модом" or "игра сама", cur); return end
-  -- v7.22: сначала — зов, который давно сделан для настоящей Шестой (sixCall: её приказ анимации зова + голос);
-  -- через 10 кадров проверяем, пошёл ли жест; нет — запасной способ ниже
-  if not second then local okC = pcall(sixCall); SIXP.callCheck = S.frames + 10; log("Шестая-игрок: зов — способ sixCall%s, проверю жест", okC and "" or " (ошибка)"); return end
+  -- v7.36: у Шестой под игроком приказ ИИ (sixCall: AIAnimOrder) не исполняется — некому; слотов монтажа в её
+  -- ANIM_BP_Six нет (проба моста: ни одного узла Slot), поэтому PlaySlotAnimationAsDynamicMontage ничего не показывал.
+  -- Жест — через её компонент подмены анимации (PlayAnimationSequenceOverride2, им же играются подсадки/вис), голос — sixVoice
+  if second then return end
   local side = "Forward"
   pcall(function()
     local a = S.six:K2_GetActorLocation(); local b = S.mono:K2_GetActorLocation()
@@ -14287,11 +14285,14 @@ function sixPlayerCall(second)
   end)
   local nm = "ANIM_Six_CallPlayer" .. side
   local anim = StaticFindObject("/Game/Characters/Six/Animations/" .. nm .. "." .. nm)
-  if not valid(anim) then nm = "ANIM_Six_CallPlayer"; anim = StaticFindObject("/Game/Characters/Six/Animations/" .. nm .. "." .. nm) end
-  local okA, eA = false, "нет анимации"
-  if valid(anim) and valid(ai) then okA, eA = pcall(function() ai:PlaySlotAnimationAsDynamicMontage(anim, FName("DefaultSlot"), 0.2, 0.25, 1.0, 1, -1.0, 0.0) end) end
-  -- голос уже дал sixCall
-  log("Шестая-игрок: зов — жеста от sixCall нет, играю %s слотом (%s)%s", nm, side, okA and "" or (" — анимация: " .. tostring(eA)))
+  if not valid(anim) then nm = "ANIM_Six_CallPlayerForward"; anim = StaticFindObject("/Game/Characters/Six/Animations/" .. nm .. "." .. nm) end
+  local oc = nil
+  pcall(function() oc = S.six.mAnimationOverrideComponent end)
+  if not valid(oc) then oc = compOf(S.six, "AnimationOverrideComponent") end
+  local okA, eA = false, "нет анимации или компонента"
+  if valid(anim) and valid(oc) then okA, eA = pcall(function() oc:PlayAnimationSequenceOverride2(anim, 0, false, 0, 0.15, 0.25) end) end
+  pcall(function() sixVoice(S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud") end)
+  log("Шестая-игрок: зов — %s (%s) через подмену анимации%s", nm, side, okA and "" or (" — " .. tostring(eA)))
 end
 -- v7.29: щели «только для Моно» (BP_SqueezeGap*, поле PawnTypes; знакомство: BP_SqueezeGap3 PawnTypes=2) — в кооперативе
 -- пропускают и Шестую (бит 4 — Шестая, как в фильтрах умных точек)
@@ -14340,14 +14341,13 @@ function pawnFilterTick()
   for _, v in ipairs(FindAllOf("PawnTriggerVolume") or {}) do
     if valid(v) then
       local a = addrOf(v)
-      if a and not PFE.seen[a] then
-        PFE.seen[a] = true
+      if a then
         local f = nil; pcall(function() f = math.tointeger(v.mPawnFilter.mPawnFilter) end)
         if f and (f & 2) ~= 0 and (f & 4) == 0 then
           pcall(function() v.mPawnFilter.mPawnFilter = f | 4 end)
           local now = nil; pcall(function() now = math.tointeger(v.mPawnFilter.mPawnFilter) end)
           if now == (f | 4) then
-            PFE.orig[a] = { o = v, v = f }; added = added + 1
+            if not PFE.orig[a] then PFE.orig[a] = { o = v, v = f } end; added = added + 1
             if #names < 6 then names[#names + 1] = v:GetFName():ToString() end
           else bad = bad + 1 end
         end

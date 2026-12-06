@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.91"
+local VERSION = "v7.92"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2975,8 +2975,35 @@ function preSpawnHook()
   log("появление: перехваты — %s", table.concat(r, ", "))
 end
 pcall(preSpawnHook)
+-- v7.92: ИГРОК 1 БЕЗ ГЕРОЯ — перезапуск игрока игрой. Журнал 23:03:20 (загрузка точки «Чердак»): GameModeBase
+-- SpawnDefaultPawnFor вызван для обоих игроков, герой появился только у игрока 2; у игрока 1 пешки нет — чёрный экран
+-- навсегда (занавес открылся через 20 с, а смотреть некуда). Мост bk2: GameMode:RestartPlayer(контроллер игрока 1) —
+-- игра сама создала Моно на PLVLInitialPlayerStart_1 (чердак), дальше всё пошло как обычно. Делаем это сами: в игре
+-- (состояние 6) у игрока 1 нет пешки 6 с подряд (перезапуск после смерти идёт быстрее) → RestartPlayer
+P1W = P1W or {}
+function p1PawnWatch()
+  if CURT.gstate ~= 6 then P1W.since = nil; return end
+  if S.frames % 10 ~= 3 then return end
+  local pc1 = nil
+  for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+    pcall(function() if valid(c) and c.Player.ControllerId == 0 then pc1 = c end end)
+  end
+  if not valid(pc1) then return end
+  local pw = nil; pcall(function() pw = pc1.Pawn end)
+  if valid(pw) then P1W.since = nil; return end
+  local now = 0; pcall(function() now = UEHelpers.GetGameplayStatics():GetRealTimeSeconds(pc1) end)
+  P1W.since = P1W.since or now
+  if now - P1W.since < 6 or (P1W.last and now - P1W.last < 8) then return end
+  P1W.last = now
+  local gm = nil; pcall(function() gm = FindFirstOf("GameModeBase") end)
+  if not valid(gm) then return end
+  local ok = pcall(function() gm:RestartPlayer(pc1) end)
+  local np = nil; pcall(function() np = pc1.Pawn end)
+  log("игрок 1 без героя %.1f с — перезапуск игрока игрой (RestartPlayer): %s, герой %s", now - P1W.since, ok and "ok" or "ошибка", valid(np) and cname(np) or "нет")
+end
 function curtainTick()
   pcall(gameStateLog)
+  pcall(p1PawnWatch)
   if CURT.fade then
     CURT.fade = CURT.fade - 1 / 15
     if CURT.fade <= 0 then

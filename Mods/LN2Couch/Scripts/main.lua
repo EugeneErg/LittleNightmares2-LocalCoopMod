@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.94"
+local VERSION = "v6.95"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -933,12 +933,13 @@ function whoInstall()
 end
 function whoTick()
   if not WHO.ok then return end
-  local on = S.coop and AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono) and true or false
+  local p2h = P2PAWN()
+  local on = S.coop and valid(p2h) and valid(S.mono) and true or false
   local block = on and DUO_BLOCK and DUO_BLOCK() and true or false
-  local key = on and (tostring(addrOf(S.mono)) .. ":" .. tostring(addrOf(AV.pawn)) .. ":" .. tostring(block)) or "off"
+  local key = on and (tostring(addrOf(S.mono)) .. ":" .. tostring(addrOf(p2h)) .. ":" .. tostring(block)) or "off"
   if key ~= WHO.key then
     WHO.key = key
-    if on then whoCall({ string.format("mono=%x", addrOf(S.mono)), string.format("clone=%x", addrOf(AV.pawn)), "block=" .. (block and 1 or 0), "on=1" })
+    if on then whoCall({ string.format("mono=%x", addrOf(S.mono)), string.format("clone=%x", addrOf(p2h)), "block=" .. (block and 1 or 0), "on=1" })
     else whoCall({ "on=0", "mono=0", "clone=0" }) end
     if on then whoCall({ string.format("six=%x", (valid(S.six) and addrOf(S.six)) or 0) }) end
     if WHO_ON ~= on then log("кто игрок (библиотека): %s", on and "включена — вещи рядом с героями получают ближнего героя" or "выключена") end
@@ -2423,7 +2424,7 @@ function streamKeepTick(fromHook)
   end
   local dead = false
   pcall(function() if S.mono:IsAlive() == false then dead = true end end)
-  if not early then pcall(function() if AV.pawn:IsAlive() == false then dead = true end end) end
+  if not early then pcall(function() if P2PAWN():IsAlive() == false then dead = true end end) end
   if dead then
     SKEEP.pauseUntil = S.frames + 150
     if next(SKEEP.forced) then pcall(skeepReleaseAll, "смерть") end
@@ -11719,10 +11720,10 @@ pcall(function()
       if not (e and e.beginFn and e.endFn and e.beginFn ~= e.endFn) then return end
       local leaving = nil
       for _, p in ipairs({ p1, p2, p3, p4 }) do
-        pcall(function() local x = p:get(); local ax = addrOf(x); if ax and (ax == addrOf(S.mono) or ax == addrOf(AV.pawn)) then leaving = x end end)
+        pcall(function() local x = p:get(); local ax = addrOf(x); if ax and (ax == addrOf(S.mono) or ax == addrOf(P2PAWN())) then leaving = x end end)
       end
       if not leaving then return end
-      local other = addrOf(leaving) == addrOf(S.mono) and AV.pawn or S.mono
+      local other = addrOf(leaving) == addrOf(S.mono) and P2PAWN() or S.mono
       local inside = false; pcall(function() inside = v:IsOverlappingActor(other) end)
       if not inside then return end
       local base = v:GetAddress()
@@ -11769,8 +11770,9 @@ function ptsubEndHook(e, lsa)
       if not (en and posCoopOn() and valid(en.vol) and valid(en.lsa)) then return end
       local who = nil; pcall(function() who = pw:get() end)
       local other, otherIsClone = nil, false
-      if valid(who) and addrOf(who) == addrOf(S.mono) then other, otherIsClone = AV.pawn, true
-      elseif valid(who) and addrOf(who) == addrOf(AV.pawn) then other = S.mono end
+      local p2h = P2PAWN()
+      if valid(who) and addrOf(who) == addrOf(S.mono) then other, otherIsClone = p2h, true
+      elseif valid(who) and valid(p2h) and addrOf(who) == addrOf(p2h) then other = S.mono end
       if not valid(other) then return end
       local inside = false; pcall(function() inside = en.vol:IsOverlappingActor(other) end)
       if not inside then return end
@@ -15416,7 +15418,8 @@ function hvwCloneNeeds()
   if S.frames - N.at < 10 then return N.set end
   N.at = S.frames; N.set = {}
   local tgt = nil
-  if AV and valid(AV.pawn) and not AV.sixOut then tgt = AV.pawn
+  if SIXP and SIXP.on and valid(P2PAWN()) then tgt = P2PAWN()
+  elseif AV and valid(AV.pawn) and not AV.sixOut then tgt = AV.pawn
   elseif COOPCFG and COOPCFG.coop and AV and AV.state ~= "on" then pcall(function() local x = FindFirstOf("BP_SixPawn_C"); if valid(x) then tgt = x end end) end
   if not tgt then return N.set end
   if not N.vols or S.frames - N.volsAt > 600 then
@@ -15505,14 +15508,15 @@ function hvwTick()
     end
   end
   local setM, setC, listM, listC = {}, {}, {}, {}
-  local cloneOk = AV and valid(AV.pawn) and not AV.sixOut
+  local p2h = P2PAWN()
+  local cloneOk = valid(p2h) and not (AV and AV.state == "on" and AV.sixOut and addrOf(p2h) == addrOf(AV.pawn))
   for _, e in ipairs(HVW.vols) do
     pcall(function()
       local v = e.v
       if not v:IsValid() then return end
       local inM, inC = false, false
       pcall(function() inM = v:IsOverlappingActor(S.mono) end)
-      if cloneOk then pcall(function() inC = v:IsOverlappingActor(AV.pawn) end) end
+      if cloneOk then pcall(function() inC = v:IsOverlappingActor(p2h) end) end
       -- общее «спрятать» снимаем, только если на экране его можно заменить своим (иначе у Моно в доме — камера в стене)
       local reqs = v.HidingRequestHandles:GetArrayNum() or 0
       local canView = false
@@ -17555,7 +17559,15 @@ function posOf(p)
   local mode = nil; pcall(function() mode = p.CharacterMovement.MovementMode end)
   return { x = l.X, y = l.Y, z = l.Z, yaw = r.Yaw, mode = mode }
 end
-function posCoopOn() return S.coop and AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono) end
+-- v6.95: герой игрока 2 — клон (AV.pawn) или настоящая Шестая у второго игрока (SIX_PLAYER). Системы «на двоих»
+-- (зоны, прячущие части уровня, зоны сценария, позиции, удержание подгрузки, «кто игрок») спрашивают его здесь,
+-- а не AV.pawn: в режиме Шестой-игрока клона нет, и они молчали (журнал v6.94: стенка у Моно в сарае)
+function P2PAWN()
+  if SIXP and SIXP.on and valid(S.six) and addrOf(S.six) == SIXP.six then return S.six, SIXP.pc end
+  if AV and AV.state == "on" and valid(AV.pawn) then return AV.pawn, AV.pc end
+  return nil
+end
+function posCoopOn() return S.coop and valid(S.mono) and P2PAWN() ~= nil end
 -- при загрузке уровня игра удаляет меню и его контроллер: забываем всё, что держали оттуда
 pcall(function()
   RegisterLoadMapPreHook(function()
@@ -18161,6 +18173,7 @@ function sixPlayerTake(c, six)
   pcall(function() c:SetActorTickEnabled(true) end); EP.tickOff = nil
   local w = sixpWire(c, six)
   pcall(avGameFocus, c); pcall(avNativeBind, c, true)
+  sixPlayerBindP1(true)
   -- поворот: не вслед за контроллером (ИИ ставит ему поворот, игрок — нет)
   pcall(function() if SIXP.ucry == nil then SIXP.ucry = six.bUseControllerRotationYaw end; six.bUseControllerRotationYaw = false end)
   -- движение — настройки героя игрока
@@ -18191,7 +18204,25 @@ function sixPlayerRelease(why)
   SIXP.on = false
   log("Шестая — второй игрок: отдал ИИ (%s)", tostring(why))
 end
+-- v6.95: ПОЧЕМУ ПОСЛЕ ВЗЯТИЯ ШЕСТОЙ НИКТО НЕ УПРАВЛЯЛ И НЕ ОТКРЫВАЛОСЬ МЕНЮ (журнал v6.94, 03:54:53): игра включает
+-- привязки (оси, прыжок, пауза…) только верхней паре стека ввода; avNativeBind(второго) делает верхней его пару,
+-- у контроллера 1 InputComponent пустеет. В режиме клона avDrive раз в 30 кадров возвращает привязки игроку 1
+-- (v6.06), а avatarTick в режиме Шестой-игрока до avDrive не доходит — возвращаем здесь же
+function sixPlayerBindP1(now)
+  if not (EARLY_P2 and valid(S.pc1)) then return end
+  if not now and (SIXP.bind1At or 0) >= S.frames then return end
+  SIXP.bind1At = S.frames + 30
+  local sv = AV.bindOut; AV.bindOut = AV.bindOutP1; AV.bindWho = "первого контроллера (Моно)"
+  pcall(avNativeBind, S.pc1, true)
+  AV.bindOutP1 = AV.bindOut; AV.bindOut = sv; AV.bindWho = nil
+  if valid(SIXP.pc) and (SIXP.bind2At or 0) < S.frames then
+    SIXP.bind2At = S.frames + 30
+    pcall(avNativeBind, SIXP.pc, true)
+    pcall(function() if SIXP.pc:IsMoveInputIgnored() then SIXP.pc:ResetIgnoreMoveInput() end end)
+  end
+end
 function sixPlayerTick()
+  if SIXP.on then sixPlayerBindP1(false) end
   if not (S.coop and valid(S.mono) and valid(S.pc1)) then if SIXP.on then sixPlayerRelease("кооператив выключен") end; return end
   local six = S.six
   if not valid(six) then return end
@@ -18292,7 +18323,7 @@ function posTick()
   if not valid(S.pc1) then return end
   local w = posWall()
   if posCoopOn() and S.frames % 2 == 0 then
-    local ok, m, c = pcall(function() return posOf(S.mono), posOf(AV.pawn) end)
+    local ok, m, c = pcall(function() return posOf(S.mono), posOf(P2PAWN()) end)
     if ok and m and c then
       POS.ring[#POS.ring + 1] = { w = w, m = m, c = c }
       while #POS.ring > 0 and w - POS.ring[1].w > 40 do table.remove(POS.ring, 1) end
@@ -18327,7 +18358,7 @@ function posTick()
     end)
     if not ok then log("позиции: ошибка %s", tostring(e)) end
   end
-  if POS.stage == 1 and posCoopOn() then
+  if POS.stage == 1 and posCoopOn() and not (SIXP and SIXP.on) then
     POS.stage = 2
     if POS.cur and S.frames - (POS.monoAt or 0) <= 1800 then
       local c, byMono = posSixSpot(POS.cur.p)

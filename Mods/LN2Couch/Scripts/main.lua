@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.06"
+local VERSION = "v8.07"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3139,7 +3139,6 @@ function sixCrankDriveTick()
     if not CRK2.range or CRK2.range <= 0 then CRK2.range = 720 end
     pcall(function() CRK2.target = cr:GetPieceProgress() end)
     CRK2.target = CRK2.target or 0
-    pcall(function() cr.mAITimeToReachTargetProgress = 0.15 end)
     log("ворот (Шестая-игрок): взялась за %s — веду его цель стиком игрока 2 (ход %.0f°, положение %.2f)", cname(cr), CRK2.range, CRK2.target)
   end
   local lx, ly = 0, 0
@@ -3164,7 +3163,14 @@ function sixCrankDriveTick()
     local step = -d / (2 * math.pi) * 360 / CRK2.range * CRK2.sign
     if CRK2.target <= 0.001 and step < 0 then CRK2.sign = -CRK2.sign; step = -step; log("ворот (Шестая-игрок): крутят в другую сторону — она и будет «вперёд»") end
     CRK2.target = math.max(0, math.min(1, CRK2.target + step))
-    pcall(function() cr.mAITargetProgress = CRK2.target end)
+    -- v8.07: цель ворот у Шестой-игрока не слушает (журнал v8.06 00:49:48–55: цель 0,33…1,00, положение 0,00 всё время);
+    -- положение ставим сами — PuzzlePieceActor:SetPieceProgress(положение, propagating=true) (мост bk31: 0 → 0,5 сразу,
+    -- держится). Сглаженно: за такт не больше 0,05 (≈ полкруга ворота в секунду при 13 тактах)
+    pcall(function()
+      local cur = cr:GetPieceProgress()
+      local nx = cur + math.max(-0.05, math.min(0.05, CRK2.target - cur))
+      if math.abs(nx - cur) > 0.0005 then cr:SetPieceProgress(nx, true) end
+    end)
     CRK2.n = CRK2.n + 1
     if CRK2.n % 15 == 0 then local pr = -1; pcall(function() pr = cr:GetPieceProgress() end); log("ворот (Шестая-игрок): цель %.2f, положение %.2f", CRK2.target, pr) end
   end

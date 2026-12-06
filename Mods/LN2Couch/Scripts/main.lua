@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.89"
+local VERSION = "v7.90"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16116,16 +16116,27 @@ function sixPlayerSupportTick()
     SIXP.support = nil
     return
   end
-  local edge = held and not SIXP.supPrev; SIXP.supPrev = held
-  if not (edge and SIXP.on and valid(S.six) and valid(S.mono)) then return end
+  -- v7.90: не по нажатию, а по удержанию 0,4 с, пока Шестая свободна всё это время. Журнал 22:56:37/22:56:56: игрок
+  -- нажал хват, чтобы вырвать рукоятку (PlayerEntityGrabInterface — её в проверке не было), в миг нажатия хват ещё
+  -- «0» — мод отдал Шестую ИИ на подсадку у комода, она стояла несколько секунд. Если игра за время удержания
+  -- что-то схватила — это обычный хват, поддержки нет до отпускания
+  if not held then SIXP.supT, SIXP.supNo = nil, nil; return end
+  if not (SIXP.on and valid(S.six) and valid(S.mono)) then return end
   if MS and MS.state then return end   -- Моно сам в поддержке — курок для его подсадки
   if HT and (HT.state or HT.sh) then return end   -- v7.67/v7.75: у люка подсадку ведёт hatchPlayersTick; вис — только за ноги
   local busy = false
   pcall(function() if S.six.CharacterMovement.MovementMode ~= 1 then busy = true end end)
-  for _, n in ipairs({ "PlayerPickupInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface" }) do
+  for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface", "PlayerHandholdingInterface" }) do
     pcall(function() local c = S.six[n]; if valid(c) and c.mGrabbingState ~= 0 then busy = true end end)
   end
-  if busy then return end
+  pcall(function() if valid(S.six.PlayerPickupInterface:GetCurrentlyHeldPickup()) then busy = true end end)
+  pcall(function() if valid(S.six.Mesh:GetAnimInstance():GetCurrentActiveMontage()) then busy = true end end)
+  if busy then SIXP.supNo = true end
+  if SIXP.supNo then return end
+  local now = S.frames; pcall(function() now = UEHelpers.GetGameplayStatics():GetTimeSeconds(S.six) * 30 end)
+  SIXP.supT = SIXP.supT or now
+  if now - SIXP.supT < 12 then return end
+  SIXP.supNo = true   -- одна попытка на удержание
   local pt, pat, what = nil, nil, nil
   pcall(function()
     for _, e in ipairs(smartNear(S.six, 250)) do

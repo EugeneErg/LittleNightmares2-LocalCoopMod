@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.12"
+local VERSION = "v8.13"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3224,6 +3224,7 @@ function rlvTick()
   log("перезапуск с точки / смерть → перезагрузка уровня (как загрузка того же): %s", ok and "ok" or tostring(e))
 end
 function curtainTick()
+  pcall(deathHooksInit)
   pcall(gameStateLog)
   pcall(sixCrankDriveTick)
   pcall(p1PawnWatch)
@@ -13787,6 +13788,47 @@ function enemyPlayerHook()
   end
   log("враги: перехваты «кто игрок» у поведений — %s", table.concat(res, ", "))
 end
+-- v8.13: перехваты смерти/«начать с точки» (v5.72, v5.79) жили в tnswTick, а он выходит сразу, если нет клона —
+-- в режиме «Шестая — второй игрок» они НЕ СТАВИЛИСЬ (журнал v8.12: RespawnPlayer без строки «позиции: начать с
+-- контрольной точки»; смерть не включала путь «убрать второго игрока»). Теперь ставятся всегда, из curtainTick
+function deathHooksInit()
+  if TNSW.killHooked then return end
+  TNSW.killHooked = true
+  -- v5.79: «начать с контрольной точки» (не смерть и не мод) — места как после загрузки
+  pcall(function()
+    RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
+      pcall(function()
+        local recentKill = S.killAt and S.frames - S.killAt < 900
+        if COOPCFG and COOPCFG.coop and not S.modRespawn and not recentKill then
+          POS.armed = true; POS_LOAD = nil
+          POS.restart = { at = S.frames }
+          S.noSixFor = nil
+          log("позиции: начать с контрольной точки — герои встанут, где были в миг точки")
+        else
+          log("позиции: возрождение (%s) — места игры", S.modRespawn and "мод" or (recentKill and "после смерти" or "кооператив выключен"))
+        end
+      end)
+    end)
+  end)
+  pcall(function()
+    RegisterHook("/Script/Helios.DeathSystem:Kill", function(ctx, pawn)
+      pcall(function()
+        local p = pawn:get()
+        S.killAt = S.frames
+        -- v8.13: герой второго игрока (Шестая) равен Моно: её смерть — тот же путь
+        local p2hero = SIXP and SIXP.on and valid(S.six) and addrOf(p) == addrOf(S.six)
+        if ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero) and S.coop then S.deathTDAt = S.frames + 45 end
+        -- v5.72: смерть героя — следующее появление на местах игры
+        if S.coop and ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero or (AV and valid(AV.pawn) and addrOf(p) == addrOf(AV.pawn))) then
+          POS.armed = false; POS_LOAD = nil
+          pcall(posStartsRestore)
+        end
+        local who = (AV and valid(AV.pawn) and addrOf(p) == addrOf(AV.pawn)) and "клона" or ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) and "Моно" or cname(p))
+        log("смерть: игра убивает %s; «игрок» по врагу/гному сейчас %s", who, TNSW.on and "клон" or "Моно")
+      end)
+    end)
+  end)
+end
 function tnswTick()
   if S.frames % 10 ~= 4 then return end
   if not (AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono)) then TNSW.on = false; return end
@@ -13802,41 +13844,7 @@ function tnswTick()
   local seenA = {}; for _, g in ipairs(all) do seenA[addrOf(g)] = true end
   for _, g in ipairs((NMW and NMW.list) or {}) do pcall(function() if g:IsValid() and not seenA[addrOf(g)] then all[#all + 1] = g end end) end
   -- v4.90 (разбор): кого игра убивает и кто в этот миг «игрок»
-  if not TNSW.killHooked then
-    TNSW.killHooked = true
-    -- v5.79: «начать с контрольной точки» (не смерть и не мод) — места как после загрузки
-    pcall(function()
-      RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
-        pcall(function()
-          local recentKill = S.killAt and S.frames - S.killAt < 900
-          if COOPCFG and COOPCFG.coop and not S.modRespawn and not recentKill then
-            POS.armed = true; POS_LOAD = nil
-            POS.restart = { at = S.frames }
-            S.noSixFor = nil
-            log("позиции: начать с контрольной точки — герои встанут, где были в миг точки")
-          else
-            log("позиции: возрождение (%s) — места игры", S.modRespawn and "мод" or (recentKill and "после смерти" or "кооператив выключен"))
-          end
-        end)
-      end)
-    end)
-    pcall(function()
-      RegisterHook("/Script/Helios.DeathSystem:Kill", function(ctx, pawn)
-        pcall(function()
-          local p = pawn:get()
-          S.killAt = S.frames
-          if valid(S.mono) and addrOf(p) == addrOf(S.mono) and S.coop then S.deathTDAt = S.frames + 45 end
-          -- v5.72: смерть героя — следующее появление на местах игры
-          if S.coop and ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or (AV and valid(AV.pawn) and addrOf(p) == addrOf(AV.pawn))) then
-            POS.armed = false; POS_LOAD = nil
-            pcall(posStartsRestore)
-          end
-          local who = (AV and valid(AV.pawn) and addrOf(p) == addrOf(AV.pawn)) and "клона" or ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) and "Моно" or cname(p))
-          log("смерть: игра убивает %s; «игрок» по врагу/гному сейчас %s", who, TNSW.on and "клон" or "Моно")
-        end)
-      end)
-    end)
-  end
+  pcall(deathHooksInit)
   pcall(enemyPlayerHook)
   -- v4.90: и враги (раз в 1 с перечень заново)
   if not TNSW.enAt or S.frames - TNSW.enAt >= 30 then

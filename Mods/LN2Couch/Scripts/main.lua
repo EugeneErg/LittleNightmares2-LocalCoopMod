@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.20"
+local VERSION = "v7.21"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13669,7 +13669,7 @@ end
 -- holder.mOrder → O: дальше латентный ждёт настоящий итог. Приказы ловим в момент выдачи (перехват AISmartPointOrder).
 ORL = ORL or { cur = nil, hooked = false }
 ORL_ARRIVE = 180
-ORL_GIVEUP_S = 20
+ORL_GIVEUP_S = nil   -- v7.21: не сдаёмся — сюжет у точки не начинается, пока игрок 2 не добежал сам (решение пользователя)
 -- v7.18: действие у точки кончилось, Шестая уходит от неё — дальше её ведёт игрок 2 (сцена знакомства: дверь топором →
 -- реакция у SP_SixHang → убегает вверх по лестнице, всё под тем же приказом в статусе 3)
 -- v7.19: ВЫКЛЮЧЕНО. Журнал 13:27–13:28: в запертой комнате ДО знакомства Шестая под тем же SP_SixHang
@@ -13876,6 +13876,149 @@ function orlHandToAi(r, why)
   log("эстафета приказа: %s — %s: Шестая у ИИ, приказ выдан заново (статус был %s; %s; %s), итог сценария снова на приказе",
     r.name, why, tostring(st0), tostring(rs), tostring(rq))
 end
+-- v7.21: КАТЕГОРИИ УМНЫХ ТОЧЕК (решено с пользователем): декор (выглядывание, ожидание, жесты, «зовёт игрока») — игроку 2
+-- не мешает, приказ засчитан; путь (точка без приказов) — бежит игрок; сюжет — игрок бежит сам, у точки ИИ, и сцена
+-- не начинается, пока игрок не добежал (никаких «сдались за 20 с»); нет — точка не Шестой; неизвестная — сюжет.
+-- Таблица — sp_categories.txt (собрана по всем уровням из пака, tools/pak/spcat.py), правки — sp_overrides.txt.
+SPCAT = SPCAT or { t = nil }
+function spCatLoad()
+  SPCAT.t = {}
+  for _, fn in ipairs({ "sp_categories.txt", "sp_overrides.txt" }) do
+    local f = io.open(DIR .. fn, "r")
+    if f then
+      for line in f:lines() do
+        if not line:find("^#") then
+          local k, c, why, nx = line:match("^([^\t]+)\t([^\t]+)\t?([^\t]*)\t?([^\t]*)")
+          if k and c then SPCAT.t[k] = { cat = c, why = why, next = (nx ~= "" and nx) or (SPCAT.t[k] and SPCAT.t[k].next) } end
+        end
+      end
+      f:close()
+    end
+  end
+  local n = 0; for _ in pairs(SPCAT.t) do n = n + 1 end
+  log("категории умных точек: %d", n)
+end
+-- «уровень:точка» по живой точке (компонент SmartPoint)
+function spKey(sp)
+  local fn = nil; pcall(function() fn = sp:GetFullName() end)
+  if not fn then return nil end
+  local lvl = fn:match("/([%w_]+)%.[%w_]+:PersistentLevel") ; local act = fn:match("PersistentLevel%.([%w_]+)%.")
+  if not (lvl and act) then return nil, fn end
+  return lvl .. ":" .. act, fn
+end
+function spCat(sp)
+  if not SPCAT.t then spCatLoad() end
+  local k = spKey(sp)
+  local e = k and SPCAT.t[k]
+  if not e then return "сюжет", "нет в таблице (" .. tostring(k) .. ")", k end
+  return e.cat, e.why, k, e.next
+end
+function spFree(c) return c == "декор" or c == "путь" end
+-- точка по пути актёра (из таблицы): актёр SP_* → его компонент
+function spByActorPath(path)
+  local a = nil; pcall(function() a = StaticFindObject(path) end)
+  if not valid(a) then return nil end
+  local sp = nil; pcall(function() sp = a.mSmartPointComponent end)
+  return valid(sp) and sp or nil
+end
+-- после свободной точки: идём по цепочке, пока точки свободные; первая сюжетная — игрок 2 бежит к ней (эстафета без приказа)
+function spFollowChain(fromKey, why)
+  local e = SPCAT.t and SPCAT.t[fromKey]
+  local seen, path = { [fromKey] = true }, e and e.next
+  for _ = 1, 6 do
+    if not path or path == "" then return end
+    local sp = spByActorPath(path)
+    if not sp then log("цепочка точек: %s → %s — точка не загружена, жду её не буду", fromKey, path:match("[^%.]+$") or path); return end
+    local c, w, k, nx = spCat(sp)
+    if not k or seen[k] then return end
+    seen[k] = true
+    if not spFree(c) then
+      if ORL.cur then return end
+      local nm = k:match(":(.+)$") or k
+      ORL.cur = { o = nil, oa = nil, sp = sp, name = nm, at = S.frames, stage = "run", best = nil, bestAt = S.frames, noHolder = true, chain = true, cat = c }
+      orlSpRemember(ORL.cur, sp)
+      log("цепочка точек: после %s (%s) следующая сюжетная — %s (%s): Шестая у игрока 2, у точки — ИИ", fromKey, why, nm, w)
+      return
+    end
+    path = nx
+  end
+end
+-- ИИ Шестой ведёт её к точке / у точки: какая точка и какое поведение (только читаем свежие ссылки)
+function sixAiPoint()
+  local sp, act = nil, nil
+  pcall(function()
+    local rs = runningStatus()
+    for _, p in ipairs(sixPatternsG()) do
+      local cn = cname(p)
+      if cn == "GoUseSmartPointAction" or cn == "UseSmartPointAction" or cn == "UseSmartPointOnceAction" then
+        local ok, stt = pcall(function() return p:GetStatus() end)
+        if ok and stt == rs then
+          local x = nil; pcall(function() x = p.mSmartPoint end)
+          if valid(x) then sp, act = x, cn; if cn ~= "GoUseSmartPointAction" then break end end
+        end
+      end
+    end
+  end)
+  return sp, act
+end
+-- свободная точка: Шестая у игрока 2, приказ (если есть) засчитан выполненным
+function spFreeTake(why)
+  local c = sixpPC2()
+  local ready, nr = sixPlayerReady(S.six)
+  local w = (not valid(c) and "нет второго игрока") or (not ready and nr) or nil
+  if w then return false, w end
+  sixPlayerTake(c, S.six)
+  return true
+end
+-- цепочка без нового приказа: ИИ сам перешёл к следующей точке (знакомство: SP_SixHang → SP_WaitInStairs → …)
+-- зов Шестой-игрока: если игра сама не начала жест (её ввод «позвать» на этой кнопке), играем её анимацию зова в
+-- сторону Моно поверх движения (слот анимации) и её голос «Friendly_Call»
+function sixPlayerCall()
+  local ai = nil; pcall(function() ai = S.six.Mesh:GetAnimInstance() end)
+  local cur = nil; pcall(function() local m = ai:GetCurrentActiveMontage(); if valid(m) then cur = m:GetFName():ToString() end end)
+  if cur and cur:find("Call") then log("Шестая-игрок: зов — игра сама (%s)", cur); return end
+  local side = "Forward"
+  pcall(function()
+    local a = S.six:K2_GetActorLocation(); local b = S.mono:K2_GetActorLocation()
+    local ang = math.deg(math.atan(b.Y - a.Y, b.X - a.X)) - S.six:K2_GetActorRotation().Yaw
+    while ang > 180 do ang = ang - 360 end
+    while ang < -180 do ang = ang + 360 end
+    if math.abs(ang) <= 50 then side = "Forward" elseif ang > 50 and ang <= 130 then side = "Right" elseif ang < -50 and ang >= -130 then side = "Left" elseif ang > 0 then side = "BackRight" else side = "LeftBack" end
+  end)
+  local nm = "ANIM_Six_CallPlayer" .. side
+  local anim = StaticFindObject("/Game/Characters/Six/Animations/" .. nm .. "." .. nm)
+  if not valid(anim) then nm = "ANIM_Six_CallPlayer"; anim = StaticFindObject("/Game/Characters/Six/Animations/" .. nm .. "." .. nm) end
+  local okA, eA = false, "нет анимации"
+  if valid(anim) and valid(ai) then okA, eA = pcall(function() ai:PlaySlotAnimationAsDynamicMontage(anim, FName("DefaultSlot"), 0.2, 0.25, 1.0, 1, -1.0, 0.0) end) end
+  pcall(function() sixVoice(S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud") end)
+  log("Шестая-игрок: зов %s (%s)%s", nm, side, okA and "" or (" — анимация: " .. tostring(eA)))
+end
+function spChainTick()
+  if not (SIX_PLAYER and valid(S.six)) or SIXP.on then SPCAT.aiKey = nil; return end
+  local sp, act = sixAiPoint()
+  if not sp then SPCAT.aiKey = nil; return end
+  local c, why, k = spCat(sp)
+  if k ~= SPCAT.aiKey then SPCAT.aiKey = k; log("ИИ Шестой: %s у точки %s — %s (%s)", act == "GoUseSmartPointAction" and "идёт" or "действует", tostring(k), c, tostring(why)) end
+  if ORL.cur and ORL.cur.spa == addrOf(sp) then return end   -- этим занимается эстафета приказа
+  if spFree(c) then
+    local ok, w = spFreeTake("цепочка")
+    if ok then
+      local r = ORL.cur
+      if r then ORL.freed = ORL.freed or {}; if r.oa then ORL.freed[r.oa] = S.frames end; orlEnd(r, "ИИ перешёл к свободной точке %s — эстафета окончена", tostring(k)) end
+      log("цепочка точек: ИИ %s к %s (%s) — Шестая у игрока 2", act == "GoUseSmartPointAction" and "повёл её" or "у точки", tostring(k), c)
+      pcall(spFollowChain, k, c)
+    elseif SPCAT.waitSaid ~= w then SPCAT.waitSaid = w; log("цепочка точек: %s свободна, взять пока нельзя: %s", tostring(k), w) end
+  elseif act == "GoUseSmartPointAction" and not ORL.cur then
+    local d = nil
+    pcall(function() local l = sp:K2_GetComponentLocation(); local sl = S.six:K2_GetActorLocation(); d = math.sqrt((l.X - sl.X)^2 + (l.Y - sl.Y)^2 + (l.Z - sl.Z)^2) end)
+    if d and d > ORL_ARRIVE then
+      local nm = k and k:match(":(.+)$") or "?"
+      ORL.cur = { o = nil, oa = nil, sp = sp, name = nm, at = S.frames, stage = "run", best = d, bestAt = S.frames, noHolder = true, chain = true, cat = c }
+      orlSpRemember(ORL.cur, sp)
+      log("цепочка точек: ИИ ведёт Шестую к сюжетной %s (%.1f м) — бежит игрок 2, у точки ИИ", nm, d / 100)
+    end
+  end
+end
 function orlTick()
   local r = ORL.cur
   if not r then return end
@@ -13886,16 +14029,14 @@ function orlTick()
   end
   if not oLive then
     -- v7.16: приказ пропал (корень не удержал / не поставился). Пока бежит игрок 2 — эстафета продолжается: у точки
-    -- orlHandToAi создаст новый приказ к той же точке. У ИИ — конец.
+    -- orlHandToAi создаст новый приказ к той же точке. У ИИ — конец. v7.21: у цепочки приказа нет с начала.
     if r.stage == "run" then
-      if not r.goneSaid then r.goneSaid = true; log("эстафета приказа: %s — объект приказа пропал; бег продолжается, у точки — новый приказ", r.name) end
-      local d = orlDist(r)
-      if d and d <= ORL_ARRIVE then orlHandToAi(r, string.format("у точки (%.0f см)", d)) end
-      return
-    end
-    orlEnd(r, "приказа больше нет (этап %s)", tostring(r.stage)); return
+      if not r.chain and not r.goneSaid then r.goneSaid = true; log("эстафета приказа: %s — объект приказа пропал; бег продолжается, у точки — новый приказ", r.name) end
+    elseif r.stage == "ai" and r.chain and r.aiO then
+      -- цепочка у ИИ: ждём итог нашего приказа (ниже по r.aiO)
+    else orlEnd(r, "приказа больше нет (этап %s)", tostring(r.stage)); return end
   end
-  local st = orlStatus(r.o)
+  local st = oLive and orlStatus(r.o) or nil
   if r.stage == "ai" then
     if st == 4 or st == 5 then orlEnd(r, "итог %s через %.1f с", st == 4 and "выполнен" or "прерван", (S.frames - r.at) / 30); return end
     -- v7.18: ИИ у точки сделал своё и уводит Шестую от неё — забрать игроку 2 (точка — место действия, не путь)
@@ -13929,7 +14070,36 @@ function orlTick()
   local nm = r.name
   for _, w in ipairs(ordAiList()) do if nm:find(w, 1, true) then r.stage = "ai"; r.aiOnly = true; log("эстафета приказа: %s — в списке «только ИИ»", nm); return end end
   if r.stage == nil then
-    if d <= ORL_ARRIVE then r.stage = "ai"; log("эстафета приказа: %s — Шестая уже у точки (%.0f см) — делает ИИ", nm, d); if SIXP.on then orlHandToAi(r, "уже у точки") end; return end
+    -- v7.21: категория точки
+    local spl = orlLiveSp(r)
+    local c, why, k = "сюжет", "?", nil
+    if spl then c, why, k = spCat(spl) end
+    r.cat = c
+    if spFree(c) then
+      r.stage = "free"; r.key = k
+      log("эстафета приказа: %s — точка «%s» (%s): Шестая у игрока 2, приказ засчитаю", nm, c, tostring(why))
+    else
+      if d <= ORL_ARRIVE then r.stage = "ai"; log("эстафета приказа: %s — Шестая уже у точки (%.0f см) — делает ИИ (%s: %s)", nm, d, c, tostring(why)); if SIXP.on then orlHandToAi(r, "уже у точки") end; return end
+    end
+  end
+  if r.stage == "free" then
+    if not SIXP.on then
+      local ok, w = spFreeTake("приказ")
+      if not ok then if r.waitSaid ~= w then r.waitSaid = w; log("эстафета приказа: %s — свободная точка, взять пока нельзя: %s", nm, w) end; return end
+      r.freeAt = S.frames
+    end
+    r.freeAt = r.freeAt or S.frames
+    ORL.freed = ORL.freed or {}; if r.oa then ORL.freed[r.oa] = S.frames end
+    -- засчитать после взятия (прерывание у ИИ пишет 5 — перекрываем 1 с)
+    if oLive then pcall(orlNative, string.format("status %X 4", r.oa)); if valid(r.holder) then pcall(function() r.holder.mOrder = r.o end) end end
+    if S.frames - r.freeAt >= 30 then
+      local k2 = r.key
+      orlEnd(r, "свободная точка: приказ засчитан (статус %s), Шестая у игрока 2", tostring(oLive and orlStatus(r.o) or "-"))
+      if k2 then pcall(spFollowChain, k2, r.cat) end
+    end
+    return
+  end
+  if r.stage == nil then
     r.stage = "run"; r.best = d; r.bestAt = S.frames
     log("эстафета приказа: %s — до точки %.1f м — бежит игрок 2", nm, d / 100)
   end
@@ -13955,7 +14125,7 @@ function orlTick()
     end
     if d < (r.best or d) - 50 then r.best = d; r.bestAt = S.frames end
     if d <= ORL_ARRIVE then orlHandToAi(r, string.format("у точки (%.0f см)", d)); return end
-    if S.frames - (r.bestAt or S.frames) > ORL_GIVEUP_S * 30 then orlHandToAi(r, string.format("за %d с не приблизилась (%.0f см)", ORL_GIVEUP_S, d)); return end
+    if ORL_GIVEUP_S and S.frames - (r.bestAt or S.frames) > ORL_GIVEUP_S * 30 then orlHandToAi(r, string.format("за %d с не приблизилась (%.0f см)", ORL_GIVEUP_S, d)); return end
   end
 end
 -- v7.14: запись после взятия: что с Шестой (режим, уступ, место, скорость, ввод игрока 2, чей контроллер)
@@ -19010,6 +19180,7 @@ function sixPlayerTick()
   if not SIXP.born[addrOf(six)] then SIXP.born[addrOf(six)] = S.frames end
   pcall(orlHook)
   if not ORL.cur and ORDR and ORDR.cur and valid(ORDR.cur.o) then pcall(orlAdopt, ORDR.cur.o, "ИИ уже исполняет") end
+  if S.frames % 10 == 3 then local okC, eC = pcall(spChainTick); if not okC then log("цепочка точек: ошибка %s", tostring(eC)) end end
   if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); local rr = ORL.cur; if rr then pcall(orlUnrootAll, rr) end; ORL.cur = nil end end
   pcall(orlWatch)
   if SIXP.on and SIXP.six ~= addrOf(six) then SIXP.on = false; SIXP.ovrFor = nil; SIXP.loco = nil; SIXP.ucry = nil; SIXP.set = nil; log("Шестая — второй игрок: новая Шестая (уровень/возрождение) — возьму заново") end
@@ -20040,7 +20211,8 @@ end
 local function Tick()
   S.frames = S.frames + 1
   if S.frames % 15 == 0 then local okB, eB = pcall(bridgeTick); if not okB then log("мост: ошибка %s", tostring(eB)) end end
-  if S.frames % 10 == 5 then local okD, eD = pcall(spdbTick); if not okD then log("база умных точек: ошибка %s", tostring(eD)) end end
+  -- v7.21: база точек теперь из пака (docs/smartpoints, sp_categories.txt) — сбор в игре выключен (SPDB_ON)
+  if SPDB_ON and S.frames % 10 == 5 then local okD, eD = pcall(spdbTick); if not okD then log("база умных точек: ошибка %s", tostring(eD)) end end
   SPT("такт: кто игрок")
   do local okW, eW = pcall(whoTick); if not okW and not WHO.tickErr then WHO.tickErr = true; log("кто игрок (библиотека): ошибка %s", tostring(eW)) end end
   do local okC, eC = pcall(cpmTick); if not okC and not CPM.tickErr then CPM.tickErr = true; log("точки: ошибка меню %s", tostring(eC)) end end
@@ -20258,6 +20430,11 @@ local function Tick()
       local btn = st and st.buttons or 0
       if btn ~= (S.prevBtn2 or 0) then log("кнопки геймпада 2: %d (0x%04X)", btn, btn) end
       S.prevBtn2 = btn
+      -- v7.21: ЗОВ Шестой-игрока (Y), как у клона: жест и голос, ни к чему не обязывает
+      local yb = st and bit(st.buttons, 0x8000) or false
+      if SIX_PLAYER and SIXP.on and yb and not S.prevY2 then SIXP.callAt = S.frames end
+      S.prevY2 = yb
+      if SIXP.callAt and S.frames - SIXP.callAt >= 8 then SIXP.callAt = nil; pcall(sixPlayerCall) end
       if EXPERIMENTS and combo and not S.prevCombo then local ok, e = pcall(pcStage); if not ok then log("опыт: ошибка %s", tostring(e)) end end
       S.prevCombo = combo
       local right = st and bit(st.buttons, 0x0008) or false

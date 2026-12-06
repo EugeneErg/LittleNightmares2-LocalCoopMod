@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.03"
+local VERSION = "v8.04"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3106,10 +3106,12 @@ function sixCrankDriveTick()
         if valid(h) then
           -- v8.03: хват — у рукоятки (BP_Carryable_CrankHandle_C, у неё тоже есть mAITargetProgress — PuzzleCarryableActor),
           -- а крутится ворот, к которому она прицеплена (журнал 00:36:42: v8.02 вёл цель рукоятки — ворот стоял)
+          -- v8.04: «есть поле» в UE4SS не проверить (нет поля — TrivialObject, не nil: мост bk27) — проверяем класс
           local o = h:GetOwner()
-          local isCrank = false; pcall(function() isCrank = o.mAngleRange ~= nil and o.mAngleRange.Max ~= nil end)
-          if not isCrank then pcall(function() local par = o:GetAttachParentActor(); if valid(par) then o = par end end) end
-          isCrank = false; pcall(function() isCrank = o.mAngleRange ~= nil and o.mAngleRange.Max ~= nil end)
+          local ccls = StaticFindObject("/Script/Helios.PuzzleCrankActor")
+          local function isC(x) local r = false; pcall(function() r = x:IsA(ccls) end); return r end
+          if not isC(o) then pcall(function() local par = o:GetAttachParentActor(); if valid(par) then o = par end end) end
+          local isCrank = isC(o)
           if not isCrank then
             local l = S.six:K2_GetActorLocation(); local bd = 400
             for _, a in ipairs(FindAllOf("PuzzleCrankActor") or {}) do
@@ -3141,7 +3143,8 @@ function sixCrankDriveTick()
     log("ворот (Шестая-игрок): взялась за %s — веду его цель стиком игрока 2 (ход %.0f°, положение %.2f)", cname(cr), CRK2.range, CRK2.target)
   end
   local lx, ly = 0, 0
-  pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
+  -- v8.04: PADS — локальная таблица ниже по файлу; отсюда видна только через PADS_REF (v8.02–v8.03 стик был всегда 0)
+  pcall(function() local sl = pickP2Slot(); local st = sl and PADS_REF.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
   if lx * lx + ly * ly < 0.16 then CRK2.ang = nil; return end
   if not CRK2.saidStick then CRK2.saidStick = true; log("ворот (Шестая-игрок): стик игрока 2 (%.2f, %.2f) — веду", lx, ly) end
   local a = math.atan(ly, lx)
@@ -4645,6 +4648,7 @@ end
 
 ------------------------------------------------------------------ внешний чтец геймпадов
 local PADS = { slots = {}, seq = nil, lastSeqChange = 0, started = false, p1 = {}, other = {} }
+PADS_REF = PADS   -- v8.04: для функций выше по файлу (локальная PADS им не видна)
 function startPadReader()
   if PADS.started then return end
   PADS.started = true

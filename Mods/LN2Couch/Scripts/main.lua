@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.10"
+local VERSION = "v8.11"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4492,7 +4492,8 @@ function removeExtraPlayers(tag)
       if valid(c) and pcId(c) and pcId(c) > 0 and pcId(c) < 8 then
         -- игрока, который ведёт Моно, не трогаем никогда
         local pw = nil; pcall(function() pw = c.Pawn end)
-        local leadsMono = addrOf(c) == addrOf(S.pc1) or (valid(pw) and cname(pw) == "BP_PlayerPawn_C" and not (AV and addrOf(pw) == addrOf(AV.pawn)))
+        -- v8.11: спрятанное тело второго игрока (SIXP.own, v8.01) — не «Моно»
+        local leadsMono = addrOf(c) == addrOf(S.pc1) or (valid(pw) and cname(pw) == "BP_PlayerPawn_C" and not (AV and addrOf(pw) == addrOf(AV.pawn)) and not (SIXP and SIXP.own and addrOf(pw) == addrOf(SIXP.own)) and not (EP and EP.hidPawn and addrOf(pw) == addrOf(EP.hidPawn)))
         if leadsMono then
           if not REP_WARN then REP_WARN = true; log("%s: Моно ведёт игрок с геймпадом %s — его не убираю", tag, tostring(pcId(c))) end
         else pcs[#pcs + 1] = c end
@@ -20501,7 +20502,9 @@ function playpalBoundsTick()
           log("СМЕРТЬ/ПЕРЕЗАПУСК: %s", table.concat(t, " | "))
           -- v8.10: перезапуск с точки и смерть — настоящей перезагрузкой уровня (RestartLevel), а не мягким
           -- перезапуском игры: мягкий убирает контроллер второго игрока (журналы 00:16, 01:02) и ставит «места игры»
-          if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") then RLV.want = RLV.want or S.frames end
+          -- v8.11: только «перезапуск с точки» (сценарий BP_RestartFromCheckpoint); смерть — как в игре (пользователь:
+          -- «при смерти пусть будет как обычно, с клоном так работало» — путь смерти: убрать второго игрока и подключить заново)
+          if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and nmOf(ctx):find("RestartFromCheckpoint") then RLV.want = RLV.want or S.frames end
         end)
       end)
       r[#r + 1] = short .. (okR and " есть" or " нет")

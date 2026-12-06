@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.83"
+local VERSION = "v7.84"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8344,36 +8344,35 @@ function hatchPlayersTick()
       end)
     end
   end
+  -- v7.84 (пользователь): прыжок — обычный; «схватить» в воздухе у ручки — вис анимацией; держишь — висишь сколько
+  -- угодно (никаких самостоятельных срывов); отпустил после того, как тряслась (≥1,2 с — первые рывки петли на 0,6 и
+  -- 1,1 с) — следующий шаг (срыв: люк 2, ручка вверх); отпустил раньше — просто спрыгнул, ручка в исходное.
   if HT.sh then
     local sh = HT.sh; local h = heroOf(sh.who); local ot = heroes[(sh.who == "Моно") and 2 or 1]
-    if h.g then sh.relT = nil; sh.gotGrab = true else sh.relT = sh.relT or now end
+    if h.g then sh.relT = nil else sh.relT = sh.relT or now end
     local el = now - sh.t0
-    if sh.stage == "jump" then
-      if (el >= 0.6 and not sh.gotGrab) or (sh.gotGrab and sh.relT and now - sh.relT >= 0.2) then
-        stepReset(); dropFrom(h, el >= 0.6); HT.sh = nil
-        log("люк (игроки): %s — %s, сцена снята, ручка в исходное", h.who, sh.gotGrab and "отпустил до виса" or "прыжок без «схватить»")
-        return
+    if not sh.synced and el >= sh.hlen then msOverride(h.p, htAnim("hang"), 1, true); sh.synced = true end
+    local pull = ot.g and dist(ot.p) < 150 and el >= 1.2
+    if (sh.relT and now - sh.relT >= 0.15) or pull then
+      if el >= 1.2 or pull then
+        if pull then local ra = htAnim("react"); if ra then msOverride(ot.p, ra, 1, false) end end
+        pcall(function() hatch:SixFalls_OpenHatch() end)
+        dropFrom(h, true)
+        HT.sh = nil; HT.fallT = now
+        log("люк (игроки): %s — срыв (%s, тряслась %.1f с): люк «упала» (2), ручка вверх; дальше подсадка", h.who, pull and (ot.who .. " потянул") or "отпустил", el)
+      else
+        stepReset(); dropFrom(h, true); HT.sh = nil
+        log("люк (игроки): %s отпустил сразу (%.1f с) — спрыгнул, ручка в исходное", h.who, el)
       end
-      if el >= sh.len then
-        msOverride(h.p, htAnim("hang"), 1, true); sh.stage = "hang"
-        log("люк (игроки): %s висит и дёргается (петля); отпустить «схватить» или второй под ним «схватить» — срыв", h.who)
-      end
-      return
-    end
-    local pull = ot.g and dist(ot.p) < 150
-    if (sh.relT and now - sh.relT >= 0.2) or pull then
-      if pull then local ra = htAnim("react"); if ra then msOverride(ot.p, ra, 1, false) end end
-      pcall(function() hatch:SixFalls_OpenHatch() end)
-      dropFrom(h, true)
-      HT.sh = nil; HT.fallT = now
-      log("люк (игроки): %s — срыв (%s): люк «упала» (2), ручка ушла вверх; дальше подсадка", h.who, pull and (ot.who .. " потянул") or "отпустил")
     end
     return
   end
   if not HT.state and hs < 2 then
     for _, h in ipairs(heroes) do
       local mm = 0; pcall(function() mm = h.p.CharacterMovement.MovementMode end)
-      if h.aEdge and (mm == 1 or mm == 3) and dist(h.p) < 120 then
+      local vz = 0; pcall(function() vz = h.p:GetVelocity().Z end)
+      -- обычный прыжок игры; вис — когда в воздухе у ручки нажат/зажат «схватить» и прыжок у вершины (vz ≤ 150)
+      if mm == 3 and h.g and vz <= 150 and dist(h.p) < 120 then
         local L, D = {}, {}; pcall(function() o:GetInitiatorVectors(L, D) end)
         local fz = (type(L.Z) == "number") and L.Z or spot.Z + 62
         local hy = yaw; pcall(function() hy = h.p:K2_GetActorRotation().Yaw end)
@@ -8383,12 +8382,11 @@ function hatchPlayersTick()
         pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
         pcall(function() h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = fz }, { Pitch = 0, Yaw = fy, Roll = 0 }, false, {}, true) end)
         pcall(function() h.p.CharacterMovement:SetMovementMode(1, 0) end)
-        local ja = htAnim("jump")
-        local okA = msOverride(h.p, ja, 1, false)
+        local okA = msOverride(h.p, htAnim("hang"), 1, true)
         pcall(function() hatch:SixGrabs() end)
-        local len = 2.3; pcall(function() len = ja:GetPlayLength() end)
-        HT.sh = { who = h.who, t0 = now, len = len, stage = "jump", gotGrab = h.g }
-        log("люк (игроки): %s прыгает к ручке (%s, сцена игры с ручкой в одном такте: %s) — «схватить», чтобы повиснуть", h.who, (fy == yaw) and "лицом" or "спиной", okA and "ok" or "нет")
+        local hl = 2.3; pcall(function() local ha = StaticFindObject("/Game/GameplayLogic/Hangables/Animations/ANIM_Handle_SixHangFallJump.ANIM_Handle_SixHangFallJump"); if ha then hl = ha:GetPlayLength() end end)
+        HT.sh = { who = h.who, t0 = now, hlen = hl }
+        log("люк (игроки): %s схватился за ручку в прыжке — вис (%s, %s)", h.who, (fy == yaw) and "положение 1" or "положение 2", okA and "ok" or "нет анимации")
         return
       end
     end

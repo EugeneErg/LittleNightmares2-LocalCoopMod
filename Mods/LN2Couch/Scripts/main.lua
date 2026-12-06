@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.99"
+local VERSION = "v7.00"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18281,7 +18281,7 @@ function sixPlayerBindP1(now)
   local sv = AV.bindOut; AV.bindOut = AV.bindOutP1; AV.bindWho = "первого контроллера (Моно)"
   pcall(avNativeBind, S.pc1, true)
   AV.bindOutP1 = AV.bindOut; AV.bindOut = sv; AV.bindWho = nil
-  if valid(SIXP.pc) and (SIXP.bind2At or 0) < S.frames then
+  if SIXP.on and valid(SIXP.pc) and (SIXP.bind2At or 0) < S.frames then
     SIXP.bind2At = S.frames + 30
     pcall(avNativeBind, SIXP.pc, true)
     pcall(function() if SIXP.pc:IsMoveInputIgnored() then SIXP.pc:ResetIgnoreMoveInput() end end)
@@ -18316,7 +18316,11 @@ function sixPlayerDiag()
 end
 function sixPlayerTick()
   if SIXP.resetting then return end
-  if SIXP.on then sixPlayerBindP1(false); pcall(sixPlayerDiag) end
+  -- v7.00: привязки игроку 1 — всегда в кооперативе, не только после взятия Шестой. Журнал 11:04 (другое сохранение:
+  -- Шестая в сцене у ИИ, взятия нет): у контроллера 1 InputComponent пуст (axis=0 actions=0, стек 2) — игра при
+  -- загрузке выдала второму игроку героя и включила его пару; Моно не управлялся, пока мост не включил пару 0
+  if S.coop then sixPlayerBindP1(false) end
+  if SIXP.on then pcall(sixPlayerDiag) end
   if not (S.coop and valid(S.mono) and valid(S.pc1)) then if SIXP.on then sixPlayerRelease("кооператив выключен") end; return end
   local six = S.six
   if not valid(six) then return end

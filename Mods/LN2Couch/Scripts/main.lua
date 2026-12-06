@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.42"
+local VERSION = "v7.43"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2259,11 +2259,22 @@ function p2ExtTick(force)
 end
 -- v6.40: второй слушатель звука у камеры игрока 2, пока экран разделён
 LS2 = LS2 or {}
+-- v7.43: герой и контроллер игрока 2 для звука — клон или Шестая игрока 2 (SIX_PLAYER). Второй слушатель и учёт зоны
+-- героя 2 в приглушении (v6.40/v6.54) были только для клона — у Шестой-игрока в зонах без Моно звуки глушились
+function audP2()
+  if AV and AV.state == "on" and valid(AV.pawn) and valid(AV.pc) then return AV.pawn, AV.pc end
+  if SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
+    local c = nil; pcall(function() c = S.six.Controller end)
+    if valid(c) then return S.six, c end
+  end
+  return nil, nil
+end
 function p2ListenerTick()
   if S.frames % 15 ~= 3 then return end
-  local want = S.coop and SPL.on and AV and AV.state == "on" and valid(AV.pc)
+  local p2pawn, p2pc = audP2()
+  local want = S.coop and SPL.on and valid(p2pc)
   local host = nil
-  if want then pcall(function() host = AV.pc.PlayerCameraManager end); if not valid(host) then want = false end end
+  if want then pcall(function() host = p2pc.PlayerCameraManager end); if not valid(host) then want = false end end
   if LS2.comp and (not want or LS2.host ~= addrOf(host)) then
     pcall(function() if valid(LS2.comp) then LS2.comp:K2_DestroyComponent(LS2.comp) end end)
     log("звук: второй слушатель (камера игрока 2) убран — %s", want and "камера сменилась" or (SPL.on and "игрок 2 не в игре" or "экран общий"))
@@ -2285,7 +2296,7 @@ function p2ListenerTick()
   LS2.comp, LS2.host = c, addrOf(host)
   pcall(function() if AUD and AUD.hooked then AUD.skip = c:GetAddress(); audCall(string.format("skip %x", AUD.skip)) end end)
   local d = -1
-  pcall(function() local a, b = host:K2_GetActorLocation(), AV.pawn:K2_GetActorLocation(); d = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end)
+  pcall(function() local a, b = host:K2_GetActorLocation(), p2pawn:K2_GetActorLocation(); d = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end)
   log("звук: второй слушатель — на камере игрока 2 (%s), до героя %.0f см — %s", cname(host), d, r)
 end
 
@@ -3082,7 +3093,8 @@ end
 function audTick()
   if S.frames % 5 == 3 then pcall(audTrackMono) end
   if S.frames % 15 ~= 13 then return end
-  local split = S.coop and AV and AV.state == "on" and valid(AV.pawn) and LS2 and LS2.comp and valid(LS2.comp)
+  local p2pawn = audP2()
+  local split = S.coop and valid(p2pawn) and LS2 and LS2.comp and valid(LS2.comp)
   if not split then
     if AUD.on then AUD.on = false; audCall("c 0 0"); audCall("skip 0"); AUD.skip = nil; AUD.csent = nil; log("звук: зона Шестой больше не учитывается (экран общий)") end
     return
@@ -3094,16 +3106,16 @@ function audTick()
     if not AUD.hooked then AUD.failed = true; return end
   end
   local c = AUD.comp
-  if not (c and valid(c) and AUD.owner == addrOf(AV.pawn)) then
+  if not (c and valid(c) and AUD.owner == addrOf(p2pawn)) then
     c = nil
     for _, x in ipairs(FAO_RAW("AkComponent") or {}) do
       pcall(function()
         if c or not valid(x) then return end
         if x:GetFName():ToString() ~= "AudioComponent" then return end
-        local o = x:GetOwner(); if valid(o) and addrOf(o) == addrOf(AV.pawn) then c = x end
+        local o = x:GetOwner(); if valid(o) and addrOf(o) == addrOf(p2pawn) then c = x end
       end)
     end
-    AUD.comp, AUD.owner = c, addrOf(AV.pawn)
+    AUD.comp, AUD.owner = c, addrOf(p2pawn)
   end
   local bn = "улица"
   if c then pcall(function() local v = c:GetCurrentAudioVolume(); if valid(v) then bn = v:GetFName():ToString() end end) end
@@ -11976,6 +11988,7 @@ local function ptsubBuild()
         local prefix = full:match("^%S+%s+(.-PersistentLevel%.)")
         if not prefix then return end
         local byVol = {}
+        local found = nil
         lsa:GetClass():ForEachFunction(function(fn)
           local n = fn:GetFName():ToString()
           local vn, kind = n:match("^BndEvt__(.+)_K2Node_ActorBoundEvent_%d+_(PawnOverlapEvent)__DelegateSignature$")
@@ -11994,6 +12007,28 @@ local function ptsubBuild()
             local bf, ef, how = ptsubBindings(vol, fns)
             if not bf and not ef then bf, ef, how = fns[1], fns[2], "по номерам узлов" end
             list[#list + 1] = { vol = vol, name = vn, fns = fns, lsa = lsa, player = player, filter = f, beginFn = bf, endFn = ef, how = how }
+            found = found or {}; found[addrOf(vol)] = true
+          end
+        end
+        -- v7.43: ЗОНЫ, ПЕРЕИМЕНОВАННЫЕ ПОСЛЕ СБОРКИ СЦЕНАРИЯ. Имя в функции сценария (BndEvt__<имя>_…) — имя зоны на момент
+        -- сборки; зону потом переименовали — по имени не найти (подвал: обработчик BndEvt__PawnTrigger_ShowRightRoom2 —
+        -- «игрок вышел из комнаты Шестой», SixCalledOut → PlayerLeftSixRoom; зоны с таким именем в уровне нет). Такие зоны
+        -- уровня этого сценария сопоставляем по их же привязкам в памяти («вошёл/вышел» → функция сценария)
+        local all = {}
+        for _, fns in pairs(byVol) do for _, h in ipairs(fns) do all[#all + 1] = h end end
+        table.sort(all, function(a, b) return a.node < b.node end)
+        local lvlA = nil; pcall(function() lvlA = addrOf(lsa:GetOuter()) end)
+        if lvlA and #all > 0 then
+          for _, vol in ipairs(FindAllOf("PawnTriggerVolume") or {}) do
+            pcall(function()
+              if not valid(vol) or (found and found[addrOf(vol)]) then return end
+              if addrOf(vol:GetOuter()) ~= lvlA then return end
+              local bf, ef = ptsubBindings(vol, all)
+              if not (bf or ef) then return end
+              local f = -1; pcall(function() f = vol.mPawnFilter.mPawnFilter end)
+              local player = f >= 0 and (f // 2) % 2 == 1
+              list[#list + 1] = { vol = vol, name = vol:GetFName():ToString(), fns = all, lsa = lsa, player = player, filter = f, beginFn = bf, endFn = ef, how = "по привязкам (переименована)" }
+            end)
           end
         end
       end)

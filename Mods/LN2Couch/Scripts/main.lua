@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.11"
+local VERSION = "v8.12"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3225,7 +3225,6 @@ function rlvTick()
 end
 function curtainTick()
   pcall(gameStateLog)
-  pcall(rlvTick)
   pcall(sixCrankDriveTick)
   pcall(p1PawnWatch)
   pcall(pullDetachDiagHook)
@@ -20504,7 +20503,15 @@ function playpalBoundsTick()
           -- перезапуском игры: мягкий убирает контроллер второго игрока (журналы 00:16, 01:02) и ставит «места игры»
           -- v8.11: только «перезапуск с точки» (сценарий BP_RestartFromCheckpoint); смерть — как в игре (пользователь:
           -- «при смерти пусть будет как обычно, с клоном так работало» — путь смерти: убрать второго игрока и подключить заново)
-          if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and nmOf(ctx):find("RestartFromCheckpoint") then RLV.want = RLV.want or S.frames end
+          -- v8.12: перезапуск с точки — ТЕМ ЖЕ ПУТЁМ, ЧТО СМЕРТЬ (v5.72/v5.73, с клоном работало): до того как игра
+          -- пересоздаст героев (≈3 с после ConfirmKill), мод сам убирает второго игрока (RemovePlayer — вместе с его
+          -- LocalPlayer), потом подключает заново (v7.62). Без этого игра уничтожала контроллер второго, а LocalPlayer id=1
+          -- оставался пустым (мост bk22) — CreatePlayer после этого nil. RestartLevel (v8.10/8.11) убран: полная
+          -- перезагрузка, опыт bk42 — фатал. Места — как после загрузки (POS.restart, v5.79, перехват RespawnPlayer)
+          if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and nmOf(ctx):find("RestartFromCheckpoint") and not S.deathTDAt then
+            S.deathTDAt = S.frames + 2
+            log("перезапуск с точки: как смерть — убираю второго игрока до пересоздания героев, потом подключу заново")
+          end
         end)
       end)
       r[#r + 1] = short .. (okR and " есть" or " нет")
@@ -20836,14 +20843,13 @@ function sixPlayerTakeCore(c, six)
   -- id=1 есть, PlayerController = nil) → Шестая у ИИ, звука нет, CreatePlayer — nil. Так было после каждого перезапуска,
   -- когда тело второго игрока удалено (v7.70); с клоном (тело было) второй игрок перезапуск переживал. Тело остаётся:
   -- спрятано, без столкновений, без движения (не упадёт), стоит у Моно
+  -- v8.12: ТЕЛО СНОВА УДАЛЯЕМ (как v7.70). Вывод v8.01 опровергнут журналом v8.08 01:02 (тело было — контроллер всё
+  -- равно пропал), а спрятанное тело вредит: опыт bk42 01:14:41–43 — после перезагрузки тело второго игрока
+  -- (BP_PlayerPawn_C_2147480171) появилось на дальней точке и упало в яму → DeathSystem.Kill «игрока» → перезапуск героев
   if okP and valid(own) and addrOf(own) ~= addrOf(six) then
-    local okH = pcall(function()
-      own:SetActorHiddenInGame(true); own:SetActorEnableCollision(false)
-      own.CharacterMovement:DisableMovement(); own.CharacterMovement:SetComponentTickEnabled(false)
-      if valid(S.mono) then local l = S.mono:K2_GetActorLocation(); own:K2_SetActorLocation({ X = l.X, Y = l.Y, Z = l.Z }, false, {}, true) end
-    end)
-    SIXP.own = own
-    log("Шестая — второй игрок: тело второго игрока (%s) спрятано у Моно (не удаляю — без него перезапуск убирает второго игрока): %s", cname(own), okH and "ok" or "ошибка")
+    local okD = pcall(function() own:K2_DestroyActor() end)
+    SIXP.own = nil
+    log("Шестая — второй игрок: лишнее тело второго игрока (%s) удалено: %s", cname(own), okD and "ok" or "ошибка")
   end
   local w = sixpWire(c, six)
   pcall(avGameFocus, c); pcall(avNativeBind, c, true)

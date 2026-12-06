@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.18"
+local VERSION = "v8.19"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3226,6 +3226,7 @@ function rlvTick()
 end
 function curtainTick()
   pcall(deathHooksInit)
+  pcall(p2FallTick)
   pcall(armHooksTick)
   if COOPCFG and COOPCFG.coop then pcall(stepsTick) end
   pcall(stepsRestoreTick)
@@ -21328,6 +21329,34 @@ ARM_FUNCS = {
 STEPS.hooked = STEPS.hooked or {}
 function stepPath(o) local fn = o:GetFullName(); return fn:match("^%S+%s+(.+)$") or fn end
 function stepLevel(path) return path:match("/([^/%.]+)%.[^/]*:") or path:match("/([^/%.]+)%.") or "?" end
+-- v8.19: «ГЕРОЙ ИГРОКА ПРЫГНУЛ/ПРИЗЕМЛИЛСЯ» ДЛЯ ГЕРОЯ ИГРОКА 2. Кресло с гномом (BP_NomeUnderChair, байт-код): при появлении
+-- игрока подписывается на значение /FlowControl/IsFalling доски ГЕРОЯ ИГРОКА (GetHeliosPlayerPawn в миг появления — Моно);
+-- Event_FallingChanged(доска, ключ) → «игрок» (GetHeliosPlayerPawn; «кто игрок» отвечает ближайшим героем) не падает,
+-- стоит на кресле (PlayerOnChair — своя зона, видит любого), кресло взведено → прыжок засчитан, 3 прыжка — гном выбит.
+-- Шестая прыгает — её доска меняется, но подписка только у доски Моно: прыжки Шестой не считались. Мод шлёт то же
+-- уведомление подписчикам (P2_FALL_SUBS) при каждой смене «падает» у Шестой игрока 2 (мост bk53: вызов ok, прыжок засчитан)
+P2_FALL_SUBS = { BP_NomeUnderChair_C = "Event_FallingChanged" }
+P2FALL = P2FALL or {}
+function p2FallTick()
+  if not (SIXP and SIXP.on and valid(S.six)) then P2FALL.was = nil; return end
+  local f = nil; pcall(function() f = S.six.CharacterMovement.MovementMode == 3 end)
+  if f == nil then return end
+  if P2FALL.was == nil or P2FALL.six ~= addrOf(S.six) then P2FALL.was = f; P2FALL.six = addrOf(S.six); return end
+  if f == P2FALL.was then return end
+  P2FALL.was = f
+  local sl = nil; pcall(function() local l = S.six:K2_GetActorLocation(); sl = { X = l.X, Y = l.Y, Z = l.Z } end)
+  for cn, fn in pairs(P2_FALL_SUBS) do
+    for _, o in ipairs(FindAllOf(cn) or {}) do
+      pcall(function()
+        if not valid(o) then return end
+        local l = o:K2_GetActorLocation()
+        if sl and math.sqrt((l.X - sl.X)^2 + (l.Y - sl.Y)^2 + (l.Z - sl.Z)^2) > 3000 then return end
+        local ok, e = pcall(function() o[fn](o, nil, {}) end)
+        if not ok or not P2FALL.said then P2FALL.said = true; log("герой игрока 2 %s — уведомляю %s.%s: %s", f and "падает/прыгнул" or "приземлился", o:GetFName():ToString(), fn, ok and "ok" or tostring(e)) end
+      end)
+    end
+  end
+end
 function armHooksTick()
   if S.frames % 300 ~= 77 then return end
   for _, fp in ipairs(ARM_FUNCS) do

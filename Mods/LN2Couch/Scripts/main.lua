@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.87"
+local VERSION = "v7.88"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8431,12 +8431,15 @@ function hatchPlayersTick()
         -- v7.87: журнал 22:44 — точка виса на 269 см выше центра, бросок 219 см — не хватались. Бросаем так, чтобы
         -- центр героя прошёл саму точку (+20 см): руки гарантированно у ручки
         local rise = math.max(150, hz - cl.Z + 20)
-        local vz = math.sqrt(2 * 980 * rise)
-        local tap = vz / 980
+        -- v7.88: «пролетел чуть больше половины» — тяжесть у героев не 980: берём настоящую (CharacterMovement.GetGravityZ —
+        -- с учётом GravityScale героя)
+        local g = 980; pcall(function() local gz = ot.p.CharacterMovement:GetGravityZ(); if type(gz) == "number" and gz < -1 then g = -gz end end)
+        local vz = math.sqrt(2 * g * rise)
+        local tap = vz / g
         local tx, ty = HT.L.X + HT.D.X * 25, HT.L.Y + HT.D.Y * 25
         pcall(function() ot.p:LaunchCharacter({ X = (tx - cl.X) / tap, Y = (ty - cl.Y) / tap, Z = vz }, true, true) end)
         msLock(ot.pc, false)
-        log("люк (игроки): бросок %s (вверх %.0f см; точка виса на %.0f см выше центра) — держи «схватить»", ot.who, rise, hz - cl.Z)
+        log("люк (игроки): бросок %s (вверх %.0f см; точка виса на %.0f см выше центра; тяжесть %.0f) — держи «схватить»", ot.who, rise, hz - cl.Z, g)
       end
       if S.frames - HT.at > 75 then
         capIgnore(hd.p, false); capIgnore(ot.p, false)

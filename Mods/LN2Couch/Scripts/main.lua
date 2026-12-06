@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.04"
+local VERSION = "v8.05"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3151,11 +3151,15 @@ function sixCrankDriveTick()
   if CRK2.ang then
     local d = a - CRK2.ang
     if d > math.pi then d = d - 2 * math.pi elseif d < -math.pi then d = d + 2 * math.pi end
-    -- по часовой (угол стика убывает) — положение растёт
-    CRK2.target = math.max(0, math.min(1, CRK2.target - d / (2 * math.pi) * 360 / CRK2.range))
+    -- v8.05: направление — каким игрок начал крутить (журнал v8.04 00:44:25–29: крутили «против» — цель упиралась в 0).
+    -- Упёрлись в 0 и крутят в ту же сторону — значит, их «вперёд» другое: меняем знак
+    CRK2.sign = CRK2.sign or 1
+    local step = -d / (2 * math.pi) * 360 / CRK2.range * CRK2.sign
+    if CRK2.target <= 0.001 and step < 0 then CRK2.sign = -CRK2.sign; step = -step; log("ворот (Шестая-игрок): крутят в другую сторону — она и будет «вперёд»") end
+    CRK2.target = math.max(0, math.min(1, CRK2.target + step))
     pcall(function() cr.mAITargetProgress = CRK2.target end)
     CRK2.n = CRK2.n + 1
-    if CRK2.n % 30 == 0 then local pr = -1; pcall(function() pr = cr:GetPieceProgress() end); log("ворот (Шестая-игрок): цель %.2f, положение %.2f", CRK2.target, pr) end
+    if CRK2.n % 15 == 0 then local pr = -1; pcall(function() pr = cr:GetPieceProgress() end); log("ворот (Шестая-игрок): цель %.2f, положение %.2f", CRK2.target, pr) end
   end
   CRK2.ang = a
 end

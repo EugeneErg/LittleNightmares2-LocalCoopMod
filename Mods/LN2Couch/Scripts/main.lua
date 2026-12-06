@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.08"
+local VERSION = "v8.09"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3096,6 +3096,7 @@ end
 -- mAngleRange = −360…360° (положение 0…1 = 720°): один круг стиком = 0,5 — как шаг ИИ. Пока Шестую ведёт игрок 2 и
 -- она держит ворот, цель ведёт стик игрока 2 (круговое движение), отпустила — поля ворота как были
 CRK2 = CRK2 or {}
+CRANK_SPEED_MUL = 2.0   -- v8.09: множитель скорости ворота у Шестой-игрока к MaxSpeed ворота
 -- v8.08: ВОРОТ — СТИК ОТНОСИТЕЛЬНО КАМЕРЫ, КАК У ИГРОКА. Пользователь (v8.07): крутит, но 1) стоя слева — по часовой
 -- стиком, а ворот против; 2) не кручу — ворот сам уходит к началу, а должен стоять; 3) трясётся.
 -- Данные (мост bk35): ось ворота — его «вперёд» (1,0,0); места героя спереди/сзади (Y 2159 / 2279); mIdleBehaviour = 2
@@ -3180,7 +3181,8 @@ function sixCrankDriveTick()
   local inw = v3(rt.X * lx + up.X * ly, rt.Y * lx + up.Y * ly, rt.Z * lx + up.Z * ly)
   local along = vdot(inw, tg)   -- −1…1: насколько стик ведёт точку хвата по касательной
   if math.abs(along) < 0.2 then return end
-  local dp = along * (CRK2.sign or 1) * CRK2.speed / CRK2.range * dt
+  -- v8.09: вдвое быстрее (пользователь: «всё круто, но в два раза быстрее бы»)
+  local dp = along * (CRK2.sign or 1) * CRK2.speed * CRANK_SPEED_MUL / CRK2.range * dt
   local nx = math.max(0, math.min(1, prog + dp))
   if math.abs(nx - prog) < 0.0005 then return end
   pcall(function() cr:InterpolateProgressOverTime(true, prog, nx, dt * 1.3, false) end)

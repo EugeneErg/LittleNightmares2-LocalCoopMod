@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.37"
+local VERSION = "v7.38"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12388,6 +12388,12 @@ function landDiagTick()
     pcall(function() local ai = S.mono.Mesh:GetAnimInstance(); for _, k in ipairs({ "IsFalling", "IsLanding", "InAir", "bIsFalling", "Falling", "LandAlpha", "IsInAir" }) do local v = nil; pcall(function() v = ai[k] end); if v ~= nil and type(v) ~= "userdata" then t[#t + 1] = k .. "=" .. tostring(v) end end end)
     pcall(function() local v = S.mono:GetVelocity(); t[#t + 1] = string.format("скорость Z %.0f", v.Z) end)
     pcall(function() t[#t + 1] = "состояние " .. S.mono.mAnimationControlComponent.mCurrentStateName:ToString() end)
+    -- v7.38: на чём стоит Моно и сдвиг по высоте за кадр (журнал v7.37: скорость Z −300 у Моно на ходьбе через кадр после
+    -- приземления Шестой в 3 м — Моно на миг теряет опору)
+    pcall(function() local b = S.mono:GetMovementBase(); t[#t + 1] = "опора " .. (valid(b) and (cname(b:GetOwner()) .. "/" .. b:GetOwner():GetFName():ToString()) or "нет") end)
+    pcall(function() t[#t + 1] = "падает " .. tostring(S.mono.CharacterMovement:IsFalling()) end)
+    pcall(function() local z = S.mono:K2_GetActorLocation().Z; if LDG.lastZ then t[#t + 1] = string.format("dZ %+.1f", z - LDG.lastZ) end; LDG.lastZ = z end)
+    pcall(function() local b = partner:GetMovementBase(); t[#t + 1] = "опора Шестой " .. (valid(b) and b:GetOwner():GetFName():ToString() or "нет") end)
     pcall(function() local ld = S.mono.mFlowControlComponent; t[#t + 1] = "переход " .. tostring(ld.mTransitionManager and valid(ld.mTransitionManager) and cname(ld.mTransitionManager.mCurrentTransition) or "-") end)
     local line = table.concat(t, ", ")
     if line ~= LDG.watch.last then LDG.watch.last = line; log("приземление клона (+%d кадр): Моно — %s", S.frames - LDG.watch.at, line) end

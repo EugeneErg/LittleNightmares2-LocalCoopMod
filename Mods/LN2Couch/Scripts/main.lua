@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.47"
+local VERSION = "v7.48"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14397,6 +14397,31 @@ function sixGestureDiag()
   local sp = function(p) local v = -1; pcall(function() local q = p:GetVelocity(); v = math.sqrt(q.X * q.X + q.Y * q.Y) end); return v end
   local st = "?"; pcall(function() st = S.six.mAnimationControlComponent.mCurrentStateName:ToString() end)
   local stm = "?"; pcall(function() stm = S.mono.mAnimationControlComponent.mCurrentStateName:ToString() end)
+  -- v7.48: текущие состояния машин анимации (FAnimNode_StateMachine: CurrentState +0x28; смещения узлов — по классу
+  -- ANIM_BP_Player_C; у ANIM_BP_Six_C те же) у Шестой и Моно — сырое чтение
+  local function smStates(pawn)
+    if not SIXP.smOff then
+      SIXP.smOff = {}
+      pcall(function()
+        local c = StaticFindObject("/Game/Characters/Player/ANIM_BP_Player.ANIM_BP_Player_C")
+        c:ForEachProperty(function(pr)
+          local n = pr:GetFName():ToString()
+          for _, w in ipairs({ "AnimGraphNode_StateMachine_24", "AnimGraphNode_StateMachine_16", "AnimGraphNode_StateMachine_11", "AnimGraphNode_StateMachine_5", "AnimGraphNode_StateMachine_17" }) do
+            if n == w then SIXP.smOff[w] = pr:GetOffset_Internal() end
+          end
+        end)
+      end)
+    end
+    local ai = nil; pcall(function() ai = pawn.Mesh:GetAnimInstance() end)
+    if not valid(ai) then return "нет анимации" end
+    local base = ai:GetAddress(); local t = {}
+    for _, w in ipairs({ "AnimGraphNode_StateMachine_24", "AnimGraphNode_StateMachine_16", "AnimGraphNode_StateMachine_17", "AnimGraphNode_StateMachine_11", "AnimGraphNode_StateMachine_5" }) do
+      local o = SIXP.smOff[w]
+      if o then local r = peekRun({ { base + o + 0x28, 4 } }); t[#t + 1] = w:match("_(%d+)$") .. "=" .. ((r and r[1] and r[1] ~= "ERR") and tostring(PK_i32(r[1], 0)) or "?") end
+    end
+    return table.concat(t, " ")
+  end
+  log("зов (разбор, +%d кадр): машины Шестой [%s], Моно [%s]", dt, smStates(S.six), smStates(S.mono))
   log("зов (разбор, +%d кадр): скорость Шестой %.0f (сост. %s), Моно %.0f (сост. %s) | %s || %s", dt, sp(S.six), st, sp(S.mono), stm, dump("Шестая", SIXP.gi), dump("Моно", mg))
 end
 function sixPlayerCallStop()

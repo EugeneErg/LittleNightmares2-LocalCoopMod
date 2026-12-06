@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.09"
+local VERSION = "v7.10"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13737,8 +13737,13 @@ function orlAdopt(o, src)
   if not valid(spc) then log("эстафета приказа: приказ без точки (%s) — делает ИИ", src); return end
   local nm = "?"; pcall(function() nm = spc:GetOuter():GetFName():ToString() end)
   local h = orlHolderOf(o)
-  if not valid(h) then log("эстафета приказа: %s (%s) — итога не ждёт сценарий (нет держателя) — делает ИИ, как в игре", nm, src); return end
-  ORL.cur = { o = o, oa = addrOf(o), sp = spc, name = nm, at = S.frames, stage = nil, best = nil, bestAt = S.frames }
+  if not valid(h) then
+    -- v7.10: разбор — сколько держателей вообще и чего они ждут (проверка, что поиск видит их)
+    local all, t = FindAllOf("LatentAIOrderHolder") or {}, {}
+    for i, x in ipairs(all) do if i > 6 then break end; local m = nil; pcall(function() m = x.mOrder end); t[#t + 1] = valid(m) and (cname(m) .. "/" .. (function() local q = "?"; pcall(function() q = m.mSmartPoint:GetOuter():GetFName():ToString() end); return q end)()) or "nil" end
+    log("эстафета приказа: %s (%s) — держателя итога нет (держателей в игре %d: %s) — эстафета без заглушки", nm, src, #all, table.concat(t, ", "))
+  end
+  ORL.cur = { o = o, oa = addrOf(o), sp = spc, name = nm, at = S.frames, stage = nil, best = nil, bestAt = S.frames, noHolder = not valid(h) }
   log("эстафета приказа: «иди к точке» %s (%s, статус %s, у Шестой %s)", nm, src, tostring(orlStatus(o)), SIXP.on and "игрок 2" or "ИИ")
 end
 function orlDist(r)
@@ -13751,6 +13756,9 @@ end
 -- игрок 2 берёт Шестую посреди приказа: латентный — на заглушку, чтобы прерывание O его не закончило
 function orlDetach(r)
   if r.holder and r.ph then return true end
+  -- v7.10: итога этого приказа никто не ждёт (латентного держателя нет) — прерывание у ИИ ничего не ломает; у точки
+  -- приказ всё равно выдаём ИИ заново, чтобы действие у точки случилось
+  if r.noHolder then return true end
   local h = orlHolderOf(r.o)
   if not valid(h) then log("эстафета приказа: %s — держателя латентного итога не нашёл — бежать нельзя, делает ИИ", r.name); return false end
   local cls = StaticFindObject("/Script/Helios.AIScriptedSmartPointOrder")

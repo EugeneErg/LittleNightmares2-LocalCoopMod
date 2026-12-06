@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.14"
+local VERSION = "v8.15"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13801,6 +13801,10 @@ function deathHooksInit()
         local recentKill = S.killAt and S.frames - S.killAt < 900
         if COOPCFG and COOPCFG.coop and not S.modRespawn and not recentKill then
           POS.armed = true; POS_LOAD = nil
+          -- v8.15: «20 с после появления Моно» (v5.73) считался от СТАРОГО Моно (он жив до пересоздания героев): журнал v8.14
+          -- 01:38:06 — через такт posTick снял POS.armed и вернул точки возрождения, путь загрузки (точка и спаунер Шестой
+          -- до появления, части заранее) не сработал; места ставились переносом после появления. Отсчёт — с нового Моно
+          POS.monoA = nil; POS.monoAt = nil
           POS.restart = { at = S.frames }
           S.noSixFor = nil
           log("позиции: начать с контрольной точки — герои встанут, где были в миг точки")
@@ -20189,6 +20193,7 @@ function posDeferMonoGo(why)
   local m = nil; pcall(function() m = findHeroes() end)
   if not (p and valid(m)) then return end
   local ok1 = pcall(function() m:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
+  heroGuardAgain("mono")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
   pcall(function() local c = m.Controller; if valid(c) then c:SetControlRotation({ Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end end)
   log("позиции: Моно %s на своё место (%s)", ok1 and "перешёл" or "НЕ перешёл", why)
 end
@@ -20231,6 +20236,7 @@ function posRestartTick()
     log("позиции: возврат к точке — игра поставила Моно на место Шестой, он перейдёт, когда клон встанет туда")
   else
     ok1 = pcall(function() m:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
+    heroGuardAgain("mono")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
     pcall(function() local c = m.Controller; if valid(c) then c:SetControlRotation({ Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end end)
   end
   POS.preset = { p = p, hash = hash, why = "возврат к точке", monoA = addrOf(m) }
@@ -20387,11 +20393,20 @@ end
 -- v6.71: сторож пола для обоих героев: после загрузки герой стоит (движение выключено), пока у его места
 -- не видны части уровня (зоны подгрузки, которые он пересекает); заказывает их каждый такт
 HSG = HSG or { six = {}, mono = {} }
+-- v8.15: сторож пола заново для героя, которого мод перенёс уже ПОСЛЕ появления (возврат к точке, поздняя Шестая).
+-- Журнал v8.14 01:38:27: Шестую перенесли на записанное место на чердаке через 18 с после появления, сторож уже
+-- отпустил её; пол комнаты LVL_PreOrderDLC_HideAndSeek ещё не был загружен (загрузился в 01:38:29) — она провалилась
+-- на 128 см под него, в щель («тесный чердак, Шестую не видно»; комнатная камера DollhouseCameraActor3 — в той же
+-- части, Шестая вне её зоны)
+function heroGuardAgain(which)
+  local G = HSG and HSG[which]; if not G then return end
+  G.cur = nil; G.done = false
+end
 function heroSpawnGuard(G, pawn, who)
   if not valid(pawn) then G.cur = nil; return end
   local a = addrOf(pawn)
   if G.cur ~= a then
-    G.cur, G.at, G.done, G.okN, G.names, G.namesAt, G.slip = a, S.frames, false, 0, nil, -999, 0
+    G.cur, G.at, G.done, G.okN, G.names, G.namesAt, G.slip = a, S.frames, false, 0, nil, -999, 0; G.back, G.relAt = 0, nil
     pcall(function() local l = pawn:K2_GetActorLocation(); G.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
     G.cm = nil; pcall(function() G.cm = pawn.CharacterMovement end)
     G.grav = nil; pcall(function() G.grav = G.cm.GravityScale end)
@@ -20399,7 +20414,22 @@ function heroSpawnGuard(G, pawn, who)
     log("появление: %s появился(ась) — стоит, пока не загрузится пол у места", who)
     CJT.untilF = S.frames + 900; CJT.last = {}
   end
-  if G.done then return end
+  if G.done then
+    -- v8.15: ОТПУСТИЛИ, А ПОЛА НЕТ. Части по зонам подгрузки (volsAtPoint) не всегда все: комната DLC на чердаке
+    -- (LVL_PreOrderDLC_HideAndSeek) делается видимой позже, по зонам-пряткам, в которые герой уже вошёл (журнал v8.14
+    -- 01:38:27–29: Шестую отпустили, она упала на 128 см, часть стала видимой через 2 с). Первые 2 с после отпускания:
+    -- упал ниже места больше чем на 60 см — вернуть на место и держать ещё (до 5 раз), пока игра покажет часть
+    if G.relAt and S.frames - G.relAt < 60 and G.loc and (G.back or 0) < 5 then
+      local fell = false
+      pcall(function() local l = pawn:K2_GetActorLocation(); fell = l.Z < G.loc.Z - 60 end)
+      if fell then
+        G.back = (G.back or 0) + 1; G.done = false; G.okN = -30; G.relAt = nil; G.at = S.frames
+        pcall(function() pawn:K2_SetActorLocation(G.loc, false, {}, true); G.cm.Velocity = { X = 0, Y = 0, Z = 0 } end)
+        log("появление: %s после отпускания провалился(ась) — пола у места ещё нет; вернул и держу дальше (%d)", who, G.back)
+      end
+    end
+    if G.done then return end
+  end
   -- v6.72: держим каждый кадр и жёстко: движение героя не тикает (нет силы тяжести), режим «нет движения».
   -- В v6.71 Моно всё равно упал: игра (сон/пробуждение на точке) возвращала режим «падение» между нашими тактами
   -- v6.74: режим движения НЕ трогаем (сон на точке — это режим «нет движения» самой игры; принудительная «ходьба»
@@ -20438,7 +20468,7 @@ function heroSpawnGuard(G, pawn, who)
   local late = S.frames - G.at > 450 or (#G.names == 0 and S.frames - G.at > 60)
   if G.okN >= 3 or late then
     pcall(function() G.cm.GravityScale = G.grav or 1.0; G.cm.Velocity = { X = 0, Y = 0, Z = 0 }; G.cm:SetComponentTickEnabled(true) end)
-    G.done = true
+    G.done = true; G.relAt = S.frames
     log("появление: пол у места (%s) %s — отпускаю (%.1f с, частей %d)", who, late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - G.at) / 30, #G.names)
   end
 end
@@ -21623,6 +21653,7 @@ function posEarlyTick()
           local ok1 = POS.deferMono ~= nil
           if not POS.deferMono then
             ok1 = pcall(function() o:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
+            heroGuardAgain("mono")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
             pcall(function() c:SetControlRotation({ Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
           else log("позиции: точка %s — Моно ждёт клона на месте игры", hash:sub(1, 8)) end
           POS.preset = { p = p, hash = hash, why = why, monoA = addrOf(o) }
@@ -21638,6 +21669,7 @@ function posEarlyTick()
           done = true
           local c = posSixSpot(POSE.sixWant.p)
           local ok2 = pcall(function() o:K2_TeleportTo({ X = c.x, Y = c.y, Z = c.z }, { Pitch = 0, Yaw = c.yaw, Roll = 0 }) end)
+          heroGuardAgain("six")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
           log("позиции: Шестая на месте, как только появилась (кадр %d) %s", age, ok2 and "" or "— НЕ переставлена")
         else done = true end
       end)
@@ -21661,6 +21693,7 @@ function posSixLate()
       local d = math.sqrt((l.X - c.x)^2 + (l.Y - c.y)^2 + (l.Z - c.z)^2)
       if d > 50 then
         six:K2_TeleportTo({ X = c.x, Y = c.y, Z = c.z }, { Pitch = 0, Yaw = c.yaw, Roll = 0 })
+        heroGuardAgain("six")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
         log("позиции: Шестая (появилась раньше Моно) — на месте")
       end
     end

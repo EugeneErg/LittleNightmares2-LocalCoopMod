@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.06"
+local VERSION = "v7.07"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13610,6 +13610,12 @@ end
 -- Пока до умной точки дальше ORD_ARRIVE — Шестая у игрока 2 (приказ висит у её ИИ). У точки — ИИ доигрывает
 -- действие. Сдаёмся (ИИ сразу) если: за ORD_GIVEUP_S секунд Шестая не стала ближе на 0.5 м; или точка в списке
 -- orders_ai.txt (имя умной точки или класс приказа — строка на имя) — сцены «по времени», найденные в игре
+-- v7.07: ВЫКЛЮЧЕНО. Журнал v7.06 11:57: SP_SixPeekCorner (19 м) — мод взял Шестую у ИИ (11:57:12.8), и через 1.2 с
+-- приказ исчез («ШЕСТАЯ-ПРИКАЗ: нет», Шестая в 21 м от точки): смена хозяина пешки ПРЕКРАЩАЕТ приказ ИИ — он не «висит»,
+-- как предполагали. Сценарий получает «приказ кончился» без исполнения. Пока не разобран механизм очереди приказов
+-- (в exe: StartOrQueueOrder, mQueuedScriptedOrders, TerminateOrder, StopActiveAIOrders, AIScriptedOrderHandle,
+-- OnExecuteOrder, латентные AISmartPointOrder/AISmartPointOrder_Actor) — приказы, как раньше, целиком у ИИ
+ORD_P2RUN = false
 ORD_ARRIVE = 180
 ORD_GIVEUP_S = 20
 ORDRUN = ORDRUN or { key = nil }
@@ -13622,6 +13628,7 @@ function ordAiList()
 end
 -- вернуть причину отдать ИИ или nil (бежит игрок); вызывается, когда у Шестой приказ сценария
 function ordPlayerRuns()
+  if not ORD_P2RUN then return false, "бег игрока 2 к приказам выключен" end
   local r = ORDR.cur
   if not r or r.cls ~= "AIScriptedSmartPointOrder" then return false, "не «иди к точке»" end
   local tgt = nil

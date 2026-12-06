@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.16"
+local VERSION = "v7.17"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v7.16"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch15.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch16.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch15.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch16.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -3337,9 +3337,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch15.dll"
-EXT_DLL = DIR .. "native/ln2couch15.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch15.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch16.dll"
+EXT_DLL = DIR .. "native/ln2couch16.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch16.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -11687,7 +11687,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch15.dll"
+POKE_DLL = DIR .. "native/ln2couch16.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -13673,7 +13673,7 @@ ORL_GIVEUP_S = 20
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch15.dll", "ln2_order") end
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch16.dll", "ln2_order") end
     if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
   end
   if not ORL.fn then return nil end
@@ -13747,6 +13747,9 @@ function orlAdopt(o, src)
   -- v7.16: журнал v7.15 12:59:10.95 — через 20 с бега игрока 2 приказ O исчез сразу после выгрузки уровня (сборка мусора:
   -- прерванный у ИИ приказ без держателя никому не нужен). Держим O в корне сборщика, пока эстафета не кончится.
   orlRoot(ORL.cur, true)
+  -- v7.17: индексы в таблице объектов движка — дальше O и точку проверяем по ней (orlAliveObj), не трогая их память
+  ORL.cur.oi = orlIdx(o)
+  orlSpRemember(ORL.cur, spc)
   log("эстафета приказа: «иди к точке» %s (%s, статус %s, у Шестой %s)", nm, src, tostring(orlStatus(o)), SIXP.on and "игрок 2" or "ИИ")
 end
 -- v7.16: корень сборщика мусора для приказа эстафеты (ln2_order root — бит RootSet в FUObjectItem, как AddToRoot игры)
@@ -13774,9 +13777,46 @@ function orlEnd(r, fmt, ...)
   if ORL.cur == r then ORL.cur = nil end
   log("эстафета приказа: %s — " .. fmt, r.name, ...)
 end
+-- v7.17: падение v7.16 13:10:01 — UE4SS ProcessEvent на объекте с мусорной таблицей функций (вызов из Lua). С 13:09:30
+-- (подгрузка уровней) эстафета молчала: orlDist давал nil — точка SP_SixPeekCorner выгружена со своим уровнем, а
+-- r.sp:GetMoveToLocation() звался на освобождённой памяти раз в 5 кадров, пока память не заняли. Теперь O и точка
+-- проверяются по таблице объектов движка (ln2_order alive: элемент индекса указывает на объект, нет PendingKill/
+-- Unreachable) — память объекта не читается, пока он не подтверждён живым.
+function orlIdx(o)
+  if not valid(o) then return nil end
+  local res = orlNative(string.format("idx %X", addrOf(o)))
+  local i = res and tonumber(tostring(res):match("^OK (%d+)"))
+  return i
+end
+function orlAliveObj(a, i)
+  if not (a and i) then return false end
+  local res = orlNative(string.format("alive %X %X", a, i))
+  return res ~= nil and tostring(res):find("^OK") ~= nil
+end
+function orlSpRemember(r, sp)
+  r.sp, r.spa, r.spi = sp, addrOf(sp), orlIdx(sp)
+  pcall(function() local fn = sp:GetFullName(); r.spPath = fn and fn:match("^%S+%s+(.+)$") or r.spPath end)
+end
+function orlOAlive(r) return orlAliveObj(r.oa, r.oi) end
+-- живая точка или nil. Выгружена — ищем заново: поле приказа (если O жив), затем по пути (уровень загрузили снова)
+function orlLiveSp(r)
+  if orlAliveObj(r.spa, r.spi) then return r.sp end
+  if not r.spLostSaid then r.spLostSaid = true; log("эстафета приказа: %s — точка выгружена со своим уровнем, жду её возвращения (%s)", r.name, tostring(r.spPath)) end
+  local sp = nil
+  if orlOAlive(r) then pcall(function() sp = r.o.mSmartPoint end) end
+  if not valid(sp) and r.spPath and S.frames % 30 == 0 then pcall(function() sp = StaticFindObject(r.spPath) end) end
+  if valid(sp) and addrOf(sp) ~= r.spa then
+    orlSpRemember(r, sp); r.spLostSaid = nil
+    log("эстафета приказа: %s — точка снова на уровне", r.name)
+    return sp
+  end
+  return nil
+end
 function orlDist(r)
-  local l = nil; pcall(function() local x = r.sp:GetMoveToLocation(); l = { x = x.X, y = x.Y, z = x.Z } end)
-  if not l then l = ordrLoc(r.sp) end
+  local sp = orlLiveSp(r)
+  if not sp then return nil end
+  local l = nil; pcall(function() local x = sp:GetMoveToLocation(); l = { x = x.X, y = x.Y, z = x.Z } end)
+  if not l then l = ordrLoc(sp) end
   local sl = ordrLoc(S.six)
   if not (l and sl) then return nil end
   return math.sqrt((l.x - sl.x)^2 + (l.y - sl.y)^2 + (l.z - sl.z)^2)
@@ -13803,15 +13843,20 @@ end
 -- у точки (или сдались): ИИ, приказ O заново, латентный — снова на O
 function orlHandToAi(r, why)
   if SIXP.on then sixPlayerRelease("эстафета приказа: " .. why) end
-  if not valid(r.o) then
+  local sp = orlLiveSp(r)
+  if not sp then orlEnd(r, "%s: точки нет — выдать нечего", why); return end
+  if orlOAlive(r) then
+    -- v7.17: точку могли перезагрузить вместе с уровнем — у O поле указывает на прежнюю (сборщик обнулил)
+    local cur = nil; pcall(function() cur = r.o.mSmartPoint end)
+    if not (valid(cur) and addrOf(cur) == addrOf(sp)) then pcall(function() r.o.mSmartPoint = sp end); log("эстафета приказа: %s — приказу задана точка заново", r.name) end
+  else
     -- v7.16: запасной путь — O всё же нет (не держится корнем): новый приказ к той же точке, выдать ИИ
-    if not valid(r.sp) then orlEnd(r, "%s: нет ни приказа, ни точки — выдать нечего", why); return end
     local cls = StaticFindObject("/Script/Helios.AIScriptedSmartPointOrder")
     local no = nil
     pcall(function() no = StaticConstructObject(cls, S.six) end)
     if not valid(no) then orlEnd(r, "%s: приказа нет, новый не создал", why); return end
-    pcall(function() no.mSmartPoint = r.sp end)
-    r.o, r.oa = no, addrOf(no)
+    pcall(function() no.mSmartPoint = sp end)
+    r.o, r.oa = no, addrOf(no); r.oi = orlIdx(no)
     orlRoot(r, true)
     log("эстафета приказа: %s — приказа нет, создан новый к той же точке", r.name)
   end
@@ -13826,20 +13871,21 @@ end
 function orlTick()
   local r = ORL.cur
   if not r then return end
+  local oLive = orlOAlive(r)
   if not valid(S.six) then
-    if valid(r.holder) and valid(r.o) then pcall(function() r.holder.mOrder = r.o end) end
-    orlEnd(r, "Шестой больше нет (приказ %s)", valid(r.o) and "есть" or "тоже нет"); return
+    if valid(r.holder) and oLive then pcall(function() r.holder.mOrder = r.o end) end
+    orlEnd(r, "Шестой больше нет (приказ %s)", oLive and "есть" or "тоже нет"); return
   end
-  if not valid(r.o) then
+  if not oLive then
     -- v7.16: приказ пропал (корень не удержал / не поставился). Пока бежит игрок 2 — эстафета продолжается: у точки
     -- orlHandToAi создаст новый приказ к той же точке. У ИИ — конец.
-    if r.stage == "run" and valid(r.sp) then
+    if r.stage == "run" then
       if not r.goneSaid then r.goneSaid = true; log("эстафета приказа: %s — объект приказа пропал; бег продолжается, у точки — новый приказ", r.name) end
       local d = orlDist(r)
       if d and d <= ORL_ARRIVE then orlHandToAi(r, string.format("у точки (%.0f см)", d)) end
       return
     end
-    orlEnd(r, "приказа больше нет (этап %s, точка %s)", tostring(r.stage), valid(r.sp) and "есть" or "нет"); return
+    orlEnd(r, "приказа больше нет (этап %s)", tostring(r.stage)); return
   end
   local st = orlStatus(r.o)
   if r.stage == "ai" then

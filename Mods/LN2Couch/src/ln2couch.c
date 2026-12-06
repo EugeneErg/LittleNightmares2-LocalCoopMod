@@ -1042,6 +1042,34 @@ __declspec(dllexport) int ln2_order(void *L)
         long was = *fl;
         if (b) InterlockedOr(fl, 1L << 30); else InterlockedAnd(fl, ~(1L << 30));
         fprintf(out, "OK root %d->%d\n", (int)((was >> 30) & 1), (int)b);
+    } else if (!strcmp(cmd, "idx") || !strcmp(cmd, "alive")) {
+        /* v7.17: «idx <obj>» — индекс объекта в GUObjectArray (obj+0xC), пока объект точно жив.
+           «alive <obj> <idx>» — жив ли объект, НЕ читая его память: элемент idx таблицы объектов указывает на obj и
+           нет флагов PendingKill (бит 29) / Unreachable (бит 28). Так Lua не зовёт методы на освобождённой памяти
+           (падение v7.16: ProcessEvent на объекте с мусорной таблицей функций). */
+        static const unsigned char A_SIG[16] = {0x8b,0x40,0x0c,0x3b,0x05,0x75,0x91,0x12,0x04,0x7d,0x2a,0x99,0x0f,0xb7,0xd2,0x03};
+        unsigned char *fr = base + 0x1146EBE;
+        if (!ext_rvOK(fr, 16) || memcmp(fr, A_SIG, 16)) { fprintf(out, "ERR не та версия игры (alive)\n"); fclose(out); return 0; }
+        long long idx;
+        if (!strcmp(cmd, "idx")) {
+            unsigned char *o = (unsigned char *)(uintptr_t)a;
+            if (!ext_rvOK(o, 0x10)) { fprintf(out, "ERR объект\n"); fclose(out); return 0; }
+            idx = *(int *)(o + 0xC);
+        } else {
+            if (n < 3) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+            idx = (long long)b;
+        }
+        int num = *(int *)(base + 0x527003C);
+        unsigned char **chunks = *(unsigned char ***)(base + 0x5270028);
+        if (idx < 0 || idx >= num || !ext_rvOK(chunks, sizeof(void *) * (size_t)((idx >> 16) + 1))) { fprintf(out, "NO индекс\n"); fclose(out); return 0; }
+        unsigned char *item = chunks[idx >> 16];
+        if (!ext_rvOK(item, (size_t)((idx & 0xFFFF) + 1) * 24)) { fprintf(out, "NO кусок\n"); fclose(out); return 0; }
+        item += (size_t)(idx & 0xFFFF) * 24;
+        unsigned char *io = *(unsigned char **)item;
+        long fl = *(volatile long *)(item + 8);
+        if (io != (unsigned char *)(uintptr_t)a) { fprintf(out, "NO другой объект\n"); fclose(out); return 0; }
+        if (fl & ((1L << 29) | (1L << 28))) { fprintf(out, "NO удаляется %lX\n", (unsigned long)fl); fclose(out); return 0; }
+        if (!strcmp(cmd, "idx")) fprintf(out, "OK %lld\n", idx); else fprintf(out, "OK жив %lX\n", (unsigned long)fl);
     } else fprintf(out, "ERR команда\n");
     fclose(out);
     return 0;

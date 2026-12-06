@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.97"
+local VERSION = "v6.98"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18168,7 +18168,45 @@ end
 SIX_PLAYER = true
 SIXP = SIXP or { on = false }
 SIXP_LOCO = { "mEnableRotationInAir", "mEnableWallKnowledge", "mWalkStopMinSpeed", "mWalkStopProportionalMinSpeed", "mInputHistoryRange", "mTimeNeededWithoutInput", "mTimeNeededForDirectionChange", "AirControl", "AirControlBoostMultiplier" }
+-- v6.98: ВВОД ВТОРОГО ГЕЙМПАДА. Разбор 06.12 (ENGINE_NOTES): после загрузки в кооперативе события геймпада 2 не доходят
+-- до игры вовсе (ключи у контроллера 2 = 0 при стике ±1). Выключение кооператива (setCoop(false)) и взятие Шестой
+-- после него это снимает, и повторное включение кооператива ввод уже не ломает (опыт ВВОД6: 40 с, Шестая ходит).
+-- Ни одна часть выключения отдельно (камера, перетаскивание, захват, второй вид, ИИ, «кто игрок», такты мода — 46 шт.)
+-- не снимает. Пока точная часть не найдена — взятие идёт тем же доказанным путём: выкл → взять → вкл, один раз на
+-- пару «контроллер + Шестая»; второй игрок движка при этом не убирается (SIXP.exp)
+function sixPlayerReset(c, six)
+  local key = tostring(addrOf(c)) .. ":" .. tostring(addrOf(six))
+  if SIXP.resetKey == key then return false end
+  SIXP.resetKey = key
+  SIXP.exp = true; SIXP.resetting = true
+  local cfg = COOPCFG and COOPCFG.coop
+  if COOPCFG then COOPCFG.coop = false end
+  local okF, eF = pcall(setCoop, false)
+  log("Шестая — второй игрок: перед взятием кооператив выключен на время (%s)", okF and "ok" or tostring(eF))
+  return true, cfg
+end
+function sixPlayerResetEnd(cfg)
+  if COOPCFG then COOPCFG.coop = cfg and true or COOPCFG.coop end
+  -- setCoop(true) берёт ИИ Шестой как её текущий контроллер — сейчас это второй игрок; подсказываем настоящий ИИ
+  -- (ветка v2.67: S.ai == SN.pc → S.ai = SN.ai), затем возвращаем SN как было
+  local svPc, svAi = SN.pc, SN.ai
+  SN.pc, SN.ai = SIXP.pc, SIXP.ai
+  local okT, eT = pcall(setCoop, true)
+  SN.pc = svPc; if not valid(SN.ai) then SN.ai = svAi end
+  SIXP.exp = nil; SIXP.resetting = nil
+  log("Шестая — второй игрок: кооператив снова включён (%s), Шестая у второго игрока", okT and (S.coop and "ok" or "не включился") or tostring(eT))
+end
 function sixPlayerTake(c, six)
+  local didReset, cfg = sixPlayerReset(c, six)
+  if didReset then
+    local ok, e = pcall(sixPlayerTakeCore, c, six)
+    if not ok then log("Шестая — второй игрок: ошибка взятия %s", tostring(e)) end
+    sixPlayerResetEnd(cfg)
+    return
+  end
+  return sixPlayerTakeCore(c, six)
+end
+function sixPlayerTakeCore(c, six)
   SIXP.ai = nil; pcall(function() local a = six.Controller; if valid(a) and cname(a):find("Playpal") then SIXP.ai = a end end)
   if not valid(SIXP.ai) and valid(S.ai) then SIXP.ai = S.ai end
   local own = nil; pcall(function() own = c.Pawn end)
@@ -18270,6 +18308,7 @@ function sixPlayerDiag()
   log("Шестая — второй игрок (разбор): %s", table.concat(t, "; "))
 end
 function sixPlayerTick()
+  if SIXP.resetting then return end
   if SIXP.on then sixPlayerBindP1(false); pcall(sixPlayerDiag) end
   if not (S.coop and valid(S.mono) and valid(S.pc1)) then if SIXP.on then sixPlayerRelease("кооператив выключен") end; return end
   local six = S.six

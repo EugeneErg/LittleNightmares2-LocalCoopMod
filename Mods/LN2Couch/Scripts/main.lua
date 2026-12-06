@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.05"
+local VERSION = "v8.06"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3144,8 +3144,15 @@ function sixCrankDriveTick()
   end
   local lx, ly = 0, 0
   -- v8.04: PADS — локальная таблица ниже по файлу; отсюда видна только через PADS_REF (v8.02–v8.03 стик был всегда 0)
-  pcall(function() local sl = pickP2Slot(); local st = sl and PADS_REF.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
+  -- v8.06: ввод — тот, что игра сама сделала из стика относительно камеры (ввод движения Шестой в мире), как у героя;
+  -- геймпад мода (pad_reader, файл) обновляется редко — круговое движение по нему не видно (журнал v8.05: «крутил во все
+  -- стороны», цель 0). Нет ввода движения — запасной путь: геймпад мода
+  local src = "движение"
+  pcall(function() local iv = S.six:GetLastMovementInputVector(); lx, ly = iv.X or 0, iv.Y or 0 end)
+  if lx * lx + ly * ly < 0.16 then pcall(function() local iv = S.six.CharacterMovement:GetLastInputVector(); lx, ly = iv.X or 0, iv.Y or 0 end) end
+  if lx * lx + ly * ly < 0.16 then src = "геймпад"; pcall(function() local sl = pickP2Slot(); local st = sl and PADS_REF.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end) end
   if lx * lx + ly * ly < 0.16 then CRK2.ang = nil; return end
+  if CRK2.src ~= src then CRK2.src = src; log("ворот (Шестая-игрок): ввод — %s (%.2f, %.2f)", src, lx, ly) end
   if not CRK2.saidStick then CRK2.saidStick = true; log("ворот (Шестая-игрок): стик игрока 2 (%.2f, %.2f) — веду", lx, ly) end
   local a = math.atan(ly, lx)
   if CRK2.ang then

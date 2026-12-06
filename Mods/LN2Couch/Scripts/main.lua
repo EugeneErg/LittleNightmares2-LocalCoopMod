@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.69"
+local VERSION = "v7.70"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8236,7 +8236,7 @@ function htHangPoint()
   pcall(function() spot = HT.sp:K2_GetComponentLocation(); yaw = HT.sp:K2_GetComponentRotation().Yaw end)
   if not (loc and spot) then return nil end
   local gz = loc.Z
-  if ext and ext.o and ext.e then gz = ext.o.Z - ext.e.Z + 8 end   -- низ ручки
+  if ext and ext.o and ext.e then gz = ext.o.Z end   -- v7.70: середина ручки (руки на перекладине; было: низ+8 — висела «сквозь»)
   local gx, gy = loc.X, loc.Y
   if ext and ext.o then gx, gy = ext.o.X, ext.o.Y end
   local hp = nil
@@ -8289,7 +8289,8 @@ function hatchPlayersTick()
     if g then HT["gh" .. h.who] = (HT["gh" .. h.who] or 0) + 1 else HT["gh" .. h.who] = 0 end
     h.gHeld = HT["gh" .. h.who]
     h.hang, h.hi = htHanging(h.p)
-    if h.hang and not HT["hang" .. h.who] then log("люк (игроки): %s висит на ручке (вис игры) — второй, под ним «схватить» за ноги", h.who); pcall(function() FindFirstOf("BP_AtticHatchAndLadder_C"):SixGrabs() end) end
+    -- v7.70: SixGrabs не зовём — это анимация ручки из «неудачной попытки» (рывок и тряска); вис — обычный вис игры
+    if h.hang and not HT["hang" .. h.who] then log("люк (игроки): %s висит на ручке (вис игры) — второй, под ним «схватить» за ноги", h.who) end
     if not h.hang and HT["hang" .. h.who] then log("люк (игроки): %s отпустил ручку", h.who) end
     HT["hang" .. h.who] = h.hang
   end
@@ -8325,52 +8326,96 @@ function hatchPlayersTick()
       return
     end
   end
-  -- подсадка (режим 2)
-  if HT.state == "stance" then
+  -- подсадка (режим 2) — как «Моно в поддержке» (v1.46/v1.63/v4.25): места героев — из самого места подсадки игры
+  -- (GetInitiatorVectors — кто подсаживает, лицом D; GetInteractorVectors — кого подсаживают, в ~71 см перед ним);
+  -- подсаживаемый ДОБЕГАЕТ до своего места (не переносится), бросок — когда добежал, к точке перед подсаживающим
+  -- (TargetHeight.X = 25 см) на высоту ручки: руки у перекладины (у висящего центр ~100 см ниже рук)
+  local function capIgnore(p, on)
+    pcall(function() p.CapsuleComponent:SetCollisionResponseToChannel(2, on and 0 or 2) end)   -- ECC_Pawn: Ignore / Block
+  end
+  if HT.state == "stance" or HT.state == "approach" or HT.state == "lift" then
     local hd = HT.st; local ot = heroes[(hd.who == "Моно") and 2 or 1]; local hdNow = heroes[(hd.who == "Моно") and 1 or 2]
+    local function endStance(why)
+      msStop(hd.p); msLock(hd.pc, false); msLock(ot.pc, false); capIgnore(hd.p, false); capIgnore(ot.p, false)
+      HT.state, HT.st = nil, nil
+      log("люк (игроки): %s", why)
+    end
     if ot.hang then
-      HT.state = "stanceHold"
+      capIgnore(hd.p, false); capIgnore(ot.p, false); msLock(ot.pc, false)
       log("люк (игроки): %s повис после подсадки — %s держит за ноги", ot.who, hd.who)
+      HT.st = hd
       open(ot, hd, "подсадка")
       return
     end
-    if HT.launchAt then
-      if S.frames - HT.launchAt > 75 then
-        HT.launchAt = nil
-        log("люк (игроки): %s не схватился за ручку после броска (держи «схватить» в полёте)", ot.who)
+    if HT.state == "lift" then
+      if S.frames - HT.at == 6 then
+        msStop(ot.p)
+        local cl = ot.p:K2_GetActorLocation()
+        local tz = (HT.hpZ or (HT.L.Z + 175)) - 100 + 25
+        local rise = math.max(40, tz - cl.Z)
+        local vz = math.sqrt(2 * 980 * rise)
+        local tap = vz / 980
+        local tx, ty = HT.L.X + HT.D.X * 25, HT.L.Y + HT.D.Y * 25
+        pcall(function() ot.p:LaunchCharacter({ X = (tx - cl.X) / tap, Y = (ty - cl.Y) / tap, Z = vz }, true, true) end)
+        msLock(ot.pc, false)
+        log("люк (игроки): бросок %s (вверх %.0f см, вбок %.0f см) — держи «схватить»", ot.who, rise, math.sqrt((tx - cl.X)^2 + (ty - cl.Y)^2))
+      end
+      if S.frames - HT.at > 75 then
+        capIgnore(hd.p, false); capIgnore(ot.p, false)
+        HT.state = "stance"; msOverride(hd.p, msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd"), 1, true)
+        log("люк (игроки): %s не схватился за ручку (держи «схватить» в полёте) — стойка снова ждёт", ot.who)
       end
       return
     end
-    if not hdNow.g then msStop(hd.p); msLock(hd.pc, false); HT.state, HT.st = nil, nil; log("люк (игроки): %s вышел из стойки подсадки", hd.who); return end
-    if (ot.gEdge or ot.aEdge) and dist(ot.p) < 300 then
-      local d = { X = math.cos(math.rad(yaw)), Y = math.sin(math.rad(yaw)) }
-      local am = msAnim("ANIM_Six_HoistPlayerJumpFast") or msAnim("ANIM_Six_HoistPlayer")
-      msOverride(hd.p, am, 1, false)
-      local ol = ot.p:K2_GetActorLocation()
+    if not hdNow.g then endStance(hd.who .. " вышел из стойки подсадки"); return end
+    if HT.state == "approach" then
+      local xl = ot.p:K2_GetActorLocation()
+      local dx, dy = HT.L2.X - xl.X, HT.L2.Y - xl.Y
+      local d = math.sqrt(dx * dx + dy * dy)
+      if d > 8 then
+        if S.frames - HT.at > 75 then HT.state = "stance"; msLock(ot.pc, false); log("люк (игроки): %s не добежал до места подсадки за 2,5 с (осталось %.0f см)", ot.who, d); return end
+        local ux, uy = dx / d, dy / d
+        pcall(function() ot.p:AddMovementInput({ X = ux, Y = uy, Z = 0 }, 1.0, true) end)
+        local stp = math.min(d, 11)
+        pcall(function() ot.p:K2_SetActorLocation({ X = xl.X + ux * stp, Y = xl.Y + uy * stp, Z = xl.Z }, true, {}, false) end)
+        return
+      end
+      -- на месте: оба лицом друг к другу, подсаживающий — бросок, подсаживаемый — своя половина (скелет общий)
       pcall(function() ot.p.CharacterMovement:StopMovementImmediately() end)
-      pcall(function() ot.p:K2_SetActorLocation({ X = spot.X - d.X * 50, Y = spot.Y - d.Y * 50, Z = ol.Z }, false, {}, true) end)
-      local need = (HT.hpZ or (spot.Z + 250)) - ol.Z + 20
-      local vz = math.sqrt(2 * 980 * math.max(need, 100))
-      local tap = vz / 980
-      local hl = HT.hp:K2_GetActorLocation()
-      local cl = ot.p:K2_GetActorLocation()
-      pcall(function() ot.p:LaunchCharacter({ X = (hl.X - cl.X) / tap, Y = (hl.Y - cl.Y) / tap, Z = vz }, true, true) end)
-      HT.launchAt = S.frames
-      log("люк (игроки): %s подбрасывает %s к ручке (вверх %.0f, до ручки по высоте %.0f см) — держи «схватить»", hd.who, ot.who, vz, need)
+      pcall(function() ot.p:K2_SetActorLocationAndRotation({ X = HT.L2.X, Y = HT.L2.Y, Z = xl.Z }, { Pitch = 0, Yaw = math.deg(math.atan(-HT.D.Y, -HT.D.X)), Roll = 0 }, false, {}, true) end)
+      pcall(function() hd.p:K2_SetActorRotation({ Pitch = 0, Yaw = math.deg(math.atan(HT.D.Y, HT.D.X)), Roll = 0 }, true) end)
+      capIgnore(hd.p, true); capIgnore(ot.p, true)
+      msOverride(hd.p, msAnim("ANIM_Six_HoistPlayerJumpFast") or msAnim("ANIM_Six_HoistPlayer"), 1, false)
+      local ax = msAnim("ANIM_Player_HoistPlayerJumpFast"); if ax then msOverride(ot.p, ax, 1, false) end
+      HT.state = "lift"; HT.at = S.frames
+      log("люк (игроки): %s подсаживает %s", hd.who, ot.who)
+      return
+    end
+    -- стойка: второй — «схватить» или прыжок рядом (до 3 м) → бежит на своё место
+    if (ot.gEdge or ot.aEdge) and dist(ot.p) < 300 then
+      msLock(ot.pc, true)
+      HT.state = "approach"; HT.at = S.frames
+      log("люк (игроки): %s бежит на место подсадки", ot.who)
     end
     return
   end
   if HT.state == nil then
     for i, h in ipairs(heroes) do
       local mm = 0; pcall(function() mm = h.p.CharacterMovement.MovementMode end)
-      if mm == 1 and not h.hang and dist(h.p) < 120 and h.g and h.gHeld >= 12 then
+      if mm == 1 and not h.hang and dist(h.p) < 150 and h.g and h.gHeld >= 12 then
+        local L, D = {}, {}
+        pcall(function() o:GetInitiatorVectors(L, D) end)
+        local L2, D2 = {}, {}
+        pcall(function() o:GetInteractorVectors(L2, D2) end)
+        if not (type(L.X) == "number" and type(L2.X) == "number") then return end
+        HT.L, HT.D, HT.L2 = { X = L.X, Y = L.Y, Z = L.Z }, { X = D.X or 1, Y = D.Y or 0 }, { X = L2.X, Y = L2.Y, Z = L2.Z }
         msLock(h.pc, true)
         pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
-        pcall(function() local l = h.p:K2_GetActorLocation(); h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = l.Z }, { Pitch = 0, Yaw = yaw + 180, Roll = 0 }, false, {}, true) end)
+        pcall(function() local l = h.p:K2_GetActorLocation(); h.p:K2_SetActorLocationAndRotation({ X = L.X, Y = L.Y, Z = l.Z }, { Pitch = 0, Yaw = math.deg(math.atan(HT.D.Y, HT.D.X)) + 180, Roll = 0 }, false, {}, true) end)
         local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
         local ok = msOverride(h.p, a, 1, true)
-        HT.state, HT.st, HT.launchAt = "stance", h, nil
-        log("люк (игроки): %s — стойка подсадки (%s); второй — «схватить» или прыжок рядом", h.who, ok and "ok" or "нет анимации")
+        HT.state, HT.st = "stance", h
+        log("люк (игроки): %s — стойка подсадки на месте игры (%s); второй — «схватить» или прыжок рядом", h.who, ok and "ok" or "нет анимации")
         return
       end
     end
@@ -20379,6 +20424,15 @@ function sixPlayerTakeCore(c, six)
   pcall(function() c:UnPossess() end)
   local okP = pcall(function() c:Possess(six) end)
   pcall(function() c:SetActorTickEnabled(true) end); EP.tickOff = nil
+  -- v7.70: ЛИШНЕЕ ТЕЛО ВТОРОГО ИГРОКА — УДАЛИТЬ. Его создаёт движок (GameModeBase.SpawnDefaultPawnFor) каждому
+  -- подключённому игроку; второго игрока подключает мод ещё в меню (EARLY_P2, с v5.92 — для клона: тело и было
+  -- клоном). В режиме «Шестая — второй игрок» нужен только контроллер; тело прятали, и у точки сохранения в хижине
+  -- оно падало в яму — смерть игрока, перезапуск героев, второй игрок и звук пропадали (v7.65–v7.66)
+  if okP and valid(own) and addrOf(own) ~= addrOf(six) then
+    local okD = pcall(function() own:K2_DestroyActor() end)
+    SIXP.own = nil
+    log("Шестая — второй игрок: лишнее тело второго игрока (%s) удалено: %s", cname(own), okD and "ok" or "ошибка")
+  end
   local w = sixpWire(c, six)
   pcall(avGameFocus, c); pcall(avNativeBind, c, true)
   sixPlayerBindP1(true)

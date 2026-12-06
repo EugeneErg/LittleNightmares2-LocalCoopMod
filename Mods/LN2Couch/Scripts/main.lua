@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.16"
+local VERSION = "v8.17"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3225,6 +3225,8 @@ function rlvTick()
 end
 function curtainTick()
   pcall(deathHooksInit)
+  if COOPCFG and COOPCFG.coop then pcall(stepsTick) end
+  pcall(stepsRestoreTick)
   pcall(gameStateLog)
   pcall(sixCrankDriveTick)
   pcall(p1PawnWatch)
@@ -21295,6 +21297,100 @@ pcall(function()
     -- (v7.95 пробовал здесь взять Моно сторожем — журнал 23:26: «после вызова» у SpawnDefaultPawnFor не пришло ни разу)
   end)
 end)
+-- v8.17: ШАГИ СЦЕНАРИЕВ, ПРЕРВАННЫЕ ТОЧКОЙ. Игра пишет точку в миг, когда Моно входит в её зону, а сцена у героя 2 (в
+-- другой комнате) может быть посередине: гном уже побежал (его отметка «побежал» в сохранении), но не добежал — его
+-- «добежал» (ReachedEnd) сценарий комнаты ждёт, чтобы занять тайник. После загрузки гном спрятан, «добежал» не будет
+-- никогда — цепочка пряток оборвана (журнал/мост 02:00, точка 2D7F0F97 записана через 8 с после входа Шестой в комнату).
+-- Устройство: раз в 10 тактов — какие «шаги» в работе (классы ниже: поле «занят»); в миг точки их список пишется рядом с
+-- местами (pos.txt, строки step). После загрузки той же точки: шаг из списка не идёт сам — мод вызывает все функции,
+-- подписанные на его «завершён» (список вызовов делегата читается из памяти, мост bk48; вызов проверен мостом bk49) —
+-- то же, что сделала бы игра, дойди шаг до конца. Новые виды шагов — строкой в STEP_CLASSES
+STEP_CLASSES = {
+  BP_SplineNome_C = { busy = "IsMoving", done = { "ReachedEnd", "PlayingEndAnimation" } },
+}
+STEPS = STEPS or { cur = {}, off = {} }
+function stepsTick()
+  if S.frames % 10 ~= 6 then return end
+  local cur = {}
+  for cn, d in pairs(STEP_CLASSES) do
+    for _, o in ipairs(FindAllOf(cn) or {}) do
+      pcall(function()
+        if not valid(o) then return end
+        if o[d.busy] == true then local fn = o:GetFullName(); cur[fn:match("^%S+%s+(.+)$") or fn] = true end
+      end)
+    end
+  end
+  STEPS.cur = cur
+end
+-- функции, подписанные на делегат-свойство объекта: { {fn = имя, idx = индекс объекта} }
+function stepBindings(o, prop)
+  local cls = o:GetClass(); local key = cls:GetFName():ToString() .. "." .. prop
+  if STEPS.off[key] == nil then
+    STEPS.off[key] = false
+    pcall(function() cls:ForEachProperty(function(p) if p:GetFName():ToString() == prop then STEPS.off[key] = p:GetOffset_Internal() end end) end)
+  end
+  local off = STEPS.off[key]; if not off then return {} end
+  local out = peekRun({ { o:GetAddress() + off, 16 } })
+  if not (out and out[1] and out[1] ~= "ERR") then return {} end
+  local ptr, num = PK_u64(out[1], 0), PK_i32(out[1], 8)
+  local r = {}
+  if num <= 0 or num > 32 or ptr == 0 then return r end
+  local o2 = peekRun({ { ptr, num * 16 } })
+  if not (o2 and o2[1] and o2[1] ~= "ERR") then return r end
+  for i = 0, num - 1 do
+    local nm = nil; pcall(function() nm = FName(PK_i32(o2[1], i * 16 + 8)):ToString() end)
+    if nm then r[#r + 1] = { fn = nm, idx = PK_i32(o2[1], i * 16) } end
+  end
+  return r
+end
+function stepsRestoreTick()
+  local P2 = STEPS.pending; if not P2 then return end
+  if S.frames % 15 ~= 9 then return end
+  if S.frames - P2.at > 1800 then
+    local left = {}; for _, path in ipairs(P2.list) do if not P2.done[path] then left[#left + 1] = path end end
+    if #left > 0 then log("шаги сценариев: за 60 с не нашёл — %s", table.concat(left, ", ")) end
+    STEPS.pending = nil; return
+  end
+  local all = true
+  for _, path in ipairs(P2.list) do
+    if not P2.done[path] then
+      all = false
+      local o = nil; pcall(function() o = StaticFindObject(path) end)
+      -- часть уровня шага должна быть видима (актёры добавлены в мир, сценарий уровня начал игру) — и ещё 2 с
+      local ready = valid(o)
+      if ready then
+        local lvn = path:match("/([^/%.]+)%.[^/]*:") or path:match("/([^/%.]+)%.")
+        local lv = lvn and ssgLevel(lvn) or nil
+        if lv then local vis = false; pcall(function() vis = lv:IsLevelVisible() end); if not vis then ready = false; P2.visAt = nil end end
+        if ready then P2.visAt = P2.visAt or S.frames; if S.frames - P2.visAt < 60 then ready = false end end
+      end
+      if ready then
+        P2.done[path] = true
+        local d = STEP_CLASSES[cname(o)]
+        local busy = false; pcall(function() busy = d and o[d.busy] == true end)
+        if not d then log("шаги сценариев: %s — класс %s не в списке", path, cname(o))
+        elseif busy then log("шаги сценариев: %s снова идёт сам — не трогаю", o:GetFName():ToString())
+        else
+          local lsa = nil; pcall(function() lsa = o:GetOuter().LevelScriptActor end)
+          local fired = {}
+          for _, prop in ipairs(d.done) do
+            for _, b in ipairs(stepBindings(o, prop)) do
+              local fn = b.fn
+              local has = false
+              if valid(lsa) then pcall(function() lsa:GetClass():ForEachFunction(function(f) local n = f:GetFName():ToString(); if n == fn or n == fn:gsub("_0$", "") then has = n end end) end) end
+              if has then
+                local ok, e = pcall(function() lsa[has](lsa) end)
+                fired[#fired + 1] = string.format("%s→%s %s", prop, has, ok and "ok" or tostring(e))
+              else fired[#fired + 1] = string.format("%s→%s: подписчик не сценарий уровня — пропуск", prop, fn) end
+            end
+          end
+          log("шаги сценариев: %s был в работе в миг точки — довожу до конца: %s", o:GetFName():ToString(), #fired > 0 and table.concat(fired, "; ") or "подписчиков нет")
+        end
+      end
+    end
+  end
+  if all then STEPS.pending = nil end
+end
 function posTick()
   if not S.coop then return end
   if not valid(S.pc1) then return end
@@ -21302,14 +21398,18 @@ function posTick()
   if posCoopOn() and S.frames % 2 == 0 then
     local ok, m, c = pcall(function() return posOf(S.mono), posOf(P2PAWN()) end)
     if ok and m and c then
-      POS.ring[#POS.ring + 1] = { w = w, m = m, c = c }
+      POS.ring[#POS.ring + 1] = { w = w, m = m, c = c, ip = STEPS and STEPS.cur or nil }   -- v8.17: шаги сценариев в работе
       while #POS.ring > 0 and w - POS.ring[1].w > 40 do table.remove(POS.ring, 1) end
     end
   end
   if S.frames % 15 == 7 then pcall(posReqTick) end
   -- v5.39: новый Моно (загрузка, перезапуск точки) — СРАЗУ ставим Моно, клона — как только появится
   local ma = valid(S.mono) and addrOf(S.mono) or nil
-  if ma and ma ~= POS.monoA then POS.monoA = ma; POS.monoAt = S.frames; POS.stage = 0 end
+  if ma and ma ~= POS.monoA then
+    POS.monoA = ma; POS.monoAt = S.frames; POS.stage = 0
+    -- v8.17: загрузка/перезапуск точки — шаги сценариев, бывшие в работе в миг точки, довести до конца
+    if POS.armed then pcall(function() local p = posLookup(); if p and p.steps and #p.steps > 0 then STEPS.pending = { list = p.steps, at = S.frames, done = {} } end end) end
+  end
   -- v5.73: места ставятся только после загрузки и 20 с после появления Моно
   if POS.armed and POS.monoAt and ma and S.frames - POS.monoAt > 600 and not POS.deferMono then POS.armed = false; pcall(posStartsRestore) end
   if POS.stage == 0 and not POS.armed and ma then
@@ -21368,8 +21468,11 @@ function posReqTick()
         if o then
           o:write(string.format("mono\t%.1f\t%.1f\t%.1f\t%.1f\n", best.m.x, best.m.y, best.m.z, best.m.yaw))
           o:write(string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f\n", best.c.x, best.c.y, best.c.z, best.c.yaw))
+          local stl = {}
+          for path in pairs(best.ip or {}) do o:write("step\t" .. path .. "\n"); stl[#stl + 1] = path end
           o:close()
-          POS.last = { hash = hash, m = best.m, c = best.c }
+          POS.last = { hash = hash, m = best.m, c = best.c, steps = stl }
+          if #stl > 0 then log("шаги сценариев: в миг точки %s в работе — %s (после загрузки доведу до конца)", hash:sub(1, 8), table.concat(stl, ", ")) end
           log("позиции: точка %s — Моно (%.0f, %.0f, %.0f), Шестая (%.0f, %.0f, %.0f) [расхождение по времени %.2f с]",
             hash:sub(1, 8), best.m.x, best.m.y, best.m.z, best.c.x, best.c.y, best.c.z, bd)
         else log("позиции: не записать %s\\pos.txt", dir) end
@@ -21385,6 +21488,7 @@ function posRead(path)
   for l in f:lines() do
     local who, x, y, z, yaw = l:match("^(%a+)\t([%-%d%.]+)\t([%-%d%.]+)\t([%-%d%.]+)\t([%-%d%.]+)")
     if who then r[who == "mono" and "m" or "c"] = { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw) } end
+    local sp = l:match("^step\t(.+)$"); if sp then r.steps = r.steps or {}; r.steps[#r.steps + 1] = sp:gsub("\r$", "") end
   end
   f:close()
   if r.m and r.c then return r end
@@ -21420,7 +21524,7 @@ function posLookup()
   local hash, why = posCurrent()
   if not hash or hash == "" then log("позиции: какая точка загружена — неизвестно"); return nil end
   local p = nil
-  if POS.last and POS.last.hash == hash then p = { m = POS.last.m, c = POS.last.c }
+  if POS.last and POS.last.hash == hash then p = { m = POS.last.m, c = POS.last.c, steps = POS.last.steps }
   elseif POS.root then p = posRead(POS.root .. "\\" .. hash .. "\\pos.txt") end
   if not p then log("позиции: у точки %s (%s) позиций нет — герои там, где их ставит игра", hash:sub(1, 8), why); return nil end
   -- v6.79: запись не от этой контрольной точки — Моно записан дальше 15 м от точки игры (точку создал не Моно,

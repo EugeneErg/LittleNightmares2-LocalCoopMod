@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.41"
+local VERSION = "v7.42"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14339,6 +14339,43 @@ end
 -- Моно, реагирует и на Шестую — к фильтру с битом Моно добавляется бит Шестой. Зоны «только Шестая» (сюжет её ИИ)
 -- и зоны врагов не трогаем. Кооператив выключен — фильтры как были
 PFE = PFE or { seen = {}, orig = {} }
+-- v7.42: ЗОНЫ, КОТОРЫЕ ШЕСТАЯ ПРОШЛА ПОД ИИ В КОНЦЕ СЦЕНЫ. Журнал v7.41 17:50:15–16: на выбеге (шаг ComeOut, ИИ) Шестая
+-- прошла PawnTrigger_FindSix/FindSix2/7_5/HunteClosesDoorsAbove за 0,1–1 с до конца шага; сценарий подвала переводит
+-- состояние (BasementProgressState) по этим зонам только после конца сцены — проход пропал, дверь ждала Моно. В игре без
+-- мода Шестая эти зоны и не задевает (фильтр «Моно»), а Моно идёт через них после сцены. Правило: зоны Моно, в которые
+-- Шестая вошла под ИИ за 10 с до взятия и в которых сейчас нет ни её, ни Моно, — сценарию «вошла» Шестая ещё раз (как
+-- v5.77 для клона: обработчик зоны в сценарии уровня, «кто игрок» = Шестая)
+ZAI = ZAI or {}
+function zoneReplayAI()
+  local list = ZAI; ZAI = {}
+  if not (SIXP.on and valid(S.six)) or #list == 0 then return end
+  local plist = nil; pcall(function() plist = ptsubBuild() end)
+  if not plist then return end
+  local byVol = {}
+  for _, e in ipairs(plist) do if valid(e.vol) then byVol[addrOf(e.vol)] = e end end
+  local done, names = {}, {}
+  for _, z in ipairs(list) do
+    local a = valid(z.vol) and addrOf(z.vol) or nil
+    if a and not done[a] and S.frames - z.at <= 300 then
+      done[a] = true
+      local e = byVol[a]
+      local skip = false
+      if e then for _, pat in ipairs(PTSUB_SKIP) do if e.name:find(pat) then skip = true end end end
+      local inS, inM = false, false
+      pcall(function() inS = z.vol:IsPawnOverlapping(S.six) end); pcall(function() inM = z.vol:IsPawnOverlapping(S.mono) end)
+      if e and e.beginFn and valid(e.lsa) and not skip and not inS and not inM then
+        local la = addrOf(e.lsa)
+        SCN.obj[la] = e.lsa; SCN.pin[la] = S.frames + 90
+        PINS.sig = "#"; pcall(pinTick, true)
+        local ok, err = pcall(function()
+          if e.beginFn.kind == "PawnOverlapEvent" then e.lsa[e.beginFn.fn](e.lsa, S.six) else e.lsa[e.beginFn.fn](e.lsa, e.vol, S.six) end
+        end)
+        names[#names + 1] = e.name .. (ok and "" or (" (ошибка " .. tostring(err):sub(1, 60) .. ")"))
+      end
+    end
+  end
+  if #names > 0 then log("Шестая — второй игрок: зоны, пройденные под ИИ в конце сцены, — сценарию «вошла» ещё раз: %s", table.concat(names, ", ")) end
+end
 -- v7.39 (разбор «дверь открылась только для Моно»): кто из героев вошёл/вышел из зоны сценария и с каким фильтром
 ZLOG = ZLOG or { hooked = false, n = 0 }
 function zoneLogHook()
@@ -14364,6 +14401,12 @@ function zoneLogHook()
           if who == "Моно" then SCN.monoIn[la] = S.frames; return end
           local inM = false; pcall(function() inM = vol:IsPawnOverlapping(S.mono) end)
           if inM then return end
+          -- v7.42: зоны Моно, в которые Шестая вошла, пока ею правит ИИ (доигрывает сцену), — запомнить: после взятия
+          -- их «вошла» сценарию повторяется (zoneReplayAI)
+          if fn == "OnBeginOverlap" and not SIXP.on then
+            local f = -1; pcall(function() f = math.tointeger(vol.mPawnFilter.mPawnFilter) end)
+            if f and (f & 2) ~= 0 then ZAI = ZAI or {}; ZAI[#ZAI + 1] = { vol = vol, at = S.frames } ; if #ZAI > 40 then table.remove(ZAI, 1) end end
+          end
           if fn == "OnBeginOverlap" or (SCN.pin[la] and S.frames < SCN.pin[la]) then
             SCN.pin[la] = S.frames + 90
             PINS.sig = "#"; pcall(pinTick, true)
@@ -19747,6 +19790,7 @@ function sixPlayerTick()
       else
         pcall(function() cap:SetGenerateOverlapEvents(true) end); SIXP.ovOff = nil; SIXP.ovResync = nil
         log("Шестая — второй игрок: зоны, где она стоит, игра увидела заново (вход повторён)")
+        pcall(zoneReplayAI)
       end
     else SIXP.ovResync = nil end
   end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.98"
+local VERSION = "v6.99"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18174,6 +18174,11 @@ SIXP_LOCO = { "mEnableRotationInAir", "mEnableWallKnowledge", "mWalkStopMinSpeed
 -- Ни одна часть выключения отдельно (камера, перетаскивание, захват, второй вид, ИИ, «кто игрок», такты мода — 46 шт.)
 -- не снимает. Пока точная часть не найдена — взятие идёт тем же доказанным путём: выкл → взять → вкл, один раз на
 -- пару «контроллер + Шестая»; второй игрок движка при этом не убирается (SIXP.exp)
+-- v6.99: v6.98 не помогла (журнал 10:54: ось движка 0 после «выкл → взять → вкл»). Проба m88 (11:00) помогла сразу:
+-- кооператив был выключен лишь на кадр, отличие — контроллер второго игрока перед Possess(Шестой) БЕЗ пешки
+-- (UnPossess). При первом взятии он держал свою пешку (BP_PlayerPawn, созданную игрой при загрузке) и переходил
+-- на Шестую прямо с неё. Проверяем это: выключение кооператива убрано (SIXP_RESET = false), перед Possess — UnPossess
+SIXP_RESET = false
 function sixPlayerReset(c, six)
   local key = tostring(addrOf(c)) .. ":" .. tostring(addrOf(six))
   if SIXP.resetKey == key then return false end
@@ -18197,6 +18202,7 @@ function sixPlayerResetEnd(cfg)
   log("Шестая — второй игрок: кооператив снова включён (%s), Шестая у второго игрока", okT and (S.coop and "ok" or "не включился") or tostring(eT))
 end
 function sixPlayerTake(c, six)
+  if not SIXP_RESET then return sixPlayerTakeCore(c, six) end
   local didReset, cfg = sixPlayerReset(c, six)
   if didReset then
     local ok, e = pcall(sixPlayerTakeCore, c, six)
@@ -18215,6 +18221,7 @@ function sixPlayerTakeCore(c, six)
     SIXP.own = own
   end
   EP.placed = EP.placed or {}; EP.placed[addrOf(six)] = true
+  pcall(function() c:UnPossess() end)
   local okP = pcall(function() c:Possess(six) end)
   pcall(function() c:SetActorTickEnabled(true) end); EP.tickOff = nil
   local w = sixpWire(c, six)

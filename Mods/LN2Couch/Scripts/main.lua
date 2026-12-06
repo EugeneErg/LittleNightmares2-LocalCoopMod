@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.44"
+local VERSION = "v7.45"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14361,11 +14361,31 @@ function sixPlayerCall(second)
   if valid(gi) then
     local ok, e = pcall(function() gi:TryStartGesturing() end)
     SIXP.giOn = ok and S.frames or nil
+    SIXP.giDiag = S.frames
     pcall(function() sixVoice(S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud") end)
     log("Шестая-игрок: зов — жест как у Моно (TryStartGesturing)%s", ok and "" or (" — ошибка " .. tostring(e)))
     if ok then return end
   end
   sixPlayerCallOverride()
+end
+-- v7.45 (разбор «жест не виден»): сырое чтение памяти (ln2_peek — только проверенная память, без вызовов у объекта):
+-- FGestureData (+0x154, 16 байт), поток (+0xD8), доска (+0xE0) у компонента Шестой и у компонента Моно
+function sixGestureDiag()
+  if not SIXP.giDiag then return end
+  local dt = S.frames - SIXP.giDiag
+  if dt ~= 3 and dt ~= 10 and dt ~= 30 then if dt > 30 then SIXP.giDiag = nil end; return end
+  local mg = nil
+  for _, x in ipairs(FindAllOf("GestureInterface") or {}) do
+    pcall(function() if not mg and valid(x) then local o = x:GetOwner(); if valid(o) and addrOf(o) == addrOf(S.mono) then mg = x end end end)
+  end
+  local function dump(tag, c)
+    if not valid(c) then return tag .. " нет" end
+    local b = c:GetAddress()
+    local r = peekRun({ { b + 0x154, 16 }, { b + 0xD8, 16 }, { b + 0xE8, 16 }, { b + 0x108, 16 } })
+    if not r then return tag .. " ?" end
+    return string.format("%s данные %s | поток+доска %s | переопределители %s | цель %s", tag, r[1] or "?", r[2] or "?", r[3] or "?", r[4] or "?")
+  end
+  log("зов (разбор, +%d кадр): %s || %s", dt, dump("Шестая", SIXP.gi), dump("Моно", mg))
 end
 function sixPlayerCallStop()
   local gi = SIXP.gi
@@ -21116,6 +21136,12 @@ local function Tick()
       if SIXP.callAt and S.frames - SIXP.callAt >= 8 then SIXP.callAt = nil; pcall(sixPlayerCall) end
       -- v7.44: жест держится, пока держат Y (не меньше 0,7 с), как у Моно
       if SIXP.giOn and not yb and S.frames - SIXP.giOn >= 20 then pcall(sixPlayerCallStop) end
+      -- и зов Моно (Y первого геймпада или клавиатура) — для сравнения данных жеста
+      local y1 = false
+      pcall(function() y1 = (PADS.slots[0] and (PADS.slots[0].buttons // 0x8000) % 2 == 1) or isDown(S.pc1, "Gamepad_FaceButton_Top") or false end)
+      if SIX_PLAYER and y1 and not S.prevY1 then SIXP.giDiag = S.frames end
+      S.prevY1 = y1
+      pcall(sixGestureDiag)
       if SIXP.callCheck and S.frames >= SIXP.callCheck then SIXP.callCheck = nil; pcall(sixPlayerCall, true) end
       if EXPERIMENTS and combo and not S.prevCombo then local ok, e = pcall(pcStage); if not ok then log("опыт: ошибка %s", tostring(e)) end end
       S.prevCombo = combo

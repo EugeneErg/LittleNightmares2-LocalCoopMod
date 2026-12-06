@@ -1111,6 +1111,10 @@ typedef void *(*DevGetFn)(void);
 static DevGetFn audv_dev = 0;
 static void *audv_skip = 0;
 static long long audv_skipped = 0;
+/* v7.51: звуки, чей источник принадлежит герою 2, — всегда в его зоне (у Шестой-игрока зона части её звуковых
+   компонентов не ведётся: журнал v7.50 — на чердаке 27 звуков, ни один не совпал с её зоной) */
+static void *volatile audv_ownc[16]; static volatile int audv_nown = 0;   /* звуковые компоненты героя 2 */
+static long long audv_e0 = 0, audv_other = 0, audv_own = 0;
 void *__cdecl aud_pick(void *activeWeak, unsigned char *comp, int site)
 {
     void *A = audv_get(activeWeak);
@@ -1126,6 +1130,8 @@ void *__cdecl aud_pick(void *activeWeak, unsigned char *comp, int site)
         else return A;
     }
     if (E == B) { audv_toB++; return B; }
+    for (int i = 0; i < audv_nown; i++) if (audv_ownc[i] == (void *)comp) { audv_own++; return B ? B : A; }
+    if (!E) audv_e0++; else audv_other++;
     return A;
 }
 void *__cdecl aud_dev(void *listener)
@@ -1213,6 +1219,9 @@ __declspec(dllexport) int ln2_aud(void *L)
     } else if (n >= 3 && !strcmp(cmd, "c")) {
         audv_C = (unsigned char *)(uintptr_t)b; audv_B = 0; audv_on = on ? 1 : 0;
         fprintf(out, "OK c %llx on %d hits %lld toB %lld\n", b, audv_on, audv_hits, audv_toB);
+    } else if (n >= 2 && !strcmp(cmd, "o")) {
+        if (!b) audv_nown = 0; else if (audv_nown < 16) { audv_ownc[audv_nown] = (void *)(uintptr_t)b; audv_nown++; }
+        fprintf(out, "OK o %d own %lld e0 %lld other %lld hits %lld toB %lld\n", audv_nown, audv_own, audv_e0, audv_other, audv_hits, audv_toB);
     } else if (n >= 2 && !strcmp(cmd, "skip")) {
         audv_skip = (void *)(uintptr_t)b;
         fprintf(out, "OK skip %llx skipped %lld\n", b, audv_skipped);

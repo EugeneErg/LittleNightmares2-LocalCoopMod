@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.71"
+local VERSION = "v7.72"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8309,7 +8309,18 @@ function hatchPlayersTick()
   if HT.sh then
     local sh = HT.sh; local h = heroOf(sh.who)
     if HT.state ~= "open" then
-      if not h.g and not sh.held then
+      -- v7.72: отпускание — только если «схватить» не нажат 8 тактов подряд (журнал v7.71: «спрыгнул», а игрок держал —
+      -- чтение курка мигало)
+      if h.g then sh.relN = 0 else sh.relN = (sh.relN or 0) + 1 end
+      -- разбор: где руки героя относительно ручки (видно, когда анимация «спадает»)
+      if (S.frames - sh.at) % 6 == 0 and (S.frames - sh.at) <= 240 then
+        pcall(function()
+          local hz = h.p.Mesh:GetSocketLocation(FName("skinned_r_hand_bn")).Z
+          local cz = h.p:K2_GetActorLocation().Z
+          log("люк (разбор виса): %s +%d тактов, %s — рука Z %.0f (над центром %+.0f, до низа ручки %+.0f)", h.who, S.frames - sh.at, sh.stage, hz, hz - cz, hz - (HT.hpZ or 0))
+        end)
+      end
+      if not h.g and (sh.relN or 0) >= 8 and not sh.held then
         msStop(h.p); msLock(h.pc, false); handleReset(); hangEnable(true)
         HT.sh = nil
         log("люк (игроки): %s отпустил «схватить» — спрыгнул, ручка в исходное", h.who)
@@ -8327,7 +8338,9 @@ function hatchPlayersTick()
         local fz = (type(L.Z) == "number") and L.Z or spot.Z + 62
         msLock(h.pc, true)
         pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
-        pcall(function() h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = fz }, { Pitch = 0, Yaw = yaw, Roll = 0 }, false, {}, true) end)
+        -- v7.72: поворот героя — его собственный (пользователь: «цеплялся спиной к камере, а её развернуло»)
+        local hy = yaw; pcall(function() hy = h.p:K2_GetActorRotation().Yaw end)
+        pcall(function() h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = fz }, { Pitch = 0, Yaw = hy, Roll = 0 }, false, {}, true) end)
         pcall(function() h.p.CharacterMovement:SetMovementMode(1, 0) end)
         local ja = htAnim("jump")
         local okA = msOverride(h.p, ja, 1, false)
@@ -8402,8 +8415,10 @@ function hatchPlayersTick()
       if S.frames - HT.at == 6 then
         msStop(ot.p)
         local cl = ot.p:K2_GetActorLocation()
-        local tz = (HT.hpZ or (HT.L.Z + 175)) - 100 + 25
-        local rise = math.max(40, tz - cl.Z)
+        -- v7.72: v7.71 поднимала на 77 см («Моно не дотянулся и почти не прыгнул») — теперь до высоты ручки +30 см от
+        -- центра (≈1,8 м): хват сработает сам, когда руки пройдут ручку
+        local rise = math.max(120, (HT.hpZ or (HT.L.Z + 150)) - cl.Z + 30)
+        local tz = cl.Z + rise
         local vz = math.sqrt(2 * 980 * rise)
         local tap = vz / 980
         local tx, ty = HT.L.X + HT.D.X * 25, HT.L.Y + HT.D.Y * 25
@@ -8418,7 +8433,8 @@ function hatchPlayersTick()
       end
       return
     end
-    if not hdNow.g then endStance(hd.who .. " вышел из стойки подсадки"); return end
+    if hdNow.g then HT.stRel = 0 else HT.stRel = (HT.stRel or 0) + 1 end
+    if (HT.stRel or 0) >= 8 then HT.stRel = 0; endStance(hd.who .. " вышел из стойки подсадки"); return end
     if HT.state == "approach" then
       local xl = ot.p:K2_GetActorLocation()
       local dx, dy = HT.L2.X - xl.X, HT.L2.Y - xl.Y

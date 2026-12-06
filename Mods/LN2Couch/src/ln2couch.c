@@ -979,6 +979,52 @@ __declspec(dllexport) int ln2_ext(void *L)
     return 0;
 }
 
+/* ======================================================================= ln2_order */
+/* v7.08: приказы сценария Шестой (AIScriptedOrder). Сценарий ждёт латентного итога: действие (vtable rva 0x3CA98C0,
+ * UpdateOperation exe+0x1150140) читает holder(+0x10)->mOrder(+0x28)->статус (байт +0x28): 4 Completed → Success,
+ * 5 Aborted → Failure, иначе ждёт. Статусы: 0 Created, 1 Queued, 2 NextInLine, 3 InProgress, 4 Completed, 5 Aborted.
+ * Выдача приказа пешке (то же, что делает AIBlueprintLibrary::AISmartPointOrder после создания) — exe+0x1143800
+ * (rcx пешка, rdx приказ): событие StartOrQueueOrder (режим 0) в систему событий пешки, ИИ её подхватывает.
+ * Команды (order_req.txt): "get <order>", "status <order> <v 0..5>", "queue <pawn> <order>". */
+#define ORD_OUT "ue4ss/Mods/LN2Couch/native/order_out.txt"
+#define ORD_REQ "ue4ss/Mods/LN2Couch/native/order_req.txt"
+__declspec(dllexport) int ln2_order(void *L)
+{
+    (void)L;
+    FILE *out = fopen(ORD_OUT, "w");
+    if (!out) return 0;
+    FILE *rq = fopen(ORD_REQ, "r");
+    if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    char cmd[16] = {0}; unsigned long long a = 0, b = 0;
+    int n = fscanf(rq, "%15s %llx %llx", cmd, &a, &b);
+    fclose(rq);
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    if (n < 2) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+    if (!strcmp(cmd, "get")) {
+        unsigned char *o = (unsigned char *)(uintptr_t)a;
+        if (!ext_rvOK(o, 0x30)) { fprintf(out, "ERR приказ\n"); fclose(out); return 0; }
+        fprintf(out, "OK %u\n", (unsigned)o[0x28]);
+    } else if (!strcmp(cmd, "status")) {
+        unsigned char *o = (unsigned char *)(uintptr_t)a;
+        if (n < 3 || b > 5 || !ext_rvOK(o, 0x30) || o[0x28] > 5) { fprintf(out, "ERR приказ/статус\n"); fclose(out); return 0; }
+        unsigned was = o[0x28];
+        o[0x28] = (unsigned char)b;
+        fprintf(out, "OK %u->%u\n", was, (unsigned)b);
+    } else if (!strcmp(cmd, "queue")) {
+        static const unsigned char Q_SIG[32] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,
+                                                0x48,0x83,0xec,0x30,0x48,0x8b,0xe9,0x48,0x8b,0xf2,0xb9,0x30,0x00,0x00,0x00,0xe8};
+        unsigned char *fq = base + 0x1143800;
+        void *pawn = (void *)(uintptr_t)a, *ord = (void *)(uintptr_t)b;
+        if (n < 3 || !ext_rvOK(pawn, 0x300) || !ext_rvOK(ord, 0x30) || ((unsigned char *)ord)[0x28] > 5) { fprintf(out, "ERR пешка/приказ\n"); fclose(out); return 0; }
+        if (!ext_rvOK(fq, 32) || memcmp(fq, Q_SIG, 32)) { fprintf(out, "ERR не та версия игры (queue)\n"); fclose(out); return 0; }
+        typedef void (*Q2)(void *, void *);
+        ((Q2)fq)(pawn, ord);
+        fprintf(out, "OK queue %u\n", (unsigned)((unsigned char *)ord)[0x28]);
+    } else fprintf(out, "ERR команда\n");
+    fclose(out);
+    return 0;
+}
+
 /* ======================================================================= ln2_aud */
 /*
  * ln2couch_aud.dll — LN2Couch: audio-volume occlusion for TWO heroes.

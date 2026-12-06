@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.07"
+local VERSION = "v7.08"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v7.07"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch13.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch14.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch13.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch14.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -3337,9 +3337,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch13.dll"
-EXT_DLL = DIR .. "native/ln2couch13.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch13.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch14.dll"
+EXT_DLL = DIR .. "native/ln2couch14.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch14.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -11687,7 +11687,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch13.dll"
+POKE_DLL = DIR .. "native/ln2couch14.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -13659,6 +13659,130 @@ function ordPlayerRuns()
   r.p2ran = true
   return true
 end
+-- v7.08: ЭСТАФЕТА ПРИКАЗА «иди к точке» (игрок 2 бежит сам, у точки ИИ доигрывает; сценарий ждёт как обычно).
+-- Устройство игры (ENGINE_NOTES v7.08): сценарий зовёт латентный AIBlueprintLibrary::AISmartPointOrder → приказ O
+-- (AIScriptedSmartPointOrder, статус — байт +0x28: 0 Created … 3 InProgress, 4 Completed, 5 Aborted) и латентное действие,
+-- которое каждый кадр смотрит holder(LatentAIOrderHolder).mOrder → статус: 4 → «успех», 5 → «провал», иначе ждёт.
+-- Выдача приказа пешке — exe+0x1143800 (событие StartOrQueueOrder); ИИ, теряя пешку, ставит O = 5 (провал).
+-- Поэтому: перед взятием Шестой игроком 2 holder.mOrder → заглушка (новый пустой приказ, статус 0 — латентный ждёт);
+-- O прерывается, это никого не трогает. У точки: Шестую — ИИ, O → статус 0, выдать O заново (ln2_order queue),
+-- holder.mOrder → O: дальше латентный ждёт настоящий итог. Приказы ловим в момент выдачи (перехват AISmartPointOrder).
+ORL = ORL or { cur = nil, hooked = false }
+ORL_ARRIVE = 180
+ORL_GIVEUP_S = 20
+function orlNative(cmd)
+  if not ORL.fn and not ORL.fnErr then
+    local fn, err = nil, "нет package.loadlib"
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch14.dll", "ln2_order") end
+    if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
+  end
+  if not ORL.fn then return nil end
+  local rq = io.open(DIR .. "native/order_req.txt", "w"); if not rq then return nil end
+  rq:write(cmd .. "\n"); rq:close()
+  pcall(ORL.fn)
+  local fo = io.open(DIR .. "native/order_out.txt", "r"); local out = fo and fo:read("*a") or ""; if fo then fo:close() end
+  return (out:gsub("%s+$", ""))
+end
+function orlStatus(o)
+  if not valid(o) then return nil end
+  local r = orlNative(string.format("get %X", addrOf(o)))
+  local v = r and r:match("^OK (%d+)")
+  return v and tonumber(v) or nil
+end
+function orlHolderOf(o)
+  local oa = addrOf(o)
+  for _, h in ipairs(FindAllOf("LatentAIOrderHolder") or {}) do
+    local m = nil; pcall(function() m = h.mOrder end)
+    if valid(m) and addrOf(m) == oa then return h end
+  end
+  return nil
+end
+function orlHook()
+  if ORL.hooked then return end
+  ORL.hooked = true
+  local ok, e = pcall(function()
+    RegisterHook("/Script/Helios.AIBlueprintLibrary:AISmartPointOrder", function() end, function(ctx, pawn, spa, sp, look, lsel, nav, lmode, inter, latent, cb, handle)
+      pcall(function()
+        if not (SIX_PLAYER and S.coop and valid(S.six)) then return end
+        local p = pawn:get()
+        if not (valid(p) and addrOf(p) == addrOf(S.six)) then return end
+        local h = handle:get(); local o = h.mScriptedOrderShared
+        if not valid(o) then return end
+        local spc = nil; pcall(function() spc = sp:get() end)
+        if not valid(spc) then pcall(function() local a = spa:get(); if valid(a) then spc = a.SmartPointComponent end end) end
+        local nm = "?"; pcall(function() nm = spc:GetOuter():GetFName():ToString() end)
+        ORL.cur = { o = o, oa = addrOf(o), sp = spc, name = nm, at = S.frames, stage = nil, best = nil, bestAt = S.frames }
+        log("эстафета приказа: сценарий дал Шестой «иди к точке» %s (статус %s, у неё %s)", nm, tostring(orlStatus(o)), SIXP.on and "игрок 2" or "ИИ")
+      end)
+    end)
+  end)
+  log("эстафета приказа: перехват AISmartPointOrder — %s", ok and "ok" or tostring(e))
+end
+function orlDist(r)
+  local l = nil; pcall(function() local x = r.sp:GetMoveToLocation(); l = { x = x.X, y = x.Y, z = x.Z } end)
+  if not l then l = ordrLoc(r.sp) end
+  local sl = ordrLoc(S.six)
+  if not (l and sl) then return nil end
+  return math.sqrt((l.x - sl.x)^2 + (l.y - sl.y)^2 + (l.z - sl.z)^2)
+end
+-- игрок 2 берёт Шестую посреди приказа: латентный — на заглушку, чтобы прерывание O его не закончило
+function orlDetach(r)
+  if r.holder and r.ph then return true end
+  local h = orlHolderOf(r.o)
+  if not valid(h) then log("эстафета приказа: %s — держателя латентного итога не нашёл — бежать нельзя, делает ИИ", r.name); return false end
+  local cls = StaticFindObject("/Script/Helios.AIScriptedSmartPointOrder")
+  local ph = nil
+  pcall(function() ph = StaticConstructObject(cls, h) end)
+  if not valid(ph) then log("эстафета приказа: %s — заглушку не создал — делает ИИ", r.name); return false end
+  local okS = pcall(function() h.mOrder = ph end)
+  local now = nil; pcall(function() now = h.mOrder end)
+  if not (okS and valid(now) and addrOf(now) == addrOf(ph)) then log("эстафета приказа: %s — держатель не принял заглушку — делает ИИ", r.name); return false end
+  r.holder, r.ph = h, ph
+  log("эстафета приказа: %s — итог сценария держу на заглушке (статус %s)", r.name, tostring(orlStatus(ph)))
+  return true
+end
+-- у точки (или сдались): ИИ, приказ O заново, латентный — снова на O
+function orlHandToAi(r, why)
+  if SIXP.on then sixPlayerRelease("эстафета приказа: " .. why) end
+  local st0 = orlStatus(r.o)
+  local rs = orlNative(string.format("status %X 0", r.oa))
+  local rq = orlNative(string.format("queue %X %X", addrOf(S.six), r.oa))
+  if valid(r.holder) then pcall(function() r.holder.mOrder = r.o end) end
+  r.stage = "ai"; r.aiAt = S.frames
+  log("эстафета приказа: %s — %s: Шестая у ИИ, приказ выдан заново (статус был %s; %s; %s), итог сценария снова на приказе",
+    r.name, why, tostring(st0), tostring(rs), tostring(rq))
+end
+function orlTick()
+  local r = ORL.cur
+  if not r then return end
+  if not (valid(r.o) and valid(S.six)) then
+    if valid(r.holder) and valid(r.o) then pcall(function() r.holder.mOrder = r.o end) end
+    ORL.cur = nil; log("эстафета приказа: %s — приказа/Шестой больше нет", r.name); return
+  end
+  local st = orlStatus(r.o)
+  if r.stage == "ai" then
+    if st == 4 or st == 5 then ORL.cur = nil; log("эстафета приказа: %s — итог %s через %.1f с", r.name, st == 4 and "выполнен" or "прерван", (S.frames - r.at) / 30) end
+    return
+  end
+  if r.stage == nil and (st == 4 or st == 5) then ORL.cur = nil; return end
+  local d = orlDist(r)
+  if not d then return end
+  local nm = r.name
+  for _, w in ipairs(ordAiList()) do if nm:find(w, 1, true) then r.stage = "ai"; log("эстафета приказа: %s — в списке «только ИИ»", nm); return end end
+  if r.stage == nil then
+    if d <= ORL_ARRIVE then r.stage = "ai"; log("эстафета приказа: %s — Шестая уже у точки (%.0f см) — делает ИИ", nm, d); if SIXP.on then orlHandToAi(r, "уже у точки") end; return end
+    r.stage = "run"; r.best = d; r.bestAt = S.frames
+    log("эстафета приказа: %s — до точки %.1f м — бежит игрок 2", nm, d / 100)
+  end
+  if r.stage == "run" then
+    if d < (r.best or d) - 50 then r.best = d; r.bestAt = S.frames end
+    if d <= ORL_ARRIVE then orlHandToAi(r, string.format("у точки (%.0f см)", d)); return end
+    if S.frames - (r.bestAt or S.frames) > ORL_GIVEUP_S * 30 then orlHandToAi(r, string.format("за %d с не приблизилась (%.0f см)", ORL_GIVEUP_S, d)); return end
+  end
+end
+-- для sixPlayerTick: «бежит игрок 2» (не отдавать ИИ из-за этого приказа) / «у ИИ до итога» (не брать)
+function orlRunning() return ORL.cur and ORL.cur.stage == "run" end
+function orlAiBusy() return ORL.cur and ORL.cur.stage == "ai" end
 function sixNeeded()
   local why = nil
   if not STAGE.patDumped then
@@ -18518,6 +18642,8 @@ function sixPlayerTick()
   if not (S.coop and valid(S.mono) and valid(S.pc1)) then if SIXP.on then sixPlayerRelease("кооператив выключен") end; return end
   local six = S.six
   if not valid(six) then return end
+  pcall(orlHook)
+  if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); ORL.cur = nil end end
   if SIXP.on and SIXP.six ~= addrOf(six) then SIXP.on = false; SIXP.ovrFor = nil; SIXP.loco = nil; SIXP.ucry = nil; SIXP.set = nil; log("Шестая — второй игрок: новая Шестая (уровень/возрождение) — возьму заново") end
   if S.frames % 15 ~= 4 then return end
   local c = sixpPC2()
@@ -18530,6 +18656,9 @@ function sixPlayerTick()
   local runs = false
   if ORDR and ORDR.cur then local ok, r = pcall(ordPlayerRuns); runs = ok and r == true end
   if runs and need and need:find("^приказ") then need = nil end
+  -- v7.08: эстафета решает сама: бежит игрок 2 — приказ не повод отдавать ИИ; у ИИ до итога — повод
+  if orlRunning() then need = nil; runs = true end
+  if orlAiBusy() and not need then need = "приказ «иди к точке» у ИИ до итога" end
   -- «иди к точке» в режиме Шестой-игрока выполняет только она сама: не бежит игрок — значит ИИ (у цели / сдались /
   -- в списке), даже если старое правило клона считало «справятся игроки»
   if not runs and not need and ORDR and ORDR.cur and ORDR.cur.cls == "AIScriptedSmartPointOrder" then need = "приказ у точки — доигрывает ИИ" end
@@ -18543,6 +18672,8 @@ function sixPlayerTick()
   end
   local busy = nil; pcall(function() busy = sixBusyNow() end)
   if runs and busy and busy:find("^приказ") then busy = nil end
+  -- v7.08: ИИ идёт к точке приказа (GoUseSmartPointAction / ProcessScriptedOrder…) — это и забираем у него
+  if orlRunning() and busy and (busy:find("GoUseSmartPoint") or busy:find("ProcessScriptedOrder")) then busy = nil end
   local ready, notReady = sixPlayerReady(six)
   local why = need or busy or (not ready and notReady) or nil
   if why then
@@ -18550,6 +18681,8 @@ function sixPlayerTick()
     return
   end
   SIXP.waitWhy = nil
+  -- v7.08: берём посреди приказа «иди к точке» — сначала увести итог сценария на заглушку
+  if orlRunning() and not orlDetach(ORL.cur) then ORL.cur.stage = "ai"; return end
   sixPlayerTake(c, six)
 end
 function earlyTick()

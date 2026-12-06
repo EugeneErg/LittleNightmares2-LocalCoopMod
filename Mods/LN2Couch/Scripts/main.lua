@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.36"
+local VERSION = "v7.37"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12357,10 +12357,11 @@ function antHook()
       if S.frames > ANT.untilF or ANT.n > 60 then return end
       pcall(function()
         local fc = ctx:get(); local own = fc:GetOwner()
-        local who = (AV and valid(AV.pawn) and addrOf(own) == addrOf(AV.pawn)) and "клона" or (addrOf(own) == addrOf(S.mono) and "МОНО" or cname(own))
+        local pa = (AV and valid(AV.pawn)) and AV.pawn or LDG.partner
+        local who = (valid(pa) and addrOf(own) == addrOf(pa)) and "клона" or (addrOf(own) == addrOf(S.mono) and "МОНО" or cname(own))
         if who ~= "клона" and who ~= "МОНО" then return end
         local na = nil; pcall(function() na = notifier:get() end)
-        local from = valid(na) and ((AV and valid(AV.pawn) and addrOf(na) == addrOf(AV.pawn)) and "клон" or (addrOf(na) == addrOf(S.mono) and "Моно" or cname(na))) or "?"
+        local from = valid(na) and ((valid(pa) and addrOf(na) == addrOf(pa)) and "клон" or (addrOf(na) == addrOf(S.mono) and "Моно" or cname(na))) or "?"
         local n = "?"; pcall(function() n = nm:get():ToString() end)
         ANT.n = ANT.n + 1
         log("метка анимации: %s → в управление %s (от %s)", n, who, from)
@@ -12373,8 +12374,12 @@ end
 LDG = LDG or { mm = nil, n = 0 }
 function landDiagTick()
   if not LOGS_ON then return end
-  if not (AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono)) then return end
-  local mm = nil; pcall(function() mm = AV.pawn.CharacterMovement.MovementMode end)
+  -- v7.37: напарник — клон или Шестая игрока 2 (SIX_PLAYER): «Шестая приземлилась — Моно падает» вернулся
+  local partner = nil
+  if AV and AV.state == "on" and valid(AV.pawn) then partner = AV.pawn elseif SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then partner = S.six end
+  if not (valid(partner) and valid(S.mono)) then return end
+  LDG.partner = partner
+  local mm = nil; pcall(function() mm = partner.CharacterMovement.MovementMode end)
   local prev = LDG.mm; LDG.mm = mm
   if LDG.watch and S.frames <= LDG.watch.untilF then
     local t = {}
@@ -12382,6 +12387,8 @@ function landDiagTick()
     pcall(function() local mt = S.mono.Mesh:GetAnimInstance():GetCurrentActiveMontage(); t[#t + 1] = "монтаж " .. (valid(mt) and mt:GetFName():ToString() or "нет") end)
     pcall(function() local ai = S.mono.Mesh:GetAnimInstance(); for _, k in ipairs({ "IsFalling", "IsLanding", "InAir", "bIsFalling", "Falling", "LandAlpha", "IsInAir" }) do local v = nil; pcall(function() v = ai[k] end); if v ~= nil and type(v) ~= "userdata" then t[#t + 1] = k .. "=" .. tostring(v) end end end)
     pcall(function() local v = S.mono:GetVelocity(); t[#t + 1] = string.format("скорость Z %.0f", v.Z) end)
+    pcall(function() t[#t + 1] = "состояние " .. S.mono.mAnimationControlComponent.mCurrentStateName:ToString() end)
+    pcall(function() local ld = S.mono.mFlowControlComponent; t[#t + 1] = "переход " .. tostring(ld.mTransitionManager and valid(ld.mTransitionManager) and cname(ld.mTransitionManager.mCurrentTransition) or "-") end)
     local line = table.concat(t, ", ")
     if line ~= LDG.watch.last then LDG.watch.last = line; log("приземление клона (+%d кадр): Моно — %s", S.frames - LDG.watch.at, line) end
   end
@@ -12390,7 +12397,7 @@ function landDiagTick()
     if LDG.n <= 12 then
       LDG.watch = { at = S.frames, untilF = S.frames + 20 }
       pcall(antHook); ANT.untilF = S.frames + 20; ANT.n = 0
-      local d = -1; pcall(function() local a, b = S.mono:K2_GetActorLocation(), AV.pawn:K2_GetActorLocation(); d = math.sqrt((a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2) end)
+      local d = -1; pcall(function() local a, b = S.mono:K2_GetActorLocation(), partner:K2_GetActorLocation(); d = math.sqrt((a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2) end)
       log("приземление клона №%d (до Моно %.0f см) — слежу за Моно 20 кадров", LDG.n, d)
     end
   end
@@ -17131,7 +17138,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

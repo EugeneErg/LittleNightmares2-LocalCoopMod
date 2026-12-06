@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.14"
+local VERSION = "v7.15"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13822,7 +13822,7 @@ function orlTick()
         local m0 = "?"; pcall(function() m0 = tostring(S.six.CharacterMovement.MovementMode) end)
         sixPlayerTake(c, S.six)
         log("эстафета приказа: %s — Шестая у игрока 2 через %.1f с после приказа (режим движения при взятии %s)", nm, (S.frames - r.at) / 30, m0)
-        ORL.watch = { untilF = S.frames + 300, nextF = S.frames }
+        ORL.watch = { untilF = S.frames + 600, nextF = S.frames }
       else r.stage = "ai" end
     end
     if d < (r.best or d) - 50 then r.best = d; r.bestAt = S.frames end
@@ -13833,7 +13833,10 @@ end
 -- v7.14: запись после взятия: что с Шестой (режим, уступ, место, скорость, ввод игрока 2, чей контроллер)
 function orlWatch()
   local w = ORL.watch
-  if not w or S.frames > w.untilF then ORL.watch = nil; return end
+  if not w or S.frames > w.untilF then
+    if w then local sv, sw = AV.bindOut, AV.bindWho; AV.bindOut = nil; AV.bindWho = "второго (эстафета, итог записи)"; pcall(avNativeBind, SIXP.pc, false); log("эстафета (после взятия): привязки второго: %s", tostring(AV.bindOut and AV.bindOut:gsub("\n", " | "))); AV.bindOut, AV.bindWho = sv, sw end
+    ORL.watch = nil; return
+  end
   if S.frames < w.nextF then return end
   w.nextF = S.frames + 15
   local t = {}
@@ -13841,7 +13844,21 @@ function orlWatch()
   pcall(function() local l = S.six:K2_GetActorLocation(); t[#t + 1] = string.format("место (%.0f,%.0f,%.0f)", l.X, l.Y, l.Z) end)
   pcall(function() local v = S.six:GetVelocity(); t[#t + 1] = string.format("скорость %.0f/%.0f", math.sqrt(v.X * v.X + v.Y * v.Y), v.Z) end)
   pcall(function() local c = S.six.Controller; t[#t + 1] = "контр " .. cname(c) end)
-  pcall(function() local v = SIXP.pc:GetInputAnalogKeyState(key("Gamepad_LeftX")); local v2 = SIXP.pc:GetInputAnalogKeyState(key("Gamepad_LeftY")); t[#t + 1] = string.format("стик игрока 2 (%.2f,%.2f)", v, v2) end)
+  -- v7.15: журнал v7.14 12:51:44–12:52:02 — у контроллера 2 «стик» (340.53,-119.59) неизменно 18 с, Шестая стоит.
+  -- Пишем всё, что нужно, чтобы понять, доходит ли второй геймпад: XInput слот 1, обе оси и A у обоих контроллеров
+  -- (ключи заново, без кэша), номер контроллера, такт, пешка, привязки (axis/actions), запрет движения
+  local function K(n) return { KeyName = FName(n) } end
+  local f = io.open(DIR .. "pads.txt", "r"); local pads = f and f:read("*a") or "-"; if f then f:close() end
+  t[#t + 1] = "XInput1 " .. tostring(pads:match(";1,[^;]*$") or "-")
+  for _, cc in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+    pcall(function()
+      local pn = "-"; pcall(function() pn = cname(cc.Pawn) end)
+      local tk = "?"; pcall(function() tk = tostring(cc:IsActorTickEnabled()) end)
+      local ig = "?"; pcall(function() ig = tostring(cc:IsMoveInputIgnored()) end)
+      t[#t + 1] = string.format("к%d[%s такт %s запрет %s] X%.2f Y%.2f A=%s", cc.Player.ControllerId, pn, tk, ig,
+        cc:GetInputAnalogKeyState(K("Gamepad_LeftX")), cc:GetInputAnalogKeyState(K("Gamepad_LeftY")), tostring(cc:IsInputKeyDown(K("Gamepad_FaceButton_Bottom"))))
+    end)
+  end
   pcall(function() local x = S.six.LedgeGrabComponent; if valid(x) then t[#t + 1] = "уступ " .. tostring(x.mGrabbingState) end end)
   pcall(function() t[#t + 1] = "анимация " .. cname(sixpAnimOf(S.six)) end)
   if ORL.cur then pcall(function() t[#t + 1] = string.format("до точки %.0f см", orlDist(ORL.cur) or -1) end) end

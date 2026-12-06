@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.05"
+local VERSION = "v7.06"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13636,8 +13636,11 @@ function ordPlayerRuns()
   if ORDRUN.key ~= key then ORDRUN.key = key; ORDRUN.best = d; ORDRUN.bestAt = S.frames; ORDRUN.gaveUp = nil; ORDRUN.said = nil end
   if ORDRUN.gaveUp then return false, ORDRUN.gaveUp end
   if d < ORDRUN.best - 50 then ORDRUN.best = d; ORDRUN.bestAt = S.frames end
+  -- v7.06: решение «у цели — ИИ» окончательное для этого приказа. Журнал 11:43–11:44: SP_SixHang начался в 65 см
+  -- (ИИ), сцена унесла Шестую на 2.6 м от точки — мод решил «бежит игрок 2», потом 20 с ждал и «сдался»
+  if ORDRUN.said == "arrive" then return false, "у цели" end
   if d <= ORD_ARRIVE then
-    if ORDRUN.said ~= "arrive" then ORDRUN.said = "arrive"; log("Шестая — второй игрок: у цели приказа (%s, %.0f см) — доигрывает ИИ", nm, d) end
+    ORDRUN.said = "arrive"; log("Шестая — второй игрок: у цели приказа (%s, %.0f см) — доигрывает ИИ", nm, d)
     return false, "у цели"
   end
   if S.frames - ORDRUN.bestAt > ORD_GIVEUP_S * 30 then

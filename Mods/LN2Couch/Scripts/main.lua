@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.43"
+local VERSION = "v7.44"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14318,7 +14318,62 @@ end
 -- цепочка без нового приказа: ИИ сам перешёл к следующей точке (знакомство: SP_SixHang → SP_WaitInStairs → …)
 -- зов Шестой-игрока: если игра сама не начала жест (её ввод «позвать» на этой кнопке), играем её анимацию зова в
 -- сторону Моно поверх движения (слот анимации) и её голос «Friendly_Call»
+-- v7.44: ЗОВ КАК У МОНО. Разбор файлов игры: у Моно зов — компонент GestureInterface (BP_PlayerPawn его имеет,
+-- BP_SixPawn — нет): TryStartGesturing пишет «/FlowControl/Gesture Data» (FGestureData: mIsGesturing, угол, сторона) в
+-- доску героя, а анимация (ANIM_BP_Six — наследник ANIM_BP_Player: слой «MoveAndGesture», верх тела поверх ходьбы) играет
+-- жест из набора по типам GestureStandLeft/Right, GestureCrouchLeft/Right (у Шестой основа — набор Моно, v7.0x). Поэтому
+-- Шестой-игроку мод добавляет такой же компонент и зовёт им; ноги идут, руки зовут. Нет компонента — запасной путь (подмена)
+function sixGestureComp(six)
+  if not valid(six) then return nil end
+  if SIXP.gi and valid(SIXP.gi) and SIXP.giFor == addrOf(six) then return SIXP.gi end
+  SIXP.gi, SIXP.giFor = nil, addrOf(six)
+  local gi = nil
+  for _, x in ipairs(FindAllOf("GestureInterface") or {}) do
+    pcall(function() if not gi and valid(x) then local o = x:GetOwner(); if valid(o) and addrOf(o) == addrOf(six) then gi = x end end end)
+  end
+  local made = false
+  if not gi then
+    local cls = StaticFindObject("/Script/Helios.GestureInterface")
+    if not valid(cls) then log("Шестая-игрок: зов — класса GestureInterface нет"); return nil end
+    local ok, c = pcall(function()
+      local t = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+      return six:AddComponentByClass(cls, false, t, false)
+    end)
+    if ok and valid(c) then gi = c; made = true else log("Шестая-игрок: зов — компонент жеста не создан (%s)", tostring(c)); return nil end
+  end
+  -- связи — как у компонента Моно (только пустые)
+  local mg = nil
+  for _, x in ipairs(FindAllOf("GestureInterface") or {}) do
+    pcall(function() if not mg and valid(x) then local o = x:GetOwner(); if valid(o) and addrOf(o) == addrOf(S.mono) then mg = x end end end)
+  end
+  local t = {}
+  pcall(function() local fc = gi.mFlowControlComponent; if not valid(fc) then gi.mFlowControlComponent = six.mFlowControlComponent; t[#t + 1] = "поток" end end)
+  pcall(function() local cb = nil; pcall(function() cb = gi.mChalkboard:Get() end); if not valid(cb) then gi.mChalkboard = six:GetCharacterChalkboardWrapper(); t[#t + 1] = "доска" end end)
+  pcall(function() gi.mGestureTargetClass = S.mono:GetClass(); t[#t + 1] = "цель Моно" end)
+  if valid(mg) then pcall(function() gi.mGestureBackToNormalCooldown = mg.mGestureBackToNormalCooldown end) end
+  SIXP.gi = gi
+  log("Шестая-игрок: зов — компонент жеста %s (%s)", made and "добавлен" or "уже был", #t > 0 and table.concat(t, ", ") or "связи на месте")
+  return gi
+end
 function sixPlayerCall(second)
+  if second then return end
+  local gi = sixGestureComp(S.six)
+  if valid(gi) then
+    local ok, e = pcall(function() gi:TryStartGesturing() end)
+    SIXP.giOn = ok and S.frames or nil
+    pcall(function() sixVoice(S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud") end)
+    log("Шестая-игрок: зов — жест как у Моно (TryStartGesturing)%s", ok and "" or (" — ошибка " .. tostring(e)))
+    if ok then return end
+  end
+  sixPlayerCallOverride()
+end
+function sixPlayerCallStop()
+  local gi = SIXP.gi
+  SIXP.giOn = nil
+  if valid(gi) then pcall(function() gi:StopGesturing() end) end
+end
+-- запасной путь (v7.36): жест подменой анимации на всё тело
+function sixPlayerCallOverride(second)
   -- v7.36: у Шестой под игроком приказ ИИ (sixCall: AIAnimOrder) не исполняется — некому; слотов монтажа в её
   -- ANIM_BP_Six нет (проба моста: ни одного узла Slot), поэтому PlaySlotAnimationAsDynamicMontage ничего не показывал.
   -- Жест — через её компонент подмены анимации (PlayAnimationSequenceOverride2, им же играются подсадки/вис), голос — sixVoice
@@ -21059,6 +21114,8 @@ local function Tick()
       if SIX_PLAYER and SIXP.on and yb and not S.prevY2 then SIXP.callAt = S.frames end
       S.prevY2 = yb
       if SIXP.callAt and S.frames - SIXP.callAt >= 8 then SIXP.callAt = nil; pcall(sixPlayerCall) end
+      -- v7.44: жест держится, пока держат Y (не меньше 0,7 с), как у Моно
+      if SIXP.giOn and not yb and S.frames - SIXP.giOn >= 20 then pcall(sixPlayerCallStop) end
       if SIXP.callCheck and S.frames >= SIXP.callCheck then SIXP.callCheck = nil; pcall(sixPlayerCall, true) end
       if EXPERIMENTS and combo and not S.prevCombo then local ok, e = pcall(pcStage); if not ok then log("опыт: ошибка %s", tostring(e)) end end
       S.prevCombo = combo

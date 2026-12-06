@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.89"
+local VERSION = "v6.90"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18030,6 +18030,82 @@ function fadeHooks()
   end)
   res[#res + 1] = "Manual " .. (ok3 and "есть" or "нет")
   log("затемнение: перехваты — %s", table.concat(res, ", "))
+end
+
+-- v6.90: ОПЫТ «НАСТОЯЩАЯ ШЕСТАЯ — ВТОРОЙ ИГРОК» (запускается мостом: _G.sixPlayerExp("own"|"mono"|"off")).
+-- Кооператив (клон) выключается; второй контроллер игрока движка (геймпад 2) берёт саму Шестую.
+-- «own» — её собственная анимация; «mono» — анимация Моно с набором Шестой поверх (как у клона).
+-- Мозг/навигатор/тело контроллера связываются с Шестой принудительно (p2BrainFix связывает только пустые поля).
+SIXP = SIXP or { on = false }
+function sixpPC2()
+  for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+    local id = -1; pcall(function() id = c.Player.ControllerId or 0 end)
+    if id == P2_PAD and valid(c) then return c end
+  end
+end
+function sixpWire(c, six)
+  local t = {}
+  local nav, br, an = nil, nil, nil
+  pcall(function() nav = c.mNavigator end); pcall(function() br = c.mBrain end); pcall(function() an = c.mBodyAnimator end)
+  pcall(function() nav.mLocomotionComponent = six.CharacterMovement; t[#t + 1] = "нав.loco" end)
+  pcall(function() nav.mPawnSelf = six; t[#t + 1] = "нав.pawn" end)
+  pcall(function() if valid(an) then nav.mAnimator = an; t[#t + 1] = "нав.anim" end end)
+  pcall(function() br.mPawnSelf = six; t[#t + 1] = "мозг.pawn" end)
+  pcall(function() br.mPawnController = c; t[#t + 1] = "мозг.ctl" end)
+  pcall(function() an.mPawnSelf = six; t[#t + 1] = "тело.pawn" end)
+  pcall(function() c.mPlayerPawn = six; t[#t + 1] = "ctl.mPlayerPawn" end)
+  return table.concat(t, ",")
+end
+function sixPlayerExp(mode)
+  local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
+  local c = sixpPC2()
+  if mode == "off" then
+    if not SIXP.on then return "не включён" end
+    pcall(function() c:UnPossess() end)
+    pcall(function() if valid(SIXP.ai) then SIXP.ai:Possess(six) end end)
+    pcall(function() if SIXP.animCls then six.Mesh:SetAnimInstanceClass(SIXP.animCls) end end)
+    pcall(function() if valid(SIXP.old) then c:Possess(SIXP.old) end end)
+    SIXP.on = false
+    log("опыт Шестая-игрок: выключен — Шестая снова у ИИ")
+    return "выключен"
+  end
+  if not (valid(six) and valid(c) and valid(S.mono)) then return "нет Шестой/контроллера/Моно" end
+  if S.coop or (COOPCFG and COOPCFG.coop) then pcall(coopSetWant, false) end
+  SIXP.on = true
+  SIXP.old = nil; pcall(function() SIXP.old = c.Pawn end)
+  SIXP.ai = nil; pcall(function() SIXP.ai = six.Controller end)
+  if valid(SIXP.old) and addrOf(SIXP.old) ~= addrOf(six) then
+    pcall(function() SIXP.old:SetActorHiddenInGame(true); SIXP.old:SetActorEnableCollision(false); SIXP.old.CharacterMovement:SetComponentTickEnabled(false) end)
+  end
+  EP.placed = EP.placed or {}; EP.placed[addrOf(six)] = true   -- p2BrainFix не прячет/не держит Шестую
+  -- Шестая — видна, со столкновениями, рядом с Моно
+  pcall(function() showActor(six, true) end)
+  pcall(function() six:K2_DetachFromActor(1, 1, 1) end)
+  pcall(function() six:SetActorEnableCollision(true); six.CharacterMovement:SetComponentTickEnabled(true); six.CharacterMovement:SetMovementMode(1, 0) end)
+  pcall(function()
+    local ml = S.mono:K2_GetActorLocation(); local fw = S.mono:GetActorForwardVector()
+    six:K2_SetActorLocation({ X = ml.X + fw.X * 120, Y = ml.Y + fw.Y * 120, Z = ml.Z + 10 }, false, {}, true)
+  end)
+  local ra = "своя"
+  if mode == "mono" then
+    pcall(function()
+      local si = six.Mesh:GetAnimInstance(); SIXP.animCls = si:GetClass(); SIXP.set = si.mDefaultAnimationSet
+      local mi = S.mono.Mesh:GetAnimInstance()
+      six.Mesh:SetAnimInstanceClass(mi:GetClass())
+      local ni = six.Mesh:GetAnimInstance()
+      pcall(function() ni.mDefaultAnimationSet = mi.mDefaultAnimationSet end)
+      local okO = pcall(function() six.mAnimationOverrideComponent:AddOverrideAnimationSlots(SIXP.set, OVR_PRIO_LOCOMOTION) end)
+      ra = "Моно (" .. cname(ni) .. ") + набор Шестой " .. (okO and "да" or "нет")
+    end)
+  end
+  local okP = pcall(function() c:Possess(six) end)
+  local w = sixpWire(c, six)
+  pcall(avGameFocus, c)
+  pcall(avNativeBind, c)
+  local pn = "?"; pcall(function() pn = cname(c.Pawn) end)
+  local r = string.format("Шестая у второго игрока: Possess %s, пешка контроллера %s, анимация %s, связи %s", okP and "ok" or "ошибка", pn, ra, w)
+  log("опыт Шестая-игрок: %s", r)
+  return r
 end
 function earlyTick()
   if not EARLY_P2 then return end

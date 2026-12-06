@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.10"
+local VERSION = "v7.11"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13806,6 +13806,21 @@ function orlTick()
     log("эстафета приказа: %s — до точки %.1f м — бежит игрок 2", nm, d / 100)
   end
   if r.stage == "run" then
+    -- v7.11: взять Шестую сразу (раз в 5 кадров), не дожидаясь общего такта и причин «занята» — ИИ уже бежит к точке,
+    -- каждая секунда ожидания — бег ИИ вместо игрока (журнал v7.10: 6 с между решением и взятием)
+    if not SIXP.on then
+      local c = sixpPC2()
+      local ready, nr = sixPlayerReady(S.six)
+      local air = false; pcall(function() local m = S.six.CharacterMovement.MovementMode; air = (m == 3 or m == 6) end)
+      local why = (not valid(c) and "нет второго игрока") or (not ready and nr) or (air and "в прыжке/на уступе") or nil
+      if why then
+        if r.waitSaid ~= why then r.waitSaid = why; log("эстафета приказа: %s — взять пока нельзя: %s", nm, why) end
+      elseif orlDetach(r) then
+        r.waitSaid = nil
+        sixPlayerTake(c, S.six)
+        log("эстафета приказа: %s — Шестая у игрока 2 через %.1f с после приказа", nm, (S.frames - r.at) / 30)
+      else r.stage = "ai" end
+    end
     if d < (r.best or d) - 50 then r.best = d; r.bestAt = S.frames end
     if d <= ORL_ARRIVE then orlHandToAi(r, string.format("у точки (%.0f см)", d)); return end
     if S.frames - (r.bestAt or S.frames) > ORL_GIVEUP_S * 30 then orlHandToAi(r, string.format("за %d с не приблизилась (%.0f см)", ORL_GIVEUP_S, d)); return end

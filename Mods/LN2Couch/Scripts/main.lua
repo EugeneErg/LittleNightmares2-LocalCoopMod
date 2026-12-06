@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.60"
+local VERSION = "v7.61"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14167,6 +14167,16 @@ function orlAdopt(o, src)
   local spc = nil; pcall(function() spc = o.mSmartPoint end)
   if not valid(spc) then log("эстафета приказа: приказ без точки (%s) — делает ИИ", src); return end
   local nm = "?"; pcall(function() nm = spc:GetOuter():GetFName():ToString() end)
+  -- v7.61: ЛЮК НА ЧЕРДАК ВЕДУТ ИГРОКИ (v7.59). Журнал v7.60 19:56:00: игра дала Шестой приказ «к точке» особого места
+  -- (HoistPlayerInteraction_CabinLivingRoom_2) — эстафета у точки отдала её ИИ, ИИ встал в FloorIdle и ждал
+  -- сценария (зоны SixJumpsUp / HelpSixVolume): Шестая стояла — ни ИИ, ни игрок. Теперь такой приказ сразу засчитан
+  -- (статус 4), точка места выключена — сцену делают игроки (hatchPlayersTick), Шестая остаётся у игрока 2
+  if HATCH_PLAYERS and SIX_PLAYER and nm:find("CabinLivingRoom") then
+    local rs = nil; pcall(function() rs = orlNative(string.format("status %X 4", addrOf(o))) end)
+    pcall(function() spc:SetEnabled(false) end)
+    log("эстафета приказа: %s — особое место (люк) ведут игроки: приказ засчитан (%s), точка выключена", nm, tostring(rs))
+    return
+  end
   local h = orlHolderOf(o)
   if not valid(h) then
     -- v7.10: разбор — сколько держателей вообще и чего они ждут (проверка, что поиск видит их)
@@ -20321,6 +20331,7 @@ function sixPlayerTick()
   local need = nil; pcall(function() need = sixNeeded() end)
   -- из причин «нужна» — только сюжетные (приказ сценария, особая подсадка, сцена у точки); остальные — про клона
   if need and not (need:find("^приказ") or need:find("^особая подсадка") or need:find("^сцена у точки")) then need = nil end
+  if HATCH_PLAYERS and need and need:find("особая подсадка") then need = nil end   -- v7.61: люк ведут игроки
   -- v7.05: решение «бежит игрок 2» — по самому приказу (ORDR.cur), а не по причине «нужна»: журнал 11:41 —
   -- SP_SixPeekCorner считался «справятся игроки» (sixNeeded молчит), а держал её sixBusyNow («приказ …»)
   local runs = false
@@ -20395,6 +20406,8 @@ function sixPlayerTick()
   if runs and busy and busy:find("^приказ") then busy = nil end
   -- v7.08: ИИ идёт к точке приказа (GoUseSmartPointAction / ProcessScriptedOrder…) — это и забираем у него
   if (orlRunning() or freed) and busy and (busy:find("GoUseSmartPoint") or busy:find("ProcessScriptedOrder") or busy:find("^приказ")) then busy = nil end
+  -- v7.61: люк ведут игроки — «особая подсадка» больше не повод ждать
+  if HATCH_PLAYERS and busy and busy:find("особая подсадка") then busy = nil end
   local ready, notReady = sixPlayerReady(six)
   local why = need or busy or (not ready and notReady) or nil
   if why then

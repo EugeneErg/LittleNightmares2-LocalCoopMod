@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.02"
+local VERSION = "v8.03"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3101,7 +3101,24 @@ function sixCrankDriveTick()
   if SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
     pcall(function()
       local li = S.six.PlayerLeverGrabInterface
-      if (li.mGrabbingState or 0) >= 2 then local h = li.mGrabbedGrabHelper; if valid(h) then local o = h:GetOwner(); if valid(o) and o.mAITargetProgress ~= nil then cr = o end end end
+      if (li.mGrabbingState or 0) >= 2 then
+        local h = li.mGrabbedGrabHelper
+        if valid(h) then
+          -- v8.03: хват — у рукоятки (BP_Carryable_CrankHandle_C, у неё тоже есть mAITargetProgress — PuzzleCarryableActor),
+          -- а крутится ворот, к которому она прицеплена (журнал 00:36:42: v8.02 вёл цель рукоятки — ворот стоял)
+          local o = h:GetOwner()
+          local isCrank = false; pcall(function() isCrank = o.mAngleRange ~= nil and o.mAngleRange.Max ~= nil end)
+          if not isCrank then pcall(function() local par = o:GetAttachParentActor(); if valid(par) then o = par end end) end
+          isCrank = false; pcall(function() isCrank = o.mAngleRange ~= nil and o.mAngleRange.Max ~= nil end)
+          if not isCrank then
+            local l = S.six:K2_GetActorLocation(); local bd = 400
+            for _, a in ipairs(FindAllOf("PuzzleCrankActor") or {}) do
+              pcall(function() local al = a:K2_GetActorLocation(); local d = math.sqrt((al.X - l.X)^2 + (al.Y - l.Y)^2 + (al.Z - l.Z)^2); if d < bd then bd, o = d, a; isCrank = true end end)
+            end
+          end
+          if isCrank and valid(o) then cr = o end
+        end
+      end
     end)
   end
   if not valid(cr) then
@@ -3126,6 +3143,7 @@ function sixCrankDriveTick()
   local lx, ly = 0, 0
   pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
   if lx * lx + ly * ly < 0.16 then CRK2.ang = nil; return end
+  if not CRK2.saidStick then CRK2.saidStick = true; log("ворот (Шестая-игрок): стик игрока 2 (%.2f, %.2f) — веду", lx, ly) end
   local a = math.atan(ly, lx)
   if CRK2.ang then
     local d = a - CRK2.ang

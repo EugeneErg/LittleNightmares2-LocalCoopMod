@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.58"
+local VERSION = "v7.59"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8114,6 +8114,136 @@ function monoSupportTick()
       msStop(S.mono); pcall(function() S.pc1:SetIgnoreMoveInput(false) end)
       log("  подсадка закончилась: Шестая поднялась максимум на %.0f см", (MS.peak or z) - MS.z0)
       MS.state = nil; MS.peak = nil; S.msLift = nil; msLock(MS.lockPC, false); MS.lockPC = nil
+    end
+  end
+end
+-- v7.59: ЛЮК НА ЧЕРДАК — ДЛЯ ЛЮБОГО ИЗ ГЕРОЕВ (кооператив, Шестая у игрока 2). Разбор (v7.58): у места
+-- HoistPlayerInteraction_CabinLivingRoom умная точка ведёт Шестую-ИИ по шагам FloorIdle → JumpToHandle
+-- (ANIM_Six_SixHangFallJump, NoMovement; сценарий зовёт у люка SixGrabs) → IdleWait (ANIM_Six_SixHangFallIdle, вис)
+-- → SixFall (состояние AtticHoistFall «к мальчику»; сценарий зовёт SixFalls_OpenHatch — люк с лестницей падает) →
+-- стойка подсадки. Шаги двигает сценарий уровня: SixJumpQueued (зона SixJumpsUp) и SixFallQueued (HelpSixVolume —
+-- напарник подошёл под висящую). Скелет у героев общий (пользователь прав, v7.58 я ошибся) — те же анимации
+-- играем любому герою. Игроки: герой у места под ручкой (до 1,2 м) жмёт прыжок (A) — прыгает и виснет на ручке
+-- (сам люк — SixGrabs); другой герой подходит под него (до 1,5 м) — висящий падает вместе с ручкой, люк открывается
+-- (SixFalls_OpenHatch, через 1,5 с OpenHatch — лестница, ключ «люк открыт»). Висящий жмёт прыжок или B — спрыгнул
+HATCH_PLAYERS = true
+HT = HT or { state = nil }
+HT_ANIM_PATH = {
+  jump = "/Game/Characters/Six/Animations/ANIM_Six_SixHangFallJump.ANIM_Six_SixHangFallJump",
+  hang = "/Game/Characters/Six/Animations/ANIM_Six_SixHangFallIdle.ANIM_Six_SixHangFallIdle",
+  fall = "/Game/Characters/Six/Animations/ANIM_Six_TrappedInCabin_HangFallDown.ANIM_Six_TrappedInCabin_HangFallDown",
+  react = "/Game/Characters/Player/Animations/ANIM_Player_ReactSixFall.ANIM_Player_ReactSixFall",
+}
+function htAnim(k)
+  HT.anims = HT.anims or {}
+  local a = HT.anims[k]; if a and valid(a) then return a end
+  local path = HT_ANIM_PATH[k]
+  pcall(function() a = StaticFindObject(path) end)
+  if not valid(a) then pcall(function() a = LoadAsset(path) end) end
+  if valid(a) then HT.anims[k] = a; return a end
+  return nil
+end
+function htPad(who)
+  local sl = nil
+  if who == "Моно" then sl = 0 else pcall(function() sl = pickP2Slot() end) end
+  local st = sl and PADS.slots[sl]
+  local A, B = false, false
+  if st then local bt = st.buttons or 0; A = (bt // 0x1000) % 2 == 1; B = (bt // 0x2000) % 2 == 1 end
+  if who == "Моно" then
+    A = A or isDown(S.pc1, "Gamepad_FaceButton_Bottom") or isDown(S.pc1, "SpaceBar") or false
+    B = B or isDown(S.pc1, "Gamepad_FaceButton_Right") or false
+  end
+  return A, B
+end
+function htPlace()
+  if HT.o and valid(HT.o) and valid(HT.sp) then return HT.o end
+  HT.o, HT.sp = nil, nil
+  for _, o in ipairs(FindAllOf("HoistPlayerInteraction_CabinLivingRoom_C") or {}) do
+    if valid(o) then
+      local sp = nil; pcall(function() sp = o.SmartPoint end)
+      if valid(sp) then HT.o, HT.sp = o, sp end
+    end
+  end
+  return HT.o
+end
+function hatchPlayersTick()
+  if not (HATCH_PLAYERS and SIX_PLAYER and S.coop and valid(S.mono) and valid(S.six)) then return end
+  if not HT.state and not (SIXP and SIXP.on) then return end
+  if not HT.state and S.frames % 3 ~= 0 then return end
+  local o = htPlace(); if not o then return end
+  local oa = addrOf(o)
+  if not HT.state and SHDONE and SHDONE[oa] then return end
+  local spot, yaw = nil, 0
+  pcall(function() spot = HT.sp:K2_GetComponentLocation(); yaw = HT.sp:K2_GetComponentRotation().Yaw end)
+  if not spot then return end
+  local heroes = { { who = "Моно", p = S.mono, pc = S.pc1 }, { who = "Шестая", p = S.six, pc = SIXP.pc } }
+  local function near(p, r)
+    local l = nil; pcall(function() l = p:K2_GetActorLocation() end)
+    if not l then return false, 1e9 end
+    local d = math.sqrt((l.X - spot.X)^2 + (l.Y - spot.Y)^2)
+    return d < r and math.abs(l.Z - spot.Z) < 150, d
+  end
+  for _, h in ipairs(heroes) do local a = htPad(h.who); h.a = a; h.aEdge = a and not HT["a" .. h.who]; HT["a" .. h.who] = a end
+  if HT.state == nil then
+    for _, h in ipairs(heroes) do
+      local ok = near(h.p, 120)
+      local grounded = false; pcall(function() grounded = h.p.CharacterMovement.MovementMode == 1 or h.p.CharacterMovement.MovementMode == 3 end)
+      if ok and h.aEdge and grounded then
+        local a = htAnim("jump")
+        if not a then if not HT.noAnim then HT.noAnim = true; log("люк (игроки): анимации прыжка к ручке нет в памяти") end; return end
+        HT.h = h; HT.other = (h.who == "Моно") and heroes[2] or heroes[1]
+        msLock(h.pc, true)
+        pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
+        pcall(function() local l = h.p:K2_GetActorLocation(); h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = l.Z }, { Pitch = 0, Yaw = yaw, Roll = 0 }, false, {}, true) end)
+        local okA = msOverride(h.p, a, 1, false)
+        local len = 1.0; pcall(function() len = a:GetPlayLength() end)
+        HT.state = "jump"; HT.at = S.frames; HT.len = math.max(10, math.floor(len * 30) - 4)
+        pcall(function() FindFirstOf("BP_AtticHatchAndLadder_C"):SixGrabs() end)
+        log("люк (игроки): %s прыгает и виснет на ручке (анимация %s %s, %.1f с)", h.who, animName(a), okA and "ok" or "ошибка", len)
+        return
+      end
+    end
+    return
+  end
+  local h, ot = HT.h, HT.other
+  if not (valid(h.p) and valid(ot.p)) then HT.state = nil; return end
+  local function finish(why)
+    msStop(h.p); msLock(h.pc, false); log("люк (игроки): %s", why); HT.state = nil; HT.h = nil; HT.other = nil
+  end
+  if HT.state == "jump" then
+    if S.frames - HT.at >= HT.len then
+      local okH = msOverride(h.p, htAnim("hang"), 1, true)
+      HT.state = "hang"; HT.at = S.frames
+      log("люк (игроки): %s висит на ручке (%s) — второй герой, подойди под него", h.who, okH and "ok" or "ошибка")
+    end
+    return
+  end
+  if HT.state == "hang" then
+    local _, bb = htPad(h.who)
+    if (h.aEdge or bb) and S.frames - HT.at > 10 then finish(h.who .. " спрыгнул с ручки"); return end
+    local okN, dO = near(ot.p, 150)
+    if okN then
+      local fa = htAnim("fall")
+      local okF = fa and msOverride(h.p, fa, 1, false) or false
+      pcall(function() FindFirstOf("BP_AtticHatchAndLadder_C"):SixFalls_OpenHatch() end)
+      local ra = htAnim("react")
+      if ra then msOverride(ot.p, ra, 1, false) end
+      local flen = 1.6; pcall(function() flen = fa:GetPlayLength() end)
+      HT.state = "fall"; HT.at = S.frames; HT.len = math.max(20, math.floor(flen * 30))
+      log("люк (игроки): %s подошёл (%.0f см) — %s падает с ручкой, люк открывается (падение %s)", ot.who, dO, h.who, okF and "ok" or "нет анимации")
+    end
+    return
+  end
+  if HT.state == "fall" then
+    if S.frames - HT.at == 45 then
+      pcall(function() FindFirstOf("BP_AtticHatchAndLadder_C"):OpenHatch() end)
+      pcall(function() HT.sp:SetEnabled(false) end)
+      shMarkDone(o, oa)
+      log("люк (игроки): люк открыт, лестница опущена — место отработано")
+    end
+    if S.frames - HT.at >= math.max(HT.len, 50) then
+      msStop(ot.p)
+      finish(h.who .. " поднялся после падения — управление снова у игрока")
     end
   end
 end
@@ -20203,7 +20333,7 @@ function sixPlayerTick()
   -- сценарий. Раньше specialHoistWhy спрашивали только в режиме клона — Шестая под игроком сцену не начинала.
   -- Теперь: Моно и Шестая оба у места (Моно — как у клона, Шестая ближе 6 м) и оно не отработано — сцену играет её ИИ,
   -- отработано — снова у игрока 2
-  if not need and SIX_PLAYER then
+  if not need and SIX_PLAYER and not HATCH_PLAYERS then
     local w = nil
     pcall(function()
       local sw = specialHoistWhy()
@@ -21583,7 +21713,7 @@ local function Tick()
       -- игры «напарник», и в одиночку он тащил ящик с силой Шестой (0.2)
       if S.frames % 5 == 0 then pcall(dragDynTick); DRAGM.on = true end
       if S.frames % 10 == 0 then pcall(dragRecon) end
-    elseif SIX_PLAYER and SIXP and (SIXP.on or SIXP.support or SIXP.ins) and valid(S.six) then
+    elseif SIX_PLAYER and SIXP and (SIXP.on or SIXP.support or SIXP.ins or (HT and HT.state)) and valid(S.six) then
       -- v7.56: ШЕСТАЯ ИГРОКА 2 — те же системы «на двоих», что у клона: подсадка/поддержка Моно, ловля, тяжёлые ящики
       -- только вдвоём. Раньше этот режим попадал в ветку «до клона» (P2early), где только экран: Шестая одна тянула
       -- чемодан, подсадки не было. Экран — как там
@@ -21596,6 +21726,7 @@ local function Tick()
       end
       if S.frames % 5 == 0 then pcall(dragDynTick); DRAGM.on = true end
       pcall(sixPlayerCrankDiag)
+      if not S.paused then local okH, eH = pcall(hatchPlayersTick); if not okH and not S.htErr then S.htErr = true; log("люк (игроки): ошибка %s", tostring(eH)) end end
       if not S.paused then local okI, eI = pcall(sixPlayerInsertTick); if not okI and not S.spiErr then S.spiErr = true; log("Шестая-игрок: вставка — ошибка %s", tostring(eI)) end end
       if not S.paused then local okS, eS = pcall(sixPlayerSupportTick); if not okS and not S.spsErr then S.spsErr = true; log("Шестая-игрок: поддержка — ошибка %s", tostring(eS)) end end
     elseif P2early() then

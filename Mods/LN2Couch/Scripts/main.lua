@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.25"
+local VERSION = "v7.26"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13669,6 +13669,7 @@ end
 -- holder.mOrder → O: дальше латентный ждёт настоящий итог. Приказы ловим в момент выдачи (перехват AISmartPointOrder).
 ORL = ORL or { cur = nil, hooked = false }
 ORL_ARRIVE = 180
+ORL_ARRIVE_DESPAWN = 450   -- v7.26: точка исчезновения Шестой — её доигрывает ИИ, если игрок 2 подошёл на 4.5 м
 ORL_GIVEUP_S = nil   -- v7.21: не сдаёмся — сюжет у точки не начинается, пока игрок 2 не добежал сам (решение пользователя)
 -- v7.18: действие у точки кончилось, Шестая уходит от неё — дальше её ведёт игрок 2 (сцена знакомства: дверь топором →
 -- реакция у SP_SixHang → убегает вверх по лестнице, всё под тем же приказом в статусе 3)
@@ -14061,15 +14062,22 @@ function spCurStep(usep)
   if valid(once) then pcall(function() step = once.mSPOrder end) end
   return valid(step) and step or nil
 end
+-- v7.26: журнал v7.25 15:36:23 — шаг ComeOut (AIScriptedAnimOrder_11) замечен, но не отдан (до 15:36:47, 24 с бега у ИИ).
+-- Сравнение теперь по имени объекта шага (не по адресу), следующая точка — из данных или из самой точки; причина «нет» — в журнал
 function spIsExitStep(sp, step, key)
   local entries = {}; pcall(function() entries = spdbArr(sp.mOrders) end)
-  if #entries == 0 then return false end
+  if #entries == 0 then return false, "у точки нет шагов" end
   local last = nil; pcall(function() last = entries[#entries].mOrder end)
-  if not (valid(last) and addrOf(last) == addrOf(step)) then return false end
+  local ln, sn = "?", "?"
+  pcall(function() ln = last:GetFName():ToString() end); pcall(function() sn = step:GetFName():ToString() end)
+  if ln ~= sn then return false, "не последний шаг (последний " .. ln .. ")" end
   local data = SPCAT.t and key and SPCAT.t[key]
-  if not (data and data.next) then return false end
+  local hasNext = data and data.next
+  if not hasNext then pcall(function() local v = spdbStr(sp.mNextPointActorSoftPtr); if v and v ~= "" and v ~= "nil" and not v:find("None") then hasNext = v end end) end
+  if not hasNext then return false, "нет следующей точки" end
   local c, w = spStepGeneral(step)
-  return c == "сюжет" and w == "анимация сама двигает"
+  if not (c == "сюжет" and w == "анимация сама двигает") then return false, "шаг не двигает (" .. tostring(w) .. ")" end
+  return true
 end
 -- свободная точка: Шестая у игрока 2, приказ (если есть) засчитан выполненным
 function spFreeTake(why)
@@ -14117,7 +14125,9 @@ function spChainTick()
     if step then
       local sn = "?"; pcall(function() sn = step:GetFName():ToString() end)
       if sn ~= SPCAT.stepSaid then SPCAT.stepSaid = sn; local an = "-"; pcall(function() an = step.Animation:GetFName():ToString() end); log("ИИ Шестой: шаг %s точки %s (%s)", sn, tostring(k), an) end
-      if spIsExitStep(sp, step, k) then
+      local isExit, notWhy = spIsExitStep(sp, step, k)
+      if not isExit and SPCAT.exitSaid ~= sn then SPCAT.exitSaid = sn; log("ИИ Шестой: шаг %s — не выход: %s", sn, tostring(notWhy)) end
+      if isExit then
         local ok, w = spFreeTake("шаг-выход")
         if ok then
           local r = ORL.cur
@@ -14255,7 +14265,15 @@ function orlTick()
       else r.stage = "ai" end
     end
     if d < (r.best or d) - 50 then r.best = d; r.bestAt = S.frames end
-    if d <= ORL_ARRIVE then orlHandToAi(r, string.format("у точки (%.0f см)", d)); return end
+    -- v7.26: до точки — в журнал раз в 3 с (знать, где игрок 2 остановился)
+    if not r.distAt or S.frames - r.distAt >= 90 then r.distAt = S.frames; log("эстафета: до точки %s %.0f см (ближе всего %.0f)", r.name, d, r.best or d) end
+    -- точка, где Шестая исчезает (DespawnSelf: её путь игры кончается, дальше её ставит спаунер), часто за проходом
+    -- «только для Моно» (знакомство: SP_SixRunsUpTheStairs в 1.7 м за щелью BP_SqueezeGap3, PawnTypes=2) — ИИ доигрывает
+    -- с ORL_ARRIVE_DESPAWN
+    local arrive = ORL_ARRIVE
+    if r.despawn == nil then r.despawn = false; local lsp = orlLiveSp(r); if lsp then pcall(function() for _, e in ipairs(spdbArr(lsp.mOrders) or {}) do local m = nil; pcall(function() m = e.mOrder end); if valid(m) and cname(m) == "DespawnSelf_C" then r.despawn = true end end end) end end
+    if r.despawn then arrive = ORL_ARRIVE_DESPAWN end
+    if d <= arrive then orlHandToAi(r, string.format("у точки (%.0f см%s)", d, r.despawn and ", точка исчезновения" or "")); return end
     if ORL_GIVEUP_S and S.frames - (r.bestAt or S.frames) > ORL_GIVEUP_S * 30 then orlHandToAi(r, string.format("за %d с не приблизилась (%.0f см)", ORL_GIVEUP_S, d)); return end
   end
 end

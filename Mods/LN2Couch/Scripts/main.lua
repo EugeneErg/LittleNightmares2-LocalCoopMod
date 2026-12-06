@@ -13672,6 +13672,10 @@ ORL_ARRIVE = 180
 ORL_GIVEUP_S = 20
 -- v7.18: действие у точки кончилось, Шестая уходит от неё — дальше её ведёт игрок 2 (сцена знакомства: дверь топором →
 -- реакция у SP_SixHang → убегает вверх по лестнице, всё под тем же приказом в статусе 3)
+-- v7.19: ВЫКЛЮЧЕНО. Журнал 13:27–13:28: в запертой комнате ДО знакомства Шестая под тем же SP_SixHang
+-- (UseSmartPointAction) отошла от точки на 309 см (ближе всего 42) — правило забрало её раньше времени. Расстояние —
+-- не признак конца действия; решать по данным точки (smartpoints_db: mOrders, mNextPointActor) и поведению ИИ.
+ORL_LEAVE_ON = false
 ORL_LEAVE = 300        -- дальше этого от точки
 ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была ближе всего за время у точки
 function orlNative(cmd)
@@ -13895,7 +13899,7 @@ function orlTick()
   if r.stage == "ai" then
     if st == 4 or st == 5 then orlEnd(r, "итог %s через %.1f с", st == 4 and "выполнен" or "прерван", (S.frames - r.at) / 30); return end
     -- v7.18: ИИ у точки сделал своё и уводит Шестую от неё — забрать игроку 2 (точка — место действия, не путь)
-    if not SIXP.on and st == 3 and not r.aiOnly then
+    if ORL_LEAVE_ON and not SIXP.on and st == 3 and not r.aiOnly then
       local d = orlDist(r)
       if d then
         if not r.aiMin or d < r.aiMin then r.aiMin = d end

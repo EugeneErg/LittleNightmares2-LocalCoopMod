@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.24"
+local VERSION = "v7.25"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14035,7 +14035,7 @@ function spFollowChain(fromKey, why)
 end
 -- ИИ Шестой ведёт её к точке / у точки: какая точка и какое поведение (только читаем свежие ссылки)
 function sixAiPoint()
-  local sp, act = nil, nil
+  local sp, act, usep = nil, nil, nil
   pcall(function()
     local rs = runningStatus()
     for _, p in ipairs(sixPatternsG()) do
@@ -14044,12 +14044,32 @@ function sixAiPoint()
         local ok, stt = pcall(function() return p:GetStatus() end)
         if ok and stt == rs then
           local x = nil; pcall(function() x = p.mSmartPoint end)
-          if valid(x) then sp, act = x, cn; if cn ~= "GoUseSmartPointAction" then break end end
+          if valid(x) then sp, act = x, cn; if cn == "UseSmartPointAction" then usep = p end; if cn ~= "GoUseSmartPointAction" then break end end
         end
       end
     end
   end)
-  return sp, act
+  return sp, act, usep
+end
+-- v7.25: ТЕКУЩИЙ ШАГ точки. Запись sw1 (15:30): UseSmartPointAction.mLastPattern — UseSmartPointOnceAction, его
+-- mSPOrder — приказ шага (AIScriptedAnimOrder_N = запись mOrders точки). Шаг-выход: ПОСЛЕДНИЙ шаг точки, у которой
+-- есть следующая, и его анимация сама двигает Шестую (знакомство: ComeOut — 15 с бега из комнаты к SP_WaitInStairs;
+-- морг: ShockReactL → SixBlocksMorgueDoor). Это путь к следующей точке — его ведёт игрок 2.
+function spCurStep(usep)
+  local once, step = nil, nil
+  pcall(function() once = usep.mLastPattern end)
+  if valid(once) then pcall(function() step = once.mSPOrder end) end
+  return valid(step) and step or nil
+end
+function spIsExitStep(sp, step, key)
+  local entries = {}; pcall(function() entries = spdbArr(sp.mOrders) end)
+  if #entries == 0 then return false end
+  local last = nil; pcall(function() last = entries[#entries].mOrder end)
+  if not (valid(last) and addrOf(last) == addrOf(step)) then return false end
+  local data = SPCAT.t and key and SPCAT.t[key]
+  if not (data and data.next) then return false end
+  local c, w = spStepGeneral(step)
+  return c == "сюжет" and w == "анимация сама двигает"
 end
 -- свободная точка: Шестая у игрока 2, приказ (если есть) засчитан выполненным
 function spFreeTake(why)
@@ -14088,9 +14108,27 @@ function sixPlayerCall(second)
 end
 function spChainTick()
   if not (SIX_PLAYER and valid(S.six)) or SIXP.on then SPCAT.aiKey = nil; return end
-  local sp, act = sixAiPoint()
+  local sp, act, usep = sixAiPoint()
   if not sp then SPCAT.aiKey = nil; return end
   local c, why, k = spCat(sp)
+  -- шаг-выход сюжетной точки: дальше — путь к следующей точке, его ведёт игрок 2
+  if not spFree(c) and usep then
+    local step = spCurStep(usep)
+    if step then
+      local sn = "?"; pcall(function() sn = step:GetFName():ToString() end)
+      if sn ~= SPCAT.stepSaid then SPCAT.stepSaid = sn; local an = "-"; pcall(function() an = step.Animation:GetFName():ToString() end); log("ИИ Шестой: шаг %s точки %s (%s)", sn, tostring(k), an) end
+      if spIsExitStep(sp, step, k) then
+        local ok, w = spFreeTake("шаг-выход")
+        if ok then
+          local r = ORL.cur
+          if r then ORL.freed = ORL.freed or {}; if r.oa then ORL.freed[r.oa] = S.frames end; orlEnd(r, "шаг-выход %s — путь к следующей точке у игрока 2", sn) end
+          log("цепочка точек: %s — последний шаг %s уводит её к следующей точке: Шестая у игрока 2", tostring(k), sn)
+          pcall(spFollowChain, k, "шаг-выход")
+        elseif SPCAT.waitSaid ~= w then SPCAT.waitSaid = w; log("цепочка точек: шаг-выход %s, взять пока нельзя: %s", sn, w) end
+        return
+      end
+    end
+  end
   if k ~= SPCAT.aiKey then SPCAT.aiKey = k; log("ИИ Шестой: %s у точки %s — %s (%s)", act == "GoUseSmartPointAction" and "идёт" or "действует", tostring(k), c, tostring(why)) end
   if ORL.cur and ORL.cur.spa == addrOf(sp) then return end   -- этим занимается эстафета приказа
   if spFree(c) then

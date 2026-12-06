@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.13"
+local VERSION = "v7.14"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13811,21 +13811,41 @@ function orlTick()
     if not SIXP.on then
       local c = sixpPC2()
       local ready, nr = sixPlayerReady(S.six)
-      -- падение (режим 3) не мешает — игрок сам приземлится; ждём только уступ/лазание ИИ (режим 6)
-      local air = false; pcall(function() air = (S.six.CharacterMovement.MovementMode == 6) end)
-      local why = (not valid(c) and "нет второго игрока") or (not ready and nr) or (air and "на уступе") or nil
+      -- v7.14: журнал v7.13 12:45:44 — Шестая в режиме 6 (уступ/лазание) уже в момент приказа и всё время, пока ИИ
+      -- ведёт её по лестнице к углу: ожидание «на уступе» = весь путь у ИИ. Не ждём ничего, кроме готовности; что
+      -- происходит со взятой на уступе Шестой — записываем (orlWatch) раз в 0.5 с 10 с
+      local why = (not valid(c) and "нет второго игрока") or (not ready and nr) or nil
       if why then
         if r.waitSaid ~= why then r.waitSaid = why; log("эстафета приказа: %s — взять пока нельзя: %s", nm, why) end
       elseif orlDetach(r) then
         r.waitSaid = nil
+        local m0 = "?"; pcall(function() m0 = tostring(S.six.CharacterMovement.MovementMode) end)
         sixPlayerTake(c, S.six)
-        log("эстафета приказа: %s — Шестая у игрока 2 через %.1f с после приказа", nm, (S.frames - r.at) / 30)
+        log("эстафета приказа: %s — Шестая у игрока 2 через %.1f с после приказа (режим движения при взятии %s)", nm, (S.frames - r.at) / 30, m0)
+        ORL.watch = { untilF = S.frames + 300, nextF = S.frames }
       else r.stage = "ai" end
     end
     if d < (r.best or d) - 50 then r.best = d; r.bestAt = S.frames end
     if d <= ORL_ARRIVE then orlHandToAi(r, string.format("у точки (%.0f см)", d)); return end
     if S.frames - (r.bestAt or S.frames) > ORL_GIVEUP_S * 30 then orlHandToAi(r, string.format("за %d с не приблизилась (%.0f см)", ORL_GIVEUP_S, d)); return end
   end
+end
+-- v7.14: запись после взятия: что с Шестой (режим, уступ, место, скорость, ввод игрока 2, чей контроллер)
+function orlWatch()
+  local w = ORL.watch
+  if not w or S.frames > w.untilF then ORL.watch = nil; return end
+  if S.frames < w.nextF then return end
+  w.nextF = S.frames + 15
+  local t = {}
+  pcall(function() t[#t + 1] = "режим " .. tostring(S.six.CharacterMovement.MovementMode) end)
+  pcall(function() local l = S.six:K2_GetActorLocation(); t[#t + 1] = string.format("место (%.0f,%.0f,%.0f)", l.X, l.Y, l.Z) end)
+  pcall(function() local v = S.six:GetVelocity(); t[#t + 1] = string.format("скорость %.0f/%.0f", math.sqrt(v.X * v.X + v.Y * v.Y), v.Z) end)
+  pcall(function() local c = S.six.Controller; t[#t + 1] = "контр " .. cname(c) end)
+  pcall(function() local v = SIXP.pc:GetInputAnalogKeyState(key("Gamepad_LeftX")); local v2 = SIXP.pc:GetInputAnalogKeyState(key("Gamepad_LeftY")); t[#t + 1] = string.format("стик игрока 2 (%.2f,%.2f)", v, v2) end)
+  pcall(function() local x = S.six.LedgeGrabComponent; if valid(x) then t[#t + 1] = "уступ " .. tostring(x.mGrabbingState) end end)
+  pcall(function() t[#t + 1] = "анимация " .. cname(sixpAnimOf(S.six)) end)
+  if ORL.cur then pcall(function() t[#t + 1] = string.format("до точки %.0f см", orlDist(ORL.cur) or -1) end) end
+  log("эстафета (после взятия): %s", table.concat(t, " | "))
 end
 -- для sixPlayerTick: «бежит игрок 2» (не отдавать ИИ из-за этого приказа) / «у ИИ до итога» (не брать)
 function orlRunning() return ORL.cur and ORL.cur.stage == "run" end
@@ -18698,6 +18718,7 @@ function sixPlayerTick()
   pcall(orlHook)
   if not ORL.cur and ORDR and ORDR.cur and valid(ORDR.cur.o) then pcall(orlAdopt, ORDR.cur.o, "ИИ уже исполняет") end
   if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); ORL.cur = nil end end
+  pcall(orlWatch)
   if SIXP.on and SIXP.six ~= addrOf(six) then SIXP.on = false; SIXP.ovrFor = nil; SIXP.loco = nil; SIXP.ucry = nil; SIXP.set = nil; log("Шестая — второй игрок: новая Шестая (уровень/возрождение) — возьму заново") end
   if S.frames % 15 ~= 4 then return end
   local c = sixpPC2()

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.07"
+local VERSION = "v8.08"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3096,29 +3096,33 @@ end
 -- mAngleRange = −360…360° (положение 0…1 = 720°): один круг стиком = 0,5 — как шаг ИИ. Пока Шестую ведёт игрок 2 и
 -- она держит ворот, цель ведёт стик игрока 2 (круговое движение), отпустила — поля ворота как были
 CRK2 = CRK2 or {}
+-- v8.08: ВОРОТ — СТИК ОТНОСИТЕЛЬНО КАМЕРЫ, КАК У ИГРОКА. Пользователь (v8.07): крутит, но 1) стоя слева — по часовой
+-- стиком, а ворот против; 2) не кручу — ворот сам уходит к началу, а должен стоять; 3) трясётся.
+-- Данные (мост bk35): ось ворота — его «вперёд» (1,0,0); места героя спереди/сзади (Y 2159 / 2279); mIdleBehaviour = 2
+-- (ECrankDirection::CClockwise — без ввода ворот раскручивается сам, mUnwindingMovementParams MaxSpeed 200), у Моно
+-- mPlayerMovementParams MaxSpeed 200 (°/с) → 200/720 ≈ 0,28 положения в секунду.
+-- Теперь: 1) ввод — стик в плоскости экрана игрока 2 (вправо — вправо камеры, вверх — вверх камеры), сравнивается с
+-- направлением, куда идёт точка хвата при повороте (касательная к кругу вокруг оси); какое направление касательной
+-- «вперёд» — мод узнаёт сам по первому сдвигу (точка хвата до/после); 2) пока держит — mIdleBehaviour = Stay (0),
+-- отпустила — как было (ворот раскрутится, как в игре); 3) движение — InterpolateProgressOverTime (плавно, кадрами игры)
 function sixCrankDriveTick()
-  local cr = nil
+  local function v3(x, y, z) return { X = x, Y = y, Z = z } end
+  local function vsub(a, b) return v3(a.X - b.X, a.Y - b.Y, a.Z - b.Z) end
+  local function vdot(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
+  local function vcross(a, b) return v3(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X) end
+  local function vlen(a) return math.sqrt(vdot(a, a)) end
+  local cr, hp = nil, nil
   if SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
     pcall(function()
       local li = S.six.PlayerLeverGrabInterface
       if (li.mGrabbingState or 0) >= 2 then
         local h = li.mGrabbedGrabHelper
         if valid(h) then
-          -- v8.03: хват — у рукоятки (BP_Carryable_CrankHandle_C, у неё тоже есть mAITargetProgress — PuzzleCarryableActor),
-          -- а крутится ворот, к которому она прицеплена (журнал 00:36:42: v8.02 вёл цель рукоятки — ворот стоял)
-          -- v8.04: «есть поле» в UE4SS не проверить (нет поля — TrivialObject, не nil: мост bk27) — проверяем класс
           local o = h:GetOwner()
           local ccls = StaticFindObject("/Script/Helios.PuzzleCrankActor")
           local function isC(x) local r = false; pcall(function() r = x:IsA(ccls) end); return r end
           if not isC(o) then pcall(function() local par = o:GetAttachParentActor(); if valid(par) then o = par end end) end
-          local isCrank = isC(o)
-          if not isCrank then
-            local l = S.six:K2_GetActorLocation(); local bd = 400
-            for _, a in ipairs(FindAllOf("PuzzleCrankActor") or {}) do
-              pcall(function() local al = a:K2_GetActorLocation(); local d = math.sqrt((al.X - l.X)^2 + (al.Y - l.Y)^2 + (al.Z - l.Z)^2); if d < bd then bd, o = d, a; isCrank = true end end)
-            end
-          end
-          if isCrank and valid(o) then cr = o end
+          if isC(o) then cr = o; hp = h end
         end
       end
     end)
@@ -3126,55 +3130,62 @@ function sixCrankDriveTick()
   if not valid(cr) then
     if CRK2.obj then
       local o = CRK2.obj
-      if valid(o) then pcall(function() o.mAITargetProgress = CRK2.t0; o.mAITimeToReachTargetProgress = CRK2.tt0 end) end
-      log("ворот (Шестая-игрок): отпустила — цель ворота вернул (%.2f за %.2f с)", CRK2.t0 or -1, CRK2.tt0 or -1)
+      if valid(o) then pcall(function() o.mIdleBehaviour = CRK2.idle0 end) end
+      log("ворот (Шестая-игрок): отпустила — ворот снова как в игре (без ввода раскручивается)")
       CRK2 = {}
     end
     return
   end
   if addrOf(CRK2.obj) ~= addrOf(cr) then
-    CRK2 = { obj = cr, ang = nil, n = 0 }
-    pcall(function() CRK2.t0 = cr.mAITargetProgress; CRK2.tt0 = cr.mAITimeToReachTargetProgress end)
+    CRK2 = { obj = cr, sign = nil }
+    pcall(function() CRK2.idle0 = cr.mIdleBehaviour; cr.mIdleBehaviour = 0 end)
     pcall(function() CRK2.range = cr.mAngleRange.Max - cr.mAngleRange.Min end)
-    if not CRK2.range or CRK2.range <= 0 then CRK2.range = 720 end
-    pcall(function() CRK2.target = cr:GetPieceProgress() end)
-    CRK2.target = CRK2.target or 0
-    log("ворот (Шестая-игрок): взялась за %s — веду его цель стиком игрока 2 (ход %.0f°, положение %.2f)", cname(cr), CRK2.range, CRK2.target)
+    if not (type(CRK2.range) == "number" and CRK2.range > 0) then CRK2.range = 720 end
+    CRK2.speed = 200; pcall(function() local x = cr.mPlayerMovementParams.MaxSpeed; if type(x) == "number" and x > 0 then CRK2.speed = x end end)
+    log("ворот (Шестая-игрок): взялась за %s — держит на месте (самораскрутка выключена), ведёт стик относительно камеры (ход %.0f°, %.0f°/с)", cname(cr), CRK2.range, CRK2.speed)
   end
+  local now = 0; pcall(function() now = UEHelpers.GetGameplayStatics():GetTimeSeconds(S.six) end)
+  local dt = math.min(0.2, math.max(0.01, now - (CRK2.t or now - 0.07))); CRK2.t = now
+  -- геометрия: ось, точка хвата, касательная
+  local c, ax, p, prog = nil, nil, nil, nil
+  pcall(function() c = cr:K2_GetActorLocation(); ax = cr:GetActorForwardVector() end)
+  pcall(function() p = hp:K2_GetComponentLocation() end)
+  pcall(function() prog = cr:GetPieceProgress() end)
+  if not (c and ax and p and prog) then return end
+  local r = vsub(p, c); local ra = vdot(r, ax); r = v3(r.X - ax.X * ra, r.Y - ax.Y * ra, r.Z - ax.Z * ra)
+  local tg = vcross(ax, r); local tl = vlen(tg); if tl < 1 then return end
+  tg = v3(tg.X / tl, tg.Y / tl, tg.Z / tl)
+  -- какое направление касательной = «положение растёт»: по сдвигу точки хвата при изменении положения
+  if CRK2.pp and CRK2.prog and math.abs(prog - CRK2.prog) > 0.004 then
+    local mv = vsub(p, CRK2.pp)
+    local s = vdot(mv, CRK2.tg or tg)
+    if math.abs(s) > 0.5 then
+      local ns = ((s > 0) == (prog > CRK2.prog)) and 1 or -1
+      if CRK2.sign ~= ns then CRK2.sign = ns; log("ворот (Шестая-игрок): «вперёд» — %s касательной (по сдвигу точки хвата)", ns > 0 and "по" or "против") end
+    end
+  end
+  CRK2.pp, CRK2.prog, CRK2.tg = p, prog, tg
+  -- стик игрока 2 в плоскости его экрана
   local lx, ly = 0, 0
-  -- v8.04: PADS — локальная таблица ниже по файлу; отсюда видна только через PADS_REF (v8.02–v8.03 стик был всегда 0)
-  -- v8.06: ввод — тот, что игра сама сделала из стика относительно камеры (ввод движения Шестой в мире), как у героя;
-  -- геймпад мода (pad_reader, файл) обновляется редко — круговое движение по нему не видно (журнал v8.05: «крутил во все
-  -- стороны», цель 0). Нет ввода движения — запасной путь: геймпад мода
-  local src = "движение"
-  pcall(function() local iv = S.six:GetLastMovementInputVector(); lx, ly = iv.X or 0, iv.Y or 0 end)
-  if lx * lx + ly * ly < 0.16 then pcall(function() local iv = S.six.CharacterMovement:GetLastInputVector(); lx, ly = iv.X or 0, iv.Y or 0 end) end
-  if lx * lx + ly * ly < 0.16 then src = "геймпад"; pcall(function() local sl = pickP2Slot(); local st = sl and PADS_REF.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end) end
-  if lx * lx + ly * ly < 0.16 then CRK2.ang = nil; return end
-  if CRK2.src ~= src then CRK2.src = src; log("ворот (Шестая-игрок): ввод — %s (%.2f, %.2f)", src, lx, ly) end
-  if not CRK2.saidStick then CRK2.saidStick = true; log("ворот (Шестая-игрок): стик игрока 2 (%.2f, %.2f) — веду", lx, ly) end
-  local a = math.atan(ly, lx)
-  if CRK2.ang then
-    local d = a - CRK2.ang
-    if d > math.pi then d = d - 2 * math.pi elseif d < -math.pi then d = d + 2 * math.pi end
-    -- v8.05: направление — каким игрок начал крутить (журнал v8.04 00:44:25–29: крутили «против» — цель упиралась в 0).
-    -- Упёрлись в 0 и крутят в ту же сторону — значит, их «вперёд» другое: меняем знак
-    CRK2.sign = CRK2.sign or 1
-    local step = -d / (2 * math.pi) * 360 / CRK2.range * CRK2.sign
-    if CRK2.target <= 0.001 and step < 0 then CRK2.sign = -CRK2.sign; step = -step; log("ворот (Шестая-игрок): крутят в другую сторону — она и будет «вперёд»") end
-    CRK2.target = math.max(0, math.min(1, CRK2.target + step))
-    -- v8.07: цель ворот у Шестой-игрока не слушает (журнал v8.06 00:49:48–55: цель 0,33…1,00, положение 0,00 всё время);
-    -- положение ставим сами — PuzzlePieceActor:SetPieceProgress(положение, propagating=true) (мост bk31: 0 → 0,5 сразу,
-    -- держится). Сглаженно: за такт не больше 0,05 (≈ полкруга ворота в секунду при 13 тактах)
-    pcall(function()
-      local cur = cr:GetPieceProgress()
-      local nx = cur + math.max(-0.05, math.min(0.05, CRK2.target - cur))
-      if math.abs(nx - cur) > 0.0005 then cr:SetPieceProgress(nx, true) end
-    end)
-    CRK2.n = CRK2.n + 1
-    if CRK2.n % 15 == 0 then local pr = -1; pcall(function() pr = cr:GetPieceProgress() end); log("ворот (Шестая-игрок): цель %.2f, положение %.2f", CRK2.target, pr) end
-  end
-  CRK2.ang = a
+  pcall(function() local sl = pickP2Slot(); local st = sl and PADS_REF.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
+  if lx * lx + ly * ly < 0.09 then return end
+  local rt, up = nil, nil
+  pcall(function()
+    local cm = S.six.Controller.PlayerCameraManager
+    local rot = cm:GetCameraRotation()
+    local km = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+    rt = km:GetRightVector(rot); up = km:GetUpVector(rot)
+  end)
+  if not (rt and up) then return end
+  local inw = v3(rt.X * lx + up.X * ly, rt.Y * lx + up.Y * ly, rt.Z * lx + up.Z * ly)
+  local along = vdot(inw, tg)   -- −1…1: насколько стик ведёт точку хвата по касательной
+  if math.abs(along) < 0.2 then return end
+  local dp = along * (CRK2.sign or 1) * CRK2.speed / CRK2.range * dt
+  local nx = math.max(0, math.min(1, prog + dp))
+  if math.abs(nx - prog) < 0.0005 then return end
+  pcall(function() cr:InterpolateProgressOverTime(true, prog, nx, dt * 1.3, false) end)
+  CRK2.n = (CRK2.n or 0) + 1
+  if CRK2.n % 15 == 1 then log("ворот (Шестая-игрок): стик (%.2f, %.2f), вдоль хода %.2f, положение %.2f → %.2f", lx, ly, along, prog, nx) end
 end
 function curtainTick()
   pcall(gameStateLog)

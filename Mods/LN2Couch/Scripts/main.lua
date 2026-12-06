@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.93"
+local VERSION = "v6.94"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3969,7 +3969,8 @@ end
 ------------------------------------------------------------------ включение / выключение
 -- v4.16: убрать лишних игроков движка (всех, кроме игрока с геймпадом 0)
 function removeExtraPlayers(tag)
-  if SIXP and SIXP.on then return end   -- v6.92: опыт «Шестая — второй игрок»: второго игрока не убирать
+  if SIXP and SIXP.exp then return end   -- v6.92: опыт «Шестая — второй игрок» (мост): второго игрока не убирать
+  if SIXP and SIXP.on then pcall(sixPlayerRelease, "второй игрок убирается: " .. tostring(tag)) end
   if S.keepP2 then return end
   -- v5.92: игра вдвоём включена — второй игрок остаётся (он нужен до загрузки); после смерти — как раньше
   if EARLY_P2 and COOPCFG and COOPCFG.coop and tag ~= "кооператив выключен" and not S.tdDeath then
@@ -15987,6 +15988,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
+  if SIX_PLAYER then pcall(sixPlayerTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -18092,7 +18094,7 @@ function sixPlayerExp(mode)
     return "выключен"
   end
   if not (valid(six) and valid(S.mono)) then return "нет Шестой/Моно" end
-  SIXP.on = true   -- до выключения кооператива: removeExtraPlayers второго игрока не уберёт
+  SIXP.on = true; SIXP.exp = true   -- до выключения кооператива: removeExtraPlayers второго игрока не уберёт
   if S.coop or (COOPCFG and COOPCFG.coop) then pcall(coopSetWant, false) end
   c = sixpPC2()
   if not valid(c) then
@@ -18137,6 +18139,85 @@ function sixPlayerExp(mode)
   local r = string.format("Шестая у второго игрока: Possess %s, пешка контроллера %s, анимация %s, связи %s", okP and "ok" or "ошибка", pn, ra, w)
   log("опыт Шестая-игрок: %s", r)
   return r
+end
+
+-- v6.94: РЕЖИМ «НАСТОЯЩАЯ ШЕСТАЯ — ВТОРОЙ ИГРОК» (SIX_PLAYER). Вместо клона второй игрок движка (создан до загрузки)
+-- берёт саму Шестую (рецепт — опыт 03:33–03:40, ENGINE_NOTES): Possess, связи контроллера, ввод, поворот не от
+-- контроллера, поля движения игрока, основа — набор Моно, поверх — её набор. Когда сюжету нужна именно она (приказ
+-- сценария, ролик — sixNeeded) или она занята игрой (sixBusyNow) — её ведёт ИИ, потом снова игрок
+SIX_PLAYER = true
+SIXP = SIXP or { on = false }
+SIXP_LOCO = { "mEnableRotationInAir", "mEnableWallKnowledge", "mWalkStopMinSpeed", "mWalkStopProportionalMinSpeed", "mInputHistoryRange", "mTimeNeededWithoutInput", "mTimeNeededForDirectionChange", "AirControl", "AirControlBoostMultiplier" }
+function sixPlayerTake(c, six)
+  SIXP.ai = nil; pcall(function() local a = six.Controller; if valid(a) and cname(a):find("Playpal") then SIXP.ai = a end end)
+  if not valid(SIXP.ai) and valid(S.ai) then SIXP.ai = S.ai end
+  local own = nil; pcall(function() own = c.Pawn end)
+  if valid(own) and addrOf(own) ~= addrOf(six) then
+    pcall(function() own:SetActorHiddenInGame(true); own:SetActorEnableCollision(false); own.CharacterMovement:SetComponentTickEnabled(false) end)
+    SIXP.own = own
+  end
+  EP.placed = EP.placed or {}; EP.placed[addrOf(six)] = true
+  local okP = pcall(function() c:Possess(six) end)
+  pcall(function() c:SetActorTickEnabled(true) end); EP.tickOff = nil
+  local w = sixpWire(c, six)
+  pcall(avGameFocus, c); pcall(avNativeBind, c, true)
+  -- поворот: не вслед за контроллером (ИИ ставит ему поворот, игрок — нет)
+  pcall(function() if SIXP.ucry == nil then SIXP.ucry = six.bUseControllerRotationYaw end; six.bUseControllerRotationYaw = false end)
+  -- движение — настройки героя игрока
+  SIXP.loco = SIXP.loco or {}
+  for _, f in ipairs(SIXP_LOCO) do pcall(function() if SIXP.loco[f] == nil then SIXP.loco[f] = six.CharacterMovement[f] end; six.CharacterMovement[f] = S.mono.CharacterMovement[f] end) end
+  -- анимации: основа — набор Моно (вис, подъём, хваты), поверх — её набор
+  pcall(function()
+    local si = six.Mesh:GetAnimInstance(); local mi = S.mono.Mesh:GetAnimInstance()
+    local cur = si.mDefaultAnimationSet
+    if valid(cur) and cur:GetFName():ToString() ~= mi.mDefaultAnimationSet:GetFName():ToString() then SIXP.set = cur end
+    si.mDefaultAnimationSet = mi.mDefaultAnimationSet
+    if SIXP.ovrFor ~= addrOf(six) then SIXP.ovrFor = addrOf(six); six.mAnimationOverrideComponent:AddOverrideAnimationSlots(SIXP.set, OVR_PRIO_LOCOMOTION) end
+  end)
+  pcall(function() showActor(six, true); six:SetActorEnableCollision(true); six.CharacterMovement:SetComponentTickEnabled(true) end)
+  SIXP.on, SIXP.six, SIXP.pc = true, addrOf(six), c
+  log("Шестая — второй игрок: взял (Possess %s, связи %s, набор поверх %s)", okP and "ok" or "ошибка", w, valid(SIXP.set) and SIXP.set:GetFName():ToString() or "-")
+end
+function sixPlayerRelease(why)
+  if not SIXP.on then return end
+  local six = S.six
+  if valid(six) and addrOf(six) == SIXP.six then
+    pcall(function() if SIXP.ucry ~= nil then six.bUseControllerRotationYaw = SIXP.ucry end end)
+    for f, v in pairs(SIXP.loco or {}) do pcall(function() six.CharacterMovement[f] = v end) end
+    pcall(function() if valid(SIXP.set) then six.Mesh:GetAnimInstance().mDefaultAnimationSet = SIXP.set end end)
+    pcall(function() if valid(SIXP.pc) then SIXP.pc:UnPossess() end end)
+    pcall(function() if valid(SIXP.ai) then SIXP.ai:Possess(six) end end)
+  end
+  SIXP.on = false
+  log("Шестая — второй игрок: отдал ИИ (%s)", tostring(why))
+end
+function sixPlayerTick()
+  if not (S.coop and valid(S.mono) and valid(S.pc1)) then if SIXP.on then sixPlayerRelease("кооператив выключен") end; return end
+  local six = S.six
+  if not valid(six) then return end
+  if SIXP.on and SIXP.six ~= addrOf(six) then SIXP.on = false; SIXP.ovrFor = nil; SIXP.loco = nil; SIXP.ucry = nil; SIXP.set = nil; log("Шестая — второй игрок: новая Шестая (уровень/возрождение) — возьму заново") end
+  if S.frames % 15 ~= 4 then return end
+  local c = sixpPC2()
+  if not valid(c) then if SIXP.noPcSaid ~= S.frames // 300 then SIXP.noPcSaid = S.frames // 300; log("Шестая — второй игрок: второго игрока движка нет (включите кооператив до загрузки)") end; return end
+  local need = nil; pcall(function() need = sixNeeded() end)
+  -- из причин «нужна» — только сюжетные (приказ сценария, особая подсадка, сцена у точки); остальные — про клона
+  if need and not (need:find("^приказ") or need:find("^особая подсадка") or need:find("^сцена у точки")) then need = nil end
+  if SIXP.on then
+    local cur = nil; pcall(function() cur = six.Controller end)
+    if need then sixPlayerRelease("сюжету нужна она: " .. tostring(need)); SIXP.waitWhy = need; return end
+    if not (valid(cur) and addrOf(cur) == addrOf(c)) then log("Шестая — второй игрок: её забрал другой контроллер (%s) — возьму снова", cname(cur)); SIXP.on = false; return end
+    pcall(function() if six.bUseControllerRotationYaw then six.bUseControllerRotationYaw = false end end)
+    pcall(function() if addrOf(c.mNavigator.mPawnSelf) ~= addrOf(six) then sixpWire(c, six) end end)
+    return
+  end
+  local busy = nil; pcall(function() busy = sixBusyNow() end)
+  local why = need or busy
+  if why then
+    if SIXP.waitWhy ~= why then SIXP.waitWhy = why; log("Шестая — второй игрок: жду — %s", tostring(why)) end
+    return
+  end
+  SIXP.waitWhy = nil
+  sixPlayerTake(c, six)
 end
 function earlyTick()
   if not EARLY_P2 then return end

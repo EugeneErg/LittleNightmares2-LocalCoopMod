@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.48"
+local VERSION = "v7.49"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3137,8 +3137,39 @@ function audTick()
   local sk = LS2.comp:GetAddress()
   if AUD.skip ~= sk then AUD.skip = sk; log("звук: второй слушатель не выбирает звуковую зону — %s", tostring(audCall(string.format("skip %x", sk)))) end
   if not c then return end
+  -- v7.49: ЗОНА ГЕРОЯ 2 ПО МЕСТУ, А НЕ ПО ЕГО ЗВУКОВОМУ КОМПОНЕНТУ. Журнал v7.48: у Шестой-игрока компонент сообщал AV_Attic,
+  -- пока она была в подвале, — зона компонента у неё не обновляется (у ИИ-героини, видимо, не ведётся), и звуки её зоны
+  -- глушились («в некоторых зонах у Шестой нет звука»). Зона считается так же, как её выбирает игра для места: звуковые
+  -- зоны того же класса, что у Моно, содержащие точку героя (EncompassesPoint), при нескольких — с большим приоритетом.
+  -- Совпало с компонентом — как раньше (c), нет — библиотеке явная зона (b)
+  local real, rn = nil, nil
+  pcall(function()
+    local mv = nil; pcall(function() mv = AUD.mc and AUD.mc:GetCurrentAudioVolume() end)
+    if valid(mv) then AUD.volCls = cname(mv) end
+    if not AUD.volCls then return end
+    local l = p2pawn:K2_GetActorLocation()
+    local best, bp = nil, -1e9
+    for _, v in ipairs(FindAllOf(AUD.volCls) or {}) do
+      pcall(function()
+        if not valid(v) then return end
+        local inside = false; pcall(function() inside = v:EncompassesPoint(l, 0.0, {}) end)
+        if not inside then return end
+        local pr = 0; pcall(function() pr = tonumber(v.Priority) or 0 end)
+        if pr > bp then best, bp = v, pr end
+      end)
+    end
+    real = best
+    rn = valid(best) and best:GetFName():ToString() or "улица"
+  end)
   local r = nil
-  if AUD.csent ~= addrOf(c) then AUD.csent = addrOf(c); r = audCall(string.format("c %x 1", c:GetAddress())) end
+  if rn and rn ~= bn then
+    local ra = valid(real) and real:GetAddress() or 0
+    if AUD.bsent ~= ra then AUD.bsent = ra; AUD.csent = nil; r = audCall(string.format("b %x 1", ra)) end
+    bn = rn .. " (по месту; компонент говорит " .. bn .. ")"
+  else
+    AUD.bsent = nil
+    if AUD.csent ~= addrOf(c) then AUD.csent = addrOf(c); r = audCall(string.format("c %x 1", c:GetAddress())) end
+  end
   AUD.on = true
   if bn ~= AUD.last then AUD.last = bn; log("звук: зона Шестой — %s%s", bn, r and (" (" .. r .. ")") or "") end
 end

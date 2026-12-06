@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.49"
+local VERSION = "v7.50"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3149,17 +3149,27 @@ function audTick()
     if not AUD.volCls then return end
     local l = p2pawn:K2_GetActorLocation()
     local best, bp = nil, -1e9
+    local nv, nerr, lastErr = 0, 0, nil
     for _, v in ipairs(FindAllOf(AUD.volCls) or {}) do
       pcall(function()
         if not valid(v) then return end
-        local inside = false; pcall(function() inside = v:EncompassesPoint(l, 0.0, {}) end)
+        nv = nv + 1
+        local inside = false
+        local okE, eE = pcall(function() inside = v:EncompassesPoint(l, 0.0, {}) end)
+        if not okE then nerr = nerr + 1; lastErr = tostring(eE) end
         if not inside then return end
         local pr = 0; pcall(function() pr = tonumber(v.Priority) or 0 end)
         if pr > bp then best, bp = v, pr end
       end)
     end
     real = best
-    rn = valid(best) and best:GetFName():ToString() or "улица"
+    rn = valid(best) and best:GetFName():ToString() or nil
+    -- v7.50: по месту ничего не нашлось — не подменяем (v7.49 слала «b 0»: зона героя 2 пустая — хуже, чем у компонента)
+    if S.frames - (AUD.vdiagAt or -9999) > 300 then
+      AUD.vdiagAt = S.frames
+      log("звук (разбор): класс зон %s, всего %d, ошибок проверки %d%s; Шестая (%.0f,%.0f,%.0f) по месту — %s, компонент — %s",
+        tostring(AUD.volCls), nv, nerr, lastErr and (" (" .. lastErr:sub(1, 80) .. ")") or "", l.X, l.Y, l.Z, tostring(rn), bn)
+    end
   end)
   local r = nil
   if rn and rn ~= bn then
@@ -3171,6 +3181,11 @@ function audTick()
     if AUD.csent ~= addrOf(c) then AUD.csent = addrOf(c); r = audCall(string.format("c %x 1", c:GetAddress())) end
   end
   AUD.on = true
+  if S.frames - (AUD.statAt or -9999) > 300 and not r then
+    AUD.statAt = S.frames
+    local st = AUD.bsent and audCall(string.format("b %x 1", AUD.bsent)) or audCall(string.format("c %x 1", c:GetAddress()))
+    log("звук (разбор): учёт зоны героя 2 — %s", tostring(st))
+  end
   if bn ~= AUD.last then AUD.last = bn; log("звук: зона Шестой — %s%s", bn, r and (" (" .. r .. ")") or "") end
 end
 function CFD.tick()

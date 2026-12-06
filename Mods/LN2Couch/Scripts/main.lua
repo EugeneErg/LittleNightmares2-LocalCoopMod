@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.01"
+local VERSION = "v8.02"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3089,8 +3089,58 @@ function sixPullDetachTick()
   end
   log("отрыв: %s — строку Шестой в картах отрыва вернул", cname(sv.obj))
 end
+-- v8.02: ВОРОТ У ШЕСТОЙ-ИГРОКА — ТАК ЖЕ, КАК ЕГО КРУТИТ ИИ. Разбор мостом (bk26, 00:31): Шестая под ИИ берёт ворот
+-- (PlayerLeverGrabInterface = 3, режим 6), её ввод всё время 0, а ворот идёт за полем самого ворота mAITargetProgress
+-- (ИИ ставит 0,5 ↔ 1,0, mAITimeToReachTargetProgress = 1 с; положение 0,27 → 1,00 → 0,50 → …). Для Шестой ворот
+-- стик не читает — только эту цель: у Шестой-игрока цель была 0,00, отсюда «держит, а ворот 0,00». У ворота
+-- mAngleRange = −360…360° (положение 0…1 = 720°): один круг стиком = 0,5 — как шаг ИИ. Пока Шестую ведёт игрок 2 и
+-- она держит ворот, цель ведёт стик игрока 2 (круговое движение), отпустила — поля ворота как были
+CRK2 = CRK2 or {}
+function sixCrankDriveTick()
+  local cr = nil
+  if SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
+    pcall(function()
+      local li = S.six.PlayerLeverGrabInterface
+      if (li.mGrabbingState or 0) >= 2 then local h = li.mGrabbedGrabHelper; if valid(h) then local o = h:GetOwner(); if valid(o) and o.mAITargetProgress ~= nil then cr = o end end end
+    end)
+  end
+  if not valid(cr) then
+    if CRK2.obj then
+      local o = CRK2.obj
+      if valid(o) then pcall(function() o.mAITargetProgress = CRK2.t0; o.mAITimeToReachTargetProgress = CRK2.tt0 end) end
+      log("ворот (Шестая-игрок): отпустила — цель ворота вернул (%.2f за %.2f с)", CRK2.t0 or -1, CRK2.tt0 or -1)
+      CRK2 = {}
+    end
+    return
+  end
+  if addrOf(CRK2.obj) ~= addrOf(cr) then
+    CRK2 = { obj = cr, ang = nil, n = 0 }
+    pcall(function() CRK2.t0 = cr.mAITargetProgress; CRK2.tt0 = cr.mAITimeToReachTargetProgress end)
+    pcall(function() CRK2.range = cr.mAngleRange.Max - cr.mAngleRange.Min end)
+    if not CRK2.range or CRK2.range <= 0 then CRK2.range = 720 end
+    pcall(function() CRK2.target = cr:GetPieceProgress() end)
+    CRK2.target = CRK2.target or 0
+    pcall(function() cr.mAITimeToReachTargetProgress = 0.15 end)
+    log("ворот (Шестая-игрок): взялась за %s — веду его цель стиком игрока 2 (ход %.0f°, положение %.2f)", cname(cr), CRK2.range, CRK2.target)
+  end
+  local lx, ly = 0, 0
+  pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
+  if lx * lx + ly * ly < 0.16 then CRK2.ang = nil; return end
+  local a = math.atan(ly, lx)
+  if CRK2.ang then
+    local d = a - CRK2.ang
+    if d > math.pi then d = d - 2 * math.pi elseif d < -math.pi then d = d + 2 * math.pi end
+    -- по часовой (угол стика убывает) — положение растёт
+    CRK2.target = math.max(0, math.min(1, CRK2.target - d / (2 * math.pi) * 360 / CRK2.range))
+    pcall(function() cr.mAITargetProgress = CRK2.target end)
+    CRK2.n = CRK2.n + 1
+    if CRK2.n % 30 == 0 then local pr = -1; pcall(function() pr = cr:GetPieceProgress() end); log("ворот (Шестая-игрок): цель %.2f, положение %.2f", CRK2.target, pr) end
+  end
+  CRK2.ang = a
+end
 function curtainTick()
   pcall(gameStateLog)
+  pcall(sixCrankDriveTick)
   pcall(p1PawnWatch)
   pcall(pullDetachDiagHook)
   pcall(sixPullDetachTick)

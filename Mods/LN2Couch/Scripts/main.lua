@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.99"
+local VERSION = "v8.00"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3098,9 +3098,10 @@ function curtainTick()
   pcall(function()
     if not (SIX_PLAYER and valid(S.six)) then return end
     local st = {}
-    for _, n in ipairs({ "PlayerDragInterface", "PlayerEntityGrabInterface", "PlayerPickupInterface" }) do
-      pcall(function() local c = S.six[n]; if valid(c) and (c.mGrabbingState or 0) ~= 0 then st[#st + 1] = n:gsub("Player", ""):gsub("Interface", "") .. "=" .. tostring(c.mGrabbingState) end end)
+    for _, n in ipairs({ "PlayerDragInterface", "PlayerEntityGrabInterface", "PlayerPickupInterface", "PlayerLeverGrabInterface" }) do
+      pcall(function() local c = S.six[n]; if valid(c) and (c.mGrabbingState or 0) ~= 0 then local h = nil; pcall(function() h = c.mGrabbedGrabHelper:GetOwner() end); st[#st + 1] = n:gsub("Player", ""):gsub("Interface", "") .. "=" .. tostring(c.mGrabbingState) .. (valid(h) and (" " .. cname(h)) or "") end end)
     end
+    pcall(function() local a = FindFirstOf("PP_SlotCrankTemplate_C"); if valid(a) and a:HasCrankBP() then st[#st + 1] = string.format("ворот %.2f", a:GetPieceProgress()) end end)
     pcall(function() local a = S.six.mAnimationControlComponent.mCurrentStateName:ToString(); if a ~= "None" then st[#st + 1] = "анимация " .. a end end)
     pcall(function() st[#st + 1] = "режим " .. tostring(S.six.CharacterMovement.MovementMode) end)
     local sig = table.concat(st, ", ")
@@ -7618,7 +7619,7 @@ local function stuckInfo(p)
   pcall(function() local cc = compOf(p, "AnimationControlComponent"); t[#t + 1] = "сост " .. cc.mCurrentStateName:ToString() .. " (" .. animName(cc.mCurrentAnimStateAsset) .. ")" end)
   pcall(function() local m = p.Mesh:GetAnimInstance():GetCurrentActiveMontage(); t[#t + 1] = "монтаж " .. animName(m) end)
   pcall(function() local oc = compOf(p, "AnimationOverrideComponent"); t[#t + 1] = "подмена " .. tostring(p.Mesh:GetAnimInstance().IsPlayingOverride) .. " " .. animName(oc.mCurrentAnimation) end)
-  for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "PlayerHandholdingInterface", "LedgeClimbingInterface" }) do
+  for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "PlayerHandholdingInterface", "LedgeClimbingInterface", "PlayerLeverGrabInterface" }) do
     pcall(function() local c = p[n]; if valid(c) and c.mGrabbingState ~= 0 then t[#t + 1] = n .. "=" .. tostring(c.mGrabbingState) end end)
   end
   pcall(function() local pk = p.PlayerPickupInterface:GetCurrentlyHeldPickup(); if valid(pk) then t[#t + 1] = "в руках " .. cname(pk:GetOwner()) end end)
@@ -15919,7 +15920,7 @@ function calm(pawn)
   local ok = true
   pcall(function() if pawn.CharacterMovement.MovementMode ~= 1 then ok = false end end)
   pcall(function() local m = pawn.Mesh:GetAnimInstance():GetCurrentActiveMontage(); if valid(m) then ok = false end end)
-  for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "PlayerHandholdingInterface", "LedgeClimbingInterface" }) do
+  for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "PlayerHandholdingInterface", "LedgeClimbingInterface", "PlayerLeverGrabInterface" }) do
     pcall(function() local c = pawn[n]; if valid(c) and c.mGrabbingState ~= 0 then ok = false end end)
   end
   return ok
@@ -16203,7 +16204,7 @@ function supportTick()
     calmClone = true
     pcall(function() if AV.pawn.CharacterMovement.MovementMode ~= 1 then calmClone = false end end)
     pcall(function() local m = AV.pawn.Mesh:GetAnimInstance():GetCurrentActiveMontage(); if valid(m) then calmClone = false end end)
-    for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface" }) do
+    for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface", "PlayerLeverGrabInterface" }) do
       pcall(function() local c = AV.pawn[n]; if valid(c) and c.mGrabbingState ~= 0 then calmClone = false end end)
     end
   end
@@ -16212,7 +16213,7 @@ function supportTick()
     local st = {}
     pcall(function() st[#st + 1] = "режим " .. tostring(AV.pawn.CharacterMovement.MovementMode) end)
     pcall(function() local m = AV.pawn.Mesh:GetAnimInstance():GetCurrentActiveMontage(); if valid(m) then st[#st + 1] = "монтаж " .. m:GetFName():ToString() end end)
-    for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "PlayerHandholdingInterface", "LedgeClimbingInterface" }) do
+    for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "PlayerHandholdingInterface", "LedgeClimbingInterface", "PlayerLeverGrabInterface" }) do
       pcall(function() local c = AV.pawn[n]; if valid(c) and c.mGrabbingState ~= 0 then st[#st + 1] = n .. "=" .. tostring(c.mGrabbingState) end end)
     end
     pcall(function() local o = hh:GetHeldPartner(); if valid(o) then st[#st + 1] = "за руку " .. cname(o:GetOwner()) end end)
@@ -16259,7 +16260,7 @@ function sixPlayerSupportTick()
   if HT and (HT.state or HT.sh) then return end   -- v7.67/v7.75: у люка подсадку ведёт hatchPlayersTick; вис — только за ноги
   local busy = false
   pcall(function() if S.six.CharacterMovement.MovementMode ~= 1 then busy = true end end)
-  for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface", "PlayerHandholdingInterface" }) do
+  for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface", "PlayerHandholdingInterface", "PlayerLeverGrabInterface" }) do
     pcall(function() local c = S.six[n]; if valid(c) and c.mGrabbingState ~= 0 then busy = true end end)
   end
   pcall(function() if valid(S.six.PlayerPickupInterface:GetCurrentlyHeldPickup()) then busy = true end end)
@@ -20928,7 +20929,7 @@ function sixPlayerTick()
   if why == "не на земле" then
     local m, g = nil, {}
     pcall(function() m = six.CharacterMovement.MovementMode end)
-    for _, n in ipairs({ "PlayerEntityGrabInterface", "PlayerDragInterface", "PlayerPickupInterface" }) do
+    for _, n in ipairs({ "PlayerEntityGrabInterface", "PlayerDragInterface", "PlayerPickupInterface", "PlayerLeverGrabInterface" }) do
       pcall(function() local ci = six[n]; if valid(ci) and (ci.mGrabbingState or 0) ~= 0 then g[#g + 1] = n .. "=" .. tostring(ci.mGrabbingState) end end)
     end
     if m == 6 and #g > 0 then

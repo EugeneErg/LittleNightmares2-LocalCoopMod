@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.62"
+local VERSION = "v7.63"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14316,6 +14316,15 @@ function orlHandToAi(r, why)
     return
   end
   if r.despawn and orlDespawnInPlace(r, why) then return end
+  -- v7.63: ОСОБОЕ МЕСТО ЛЮКА ВЕДУТ ИГРОКИ — у точки эстафета Шестую ИИ не отдаёт, какой бы путь эстафету ни начал
+  -- (перехват приказа, цепочка точек, «ИИ ведёт к сюжетной»). Журнал v7.62 20:05:49: эстафету начала цепочка (не
+  -- orlAdopt, где стояла проверка v7.61) — у точки (179 см) Шестую отдали ИИ, он встал в позу и ждал сценария
+  if HATCH_PLAYERS and SIX_PLAYER and tostring(r.name):find("CabinLivingRoom") then
+    if orlOAlive(r) then pcall(orlNative, string.format("status %X 4", r.oa)) end
+    pcall(function() local sp = orlLiveSp(r); if sp then sp:SetEnabled(false) end end)
+    orlEnd(r, "%s: особое место (люк) ведут игроки — точка выключена, Шестая у игрока 2", why)
+    return
+  end
   if SIXP.on then sixPlayerRelease("эстафета приказа: " .. why) end
   local sp = orlLiveSp(r)
   if not sp then orlEnd(r, "%s: точки нет — выдать нечего", why); return end

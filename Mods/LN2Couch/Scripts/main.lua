@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.17"
+local VERSION = "v7.18"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13670,6 +13670,10 @@ end
 ORL = ORL or { cur = nil, hooked = false }
 ORL_ARRIVE = 180
 ORL_GIVEUP_S = 20
+-- v7.18: действие у точки кончилось, Шестая уходит от неё — дальше её ведёт игрок 2 (сцена знакомства: дверь топором →
+-- реакция у SP_SixHang → убегает вверх по лестнице, всё под тем же приказом в статусе 3)
+ORL_LEAVE = 300        -- дальше этого от точки
+ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была ближе всего за время у точки
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
@@ -13889,14 +13893,37 @@ function orlTick()
   end
   local st = orlStatus(r.o)
   if r.stage == "ai" then
-    if st == 4 or st == 5 then orlEnd(r, "итог %s через %.1f с", st == 4 and "выполнен" or "прерван", (S.frames - r.at) / 30) end
+    if st == 4 or st == 5 then orlEnd(r, "итог %s через %.1f с", st == 4 and "выполнен" or "прерван", (S.frames - r.at) / 30); return end
+    -- v7.18: ИИ у точки сделал своё и уводит Шестую от неё — забрать игроку 2 (точка — место действия, не путь)
+    if not SIXP.on and st == 3 and not r.aiOnly then
+      local d = orlDist(r)
+      if d then
+        if not r.aiMin or d < r.aiMin then r.aiMin = d end
+        if r.aiMin <= ORL_ARRIVE + 120 and d > ORL_LEAVE and d > r.aiMin + ORL_LEAVE_GAIN then
+          local c = sixpPC2()
+          local ready, nr = sixPlayerReady(S.six)
+          local why = (not valid(c) and "нет второго игрока") or (not ready and nr) or nil
+          if why then
+            if r.waitSaid ~= why then r.waitSaid = why; log("эстафета приказа: %s — уходит от точки (%.0f см), взять пока нельзя: %s", r.name, d, why) end
+          else
+            local act = "?"; pcall(function() act = tostring(sixAIBusy()) end)
+            local mo = "-"; pcall(function() local m = S.six.Mesh:GetAnimInstance():GetCurrentActiveMontage(); if valid(m) then mo = m:GetFName():ToString() end end)
+            local m0 = "?"; pcall(function() m0 = tostring(S.six.CharacterMovement.MovementMode) end)
+            ORL.freed = ORL.freed or {}; ORL.freed[r.oa] = S.frames
+            sixPlayerTake(c, S.six)
+            orlEnd(r, "действие у точки кончилось — уходит от неё (%.0f см, ближе всего было %.0f): Шестая у игрока 2 (ИИ делал %s, монтаж %s, режим %s)", d, r.aiMin, act, mo, m0)
+            ORL.watch = { untilF = S.frames + 300, nextF = S.frames }
+          end
+        end
+      end
+    end
     return
   end
   if r.stage == nil and (st == 4 or st == 5) then orlEnd(r, "кончился до решения (статус %d)", st); return end
   local d = orlDist(r)
   if not d then return end
   local nm = r.name
-  for _, w in ipairs(ordAiList()) do if nm:find(w, 1, true) then r.stage = "ai"; log("эстафета приказа: %s — в списке «только ИИ»", nm); return end end
+  for _, w in ipairs(ordAiList()) do if nm:find(w, 1, true) then r.stage = "ai"; r.aiOnly = true; log("эстафета приказа: %s — в списке «только ИИ»", nm); return end end
   if r.stage == nil then
     if d <= ORL_ARRIVE then r.stage = "ai"; log("эстафета приказа: %s — Шестая уже у точки (%.0f см) — делает ИИ", nm, d); if SIXP.on then orlHandToAi(r, "уже у точки") end; return end
     r.stage = "run"; r.best = d; r.bestAt = S.frames
@@ -18847,6 +18874,10 @@ function sixPlayerTick()
   if runs and need and need:find("^приказ") then need = nil end
   -- v7.08: эстафета решает сама: бежит игрок 2 — приказ не повод отдавать ИИ; у ИИ до итога — повод
   if orlRunning() then need = nil; runs = true end
+  -- v7.18: приказ, от точки которого Шестая ушла (действие у точки кончилось), — больше не повод держать её у ИИ
+  local freed = false
+  pcall(function() freed = ORL.freed and ORDR and ORDR.cur and valid(ORDR.cur.o) and ORL.freed[addrOf(ORDR.cur.o)] ~= nil end)
+  if freed then runs = true; if need and need:find("^приказ") then need = nil end end
   if orlAiBusy() and not need then need = "приказ «иди к точке» у ИИ до итога" end
   -- «иди к точке» в режиме Шестой-игрока выполняет только она сама: не бежит игрок — значит ИИ (у цели / сдались /
   -- в списке), даже если старое правило клона считало «справятся игроки»
@@ -18862,7 +18893,7 @@ function sixPlayerTick()
   local busy = nil; pcall(function() busy = sixBusyNow() end)
   if runs and busy and busy:find("^приказ") then busy = nil end
   -- v7.08: ИИ идёт к точке приказа (GoUseSmartPointAction / ProcessScriptedOrder…) — это и забираем у него
-  if orlRunning() and busy and (busy:find("GoUseSmartPoint") or busy:find("ProcessScriptedOrder")) then busy = nil end
+  if (orlRunning() or freed) and busy and (busy:find("GoUseSmartPoint") or busy:find("ProcessScriptedOrder") or busy:find("^приказ")) then busy = nil end
   local ready, notReady = sixPlayerReady(six)
   local why = need or busy or (not ready and notReady) or nil
   if why then

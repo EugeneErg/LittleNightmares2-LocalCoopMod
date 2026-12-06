@@ -1224,6 +1224,16 @@ __declspec(dllexport) int ln2_aud(void *L)
     } else if (n >= 2 && !strcmp(cmd, "o")) {
         if (!b) audv_nown = 0; else if (audv_nown < 16) { audv_ownc[audv_nown] = (void *)(uintptr_t)b; audv_nown++; }
         fprintf(out, "OK o %d own %lld e0 %lld other %lld hits %lld toB %lld\n", audv_nown, audv_own, audv_e0, audv_other, audv_hits, audv_toB);
+    } else if (n >= 1 && !strcmp(cmd, "r")) {
+        /* v7.53: пересчитать приглушение ВСЕХ источников (как игра при смене активной зоны): exe+0x104C3F0(device, 1)
+           обходит зарегистрированные источники (device+0x408) и зовёт exe+0x104AB90 для каждого. Нужно, когда меняется
+           зона героя 2: игра пересчитывает источник только при его переходе между зонами или при смене активной зоны */
+        typedef void (*RefreshFn)(void *dev, char flag);
+        static const unsigned char RSIG[8] = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74};
+        void *dev = audv_dev ? audv_dev() : 0;
+        if (memcmp(base + 0x104C3F0, RSIG, 8)) fprintf(out, "ERR не та версия игры (пересчёт)\n");
+        else if (!dev) fprintf(out, "ERR нет звукового устройства\n");
+        else { ((RefreshFn)(base + 0x104C3F0))(dev, 1); fprintf(out, "OK r hits %lld toB %lld own %lld\n", audv_hits, audv_toB, audv_own); }
     } else if (n >= 1 && !strcmp(cmd, "s")) {
         fprintf(out, "OK s on %d C %p B %p own %d/%lld e0 %lld other %lld hits %lld toB %lld\n", audv_on, (void *)audv_C, audv_B, audv_nown, audv_own, audv_e0, audv_other, audv_hits, audv_toB);
         int m = audv_lastn < 8 ? audv_lastn : 8;

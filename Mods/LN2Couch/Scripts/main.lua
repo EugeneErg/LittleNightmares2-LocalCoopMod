@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.61"
+local VERSION = "v7.62"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -20327,7 +20327,22 @@ function sixPlayerTick()
   if SIXP.on and SIXP.six ~= addrOf(six) then SIXP.on = false; SIXP.ovrFor = nil; SIXP.loco = nil; SIXP.ucry = nil; SIXP.set = nil; log("Шестая — второй игрок: новая Шестая (уровень/возрождение) — возьму заново") end
   if S.frames % 15 ~= 4 then return end
   local c = sixpPC2()
-  if not valid(c) then if SIXP.noPcSaid ~= S.frames // 300 then SIXP.noPcSaid = S.frames // 300; log("Шестая — второй игрок: второго игрока движка нет (включите кооператив до загрузки)") end; return end
+  if not valid(c) then
+    if SIXP.noPcSaid ~= S.frames // 300 then SIXP.noPcSaid = S.frames // 300; log("Шестая — второй игрок: второго игрока движка нет (включите кооператив до загрузки)") end
+    -- v7.62: игра убрала второго игрока при перезапуске героев (журнал v7.61 20:00:00) — подключаем заново, не чаще
+    -- раза в 10 с, когда Моно на земле и в мире не меню
+    SIXP.noPcSince = SIXP.noPcSince or S.frames
+    if S.frames - SIXP.noPcSince > 90 and S.frames - (SIXP.pcMadeAt or -1000) > 300 then
+      local grounded = false; pcall(function() grounded = S.mono.CharacterMovement.MovementMode == 1 end)
+      if grounded then
+        SIXP.pcMadeAt = S.frames
+        local ok, r = pcall(function() return UEHelpers.GetGameplayStatics():CreatePlayer(UEHelpers.GetWorld(), P2_PAD, true) end)
+        log("Шестая — второй игрок: второго игрока движка нет — подключаю заново (геймпад %s): %s", tostring(P2_PAD), ok and cname(r) or tostring(r))
+      end
+    end
+    return
+  end
+  SIXP.noPcSince = nil
   local need = nil; pcall(function() need = sixNeeded() end)
   -- из причин «нужна» — только сюжетные (приказ сценария, особая подсадка, сцена у точки); остальные — про клона
   if need and not (need:find("^приказ") or need:find("^особая подсадка") or need:find("^сцена у точки")) then need = nil end
@@ -20407,7 +20422,15 @@ function sixPlayerTick()
   -- v7.08: ИИ идёт к точке приказа (GoUseSmartPointAction / ProcessScriptedOrder…) — это и забираем у него
   if (orlRunning() or freed) and busy and (busy:find("GoUseSmartPoint") or busy:find("ProcessScriptedOrder") or busy:find("^приказ")) then busy = nil end
   -- v7.61: люк ведут игроки — «особая подсадка» больше не повод ждать
-  if HATCH_PLAYERS and busy and busy:find("особая подсадка") then busy = nil end
+  -- …но только сама причина «особое место»: если ИИ Шестой при этом занят действием (подсадка GoHoistPlayer,
+  -- умная точка, интерактивное состояние) — ждём его (v7.62: журнал v7.61 — после загрузки у люка ИИ делал
+  -- GoHoistPlayer, Моно в режиме 6; v7.61 сняла «особую подсадку», Шестую взяли посреди подсадки — через 5 с игра
+  -- перезапустила героев, второй игрок движка пропал)
+  if HATCH_PLAYERS and busy and busy:find("особая подсадка") then
+    busy = nil
+    pcall(function() local a = sixAIBusy(); if a then busy = "ИИ: " .. a end end)
+    pcall(function() if S.mono.CharacterMovement.MovementMode == 6 then busy = busy or "Моно в особом действии (режим 6)" end end)
+  end
   local ready, notReady = sixPlayerReady(six)
   local why = need or busy or (not ready and notReady) or nil
   if why then

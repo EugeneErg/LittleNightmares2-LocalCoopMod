@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.88"
+local VERSION = "v6.89"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2913,7 +2913,28 @@ function audCall(line)
   local o = io.open(DIR .. "native/aud_out.txt", "r"); local out = o and o:read("*a") or ""; if o then o:close() end
   return (out:gsub("%s+$", ""))
 end
+-- v6.89: «звук героя» (по нему игра выбирает активную звуковую зону) — Моно ВСЕГДА при кооперативе, не только при
+-- разделённом экране. Журнал v6.88: экран стал общим → «track» больше не слали → игра взяла героем клона
+-- (для неё он тоже игрок), активная зона AV_Attic у Шестой, а Моно в сарае — его звуки глушились; после
+-- нового разделения зона так и осталась чердаком (звука у Моно справа нет)
+function audTrackMono()
+  if not (S.coop and valid(S.mono)) then return end
+  local mc = AUD.mc
+  if not (mc and valid(mc) and AUD.mowner == addrOf(S.mono)) then
+    mc = nil
+    for _, x in ipairs(FAO_RAW("AkComponent") or {}) do
+      pcall(function()
+        if mc or not valid(x) then return end
+        if x:GetFName():ToString() ~= "AudioComponent" then return end
+        local o = x:GetOwner(); if valid(o) and addrOf(o) == addrOf(S.mono) then mc = x end
+      end)
+    end
+    AUD.mc, AUD.mowner = mc, addrOf(S.mono)
+  end
+  if mc then local rt = extCall(string.format("track %x", mc:GetAddress())); if rt and not rt:find("^OK") and AUD.lastT ~= rt then AUD.lastT = rt; log("звук: «звук героя» — Моно: %s", rt) end end
+end
 function audTick()
+  if S.frames % 5 == 3 then pcall(audTrackMono) end
   if S.frames % 15 ~= 13 then return end
   local split = S.coop and AV and AV.state == "on" and valid(AV.pawn) and LS2 and LS2.comp and valid(LS2.comp)
   if not split then

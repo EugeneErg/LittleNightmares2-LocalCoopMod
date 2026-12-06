@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.34"
+local VERSION = "v7.35"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14318,6 +14318,46 @@ function squeezeGapTick()
     end
   end
 end
+-- v7.35: РАВНОПРАВИЕ ГЕРОЕВ ДЛЯ ЗОН. Зоны сценария (PawnTriggerVolume) отбирают героя по фильтру типов
+-- (mPawnFilter.mPawnFilter: бит 2 — Моно, бит 4 — Шестая; у 578 зон из 674 фильтр по умолчанию — только Моно).
+-- С клоном это получалось само (клон — герой типа Моно); у настоящей Шестой игрока 2 — нет: зона «Моно пошёл
+-- наверх» (TV_GoingUpStairs) не видела Шестую. Правило: в кооперативе с Шестой-игроком всё, что реагирует на
+-- Моно, реагирует и на Шестую — к фильтру с битом Моно добавляется бит Шестой. Зоны «только Шестая» (сюжет её ИИ)
+-- и зоны врагов не трогаем. Кооператив выключен — фильтры как были
+PFE = PFE or { seen = {}, orig = {} }
+function pawnFilterTick()
+  local on = SIX_PLAYER and S.coop
+  if not on then
+    if next(PFE.orig) then
+      local n = 0
+      for _, e in pairs(PFE.orig) do if valid(e.o) then pcall(function() e.o.mPawnFilter.mPawnFilter = e.v end); n = n + 1 end end
+      PFE.orig, PFE.seen = {}, {}
+      log("зоны: кооператив выключен — фильтры зон как в игре (%d)", n)
+    end
+    return
+  end
+  local added, bad, names = 0, 0, {}
+  for _, v in ipairs(FindAllOf("PawnTriggerVolume") or {}) do
+    if valid(v) then
+      local a = addrOf(v)
+      if a and not PFE.seen[a] then
+        PFE.seen[a] = true
+        local f = nil; pcall(function() f = math.tointeger(v.mPawnFilter.mPawnFilter) end)
+        if f and (f & 2) ~= 0 and (f & 4) == 0 then
+          pcall(function() v.mPawnFilter.mPawnFilter = f | 4 end)
+          local now = nil; pcall(function() now = math.tointeger(v.mPawnFilter.mPawnFilter) end)
+          if now == (f | 4) then
+            PFE.orig[a] = { o = v, v = f }; added = added + 1
+            if #names < 6 then names[#names + 1] = v:GetFName():ToString() end
+          else bad = bad + 1 end
+        end
+      end
+    end
+  end
+  if added > 0 or bad > 0 then
+    log("зоны: равноправие — Шестая теперь включает и зоны Моно: %d (%s%s)%s", added, table.concat(names, ", "), added > #names and ", …" or "", bad > 0 and string.format(", не записалось %d", bad) or "")
+  end
+end
 -- v7.32: «ИДИ В МЕСТО» (AIScriptedMoveOrder) — общий интерфейс «добежать», действия у цели нет. Журнал v7.31 16:23:27–47:
 -- после ComeOut у ИИ только ProcessScriptedOrderAction (не умная точка) — бег к лестнице и наверх ведут приказы сценария
 -- (переход BP_TransitionUsingRootMotion), мод их не видел, и Шестая доставалась игроку 2 только после щели (новая от
@@ -19614,6 +19654,7 @@ function sixPlayerTick()
   pcall(orlHook)
   if not ORL.cur and ORDR and ORDR.cur and valid(ORDR.cur.o) then pcall(orlAdopt, ORDR.cur.o, "ИИ уже исполняет") end
   if S.frames % 150 == 40 then local okQ, eQ = pcall(squeezeGapTick); if not okQ then log("щели: ошибка %s", tostring(eQ)) end end
+  if S.frames % 30 == 7 then local okF, eF = pcall(pawnFilterTick); if not okF then log("зоны: равноправие — ошибка %s", tostring(eF)) end end
   if S.frames % 5 == 2 then local okM, eM = pcall(moveOrderTick); if not okM then log("иди в место: ошибка %s", tostring(eM)) end end
   if S.frames % 10 == 3 then local okC, eC = pcall(spChainTick); if not okC then log("цепочка точек: ошибка %s", tostring(eC)) end end
   if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); local rr = ORL.cur; if rr then pcall(orlUnrootAll, rr) end; ORL.cur = nil end end

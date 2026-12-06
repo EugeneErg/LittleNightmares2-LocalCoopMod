@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.57"
+local VERSION = "v7.58"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -15706,6 +15706,7 @@ function sixPlayerSupportTick()
   local pt, pat, what = nil, nil, nil
   pcall(function()
     for _, e in ipairs(smartNear(S.six, 250)) do
+      if e.name:find("CabinLivingRoom") then break end   -- v7.58: особое место — там подсаживают её, сцену ведёт ИИ
       if e.name:find("Hoist") then pt, pat, what = e, "Hoist", "подсадка"; break end
       if e.name:find("LongJump") then pt, pat, what = e, "GoUseBestSmartPoint", "ловля в прыжке"; break end
     end
@@ -20194,6 +20195,40 @@ function sixPlayerTick()
   pcall(function() freed = ORL.freed and ORDR and ORDR.cur and valid(ORDR.cur.o) and ORL.freed[addrOf(ORDR.cur.o)] ~= nil end)
   if freed then runs = true; if need and need:find("^приказ") then need = nil end end
   if orlAiBusy() and not need then need = "приказ «иди к точке» у ИИ до итога" end
+  -- v7.58: ОСОБАЯ ПОДСАДКА (люк на чердак в гостиной) — и для Шестой игрока 2. Разбор (байт-код
+  -- LVL_GC_153_Cabin_LivingRoom, HoistPlayerInteraction_CabinLivingRoom, BP_AtticHatchAndLadder): сцену ведёт умная
+  -- точка места вместе с ИИ Шестой — шаги точки (mCustomEventID) зовут у люка SixGrabs / SixFalls_OpenHatch, у
+  -- героев анимации ANIM_Player_HoistAtticNoRM (Моно подсаживает) и ANIM_Six_AtticHoist / ANIM_Attic_SixHang* (её
+  -- прыжок и вис на ручке — есть только у Шестой). Ручка люка (SKM_HangingHandle) — не предмет для хвата: её двигает
+  -- сценарий. Раньше specialHoistWhy спрашивали только в режиме клона — Шестая под игроком сцену не начинала.
+  -- Теперь: Моно и Шестая оба у места (Моно — как у клона, Шестая ближе 6 м) и оно не отработано — сцену играет её ИИ,
+  -- отработано — снова у игрока 2
+  if not need and SIX_PLAYER then
+    local w = nil
+    pcall(function()
+      local sw = specialHoistWhy()
+      if not sw then return end
+      local sl = six:K2_GetActorLocation()
+      for _, cn in ipairs(SPECIAL_HOISTS) do
+        for _, o in ipairs(FindAllOf(cn) or {}) do
+          local L = o:K2_GetActorLocation()
+          if math.sqrt((L.X - sl.X)^2 + (L.Y - sl.Y)^2) < 600 and math.abs(L.Z - sl.Z) < 300 then w = sw end
+        end
+      end
+    end)
+    -- страховка: ИИ за 40 с так и не взялся за сцену (не занят ею) — 30 с не держим, игрок 2 снова управляет
+    if w then
+      SIXP.shSince = SIXP.shSince or S.frames
+      local aiBusy = nil; pcall(function() aiBusy = sixAIBusy() end)
+      if aiBusy then SIXP.shSince = S.frames end
+      if SIXP.shCool and S.frames < SIXP.shCool then w = nil
+      elseif S.frames - SIXP.shSince > 1200 then
+        SIXP.shCool = S.frames + 900; SIXP.shSince = nil; w = nil
+        log("особая подсадка: ИИ Шестой 40 с не берётся за сцену — 30 с Шестая у игрока 2")
+      end
+    else SIXP.shSince = nil end
+    if w then need = w end
+  end
   -- «иди к точке» в режиме Шестой-игрока выполняет только она сама: не бежит игрок — значит ИИ (у цели / сдались /
   -- в списке), даже если старое правило клона считало «справятся игроки»
   if not runs and not need and ORDR and ORDR.cur and ORDR.cur.cls == "AIScriptedSmartPointOrder" then need = "приказ у точки — доигрывает ИИ" end

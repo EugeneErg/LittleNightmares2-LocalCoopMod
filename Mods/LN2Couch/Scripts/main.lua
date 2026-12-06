@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.72"
+local VERSION = "v7.73"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8248,6 +8248,9 @@ function htHangPoint()
   end)
   if valid(hp) then
     HT.hp = hp; HT.hpZ = gz
+    -- v7.73: к кости ручки (мировое положение сохраняем) — точка виса ходит вместе с анимацией ручки
+    local okA = pcall(function() hp:K2_AttachToComponent(hc, FName("c_handle_0_bne"), 1, 1, 1, false) end)
+    log("люк (игроки): точка виса прицеплена к кости ручки c_handle_0_bne: %s", okA and "ok" or "ошибка")
     log("люк (игроки): точка виса игры у ручки поставлена (%.0f, %.0f, %.0f; ручка %.0f,%.0f,%.0f; место %.0f см ниже) — вис делает игра", gx, gy, gz, loc.X, loc.Y, loc.Z, gz - spot.Z)
   else log("люк (игроки): точку виса поставить не вышло: %s", tostring(err)) end
   return hp
@@ -8306,55 +8309,21 @@ function hatchPlayersTick()
     pcall(function() hatch["Reset Anim BP"](hatch) end)
   end
   local function hangEnable(on) pcall(function() HT.hp.Hangable.mEnabled = on end) end
-  if HT.sh then
-    local sh = HT.sh; local h = heroOf(sh.who)
-    if HT.state ~= "open" then
-      -- v7.72: отпускание — только если «схватить» не нажат 8 тактов подряд (журнал v7.71: «спрыгнул», а игрок держал —
-      -- чтение курка мигало)
-      if h.g then sh.relN = 0 else sh.relN = (sh.relN or 0) + 1 end
-      -- разбор: где руки героя относительно ручки (видно, когда анимация «спадает»)
-      if (S.frames - sh.at) % 6 == 0 and (S.frames - sh.at) <= 240 then
-        pcall(function()
-          local hz = h.p.Mesh:GetSocketLocation(FName("skinned_r_hand_bn")).Z
-          local cz = h.p:K2_GetActorLocation().Z
-          log("люк (разбор виса): %s +%d тактов, %s — рука Z %.0f (над центром %+.0f, до низа ручки %+.0f)", h.who, S.frames - sh.at, sh.stage, hz, hz - cz, hz - (HT.hpZ or 0))
-        end)
-      end
-      if not h.g and (sh.relN or 0) >= 8 and not sh.held then
-        msStop(h.p); msLock(h.pc, false); handleReset(); hangEnable(true)
-        HT.sh = nil
-        log("люк (игроки): %s отпустил «схватить» — спрыгнул, ручка в исходное", h.who)
-      elseif sh.stage == "jump" and S.frames - sh.at >= sh.len then
-        msOverride(h.p, htAnim("hang"), 1, true); sh.stage = "hang"
-        log("люк (игроки): %s висит (петля сцены) — второй, под ним «схватить» за ноги", h.who)
-      end
+  -- v7.73: сцена с переносом на пол (v7.71–v7.72) отменена — пользователь: «телепортируюсь на пол и прыгаю заново».
+  -- Вис — вис игры; точка виса ПРИЦЕПЛЕНА к кости ручки c_handle_0_bne (мост hb8: кости SKM_HangingHandle — root_bne,
+  -- c_rope_0..8_bne, c_handle_0_bne Z 1036), поэтому когда ручка играет свою анимацию (SixGrabs — рывок и дёрганье, как
+  -- в оригинале), висящий ходит вверх-вниз вместе с ней, а не висит ровно «сквозь». Отпустил — ручка в исходное
+  for _, h in ipairs(heroes) do
+    if h.hang and not HT["nh" .. h.who] then
+      pcall(function() hatch:SixGrabs() end)
+      log("люк (игроки): %s висит на ручке — ручка дёргается, висящий вместе с ней; второй, под ним «схватить» за ноги", h.who)
+    elseif not h.hang and HT["nh" .. h.who] and HT.state ~= "open" then
+      handleReset()
+      log("люк (игроки): %s отпустил ручку — ручка в исходное", h.who)
     end
-  else
-    for _, h in ipairs(heroes) do
-      if h.hang and h.hi then
-        pcall(function() h.hi:ReleaseGrab(1) end)
-        hangEnable(false)
-        local L, D = {}, {}; pcall(function() o:GetInitiatorVectors(L, D) end)
-        local fz = (type(L.Z) == "number") and L.Z or spot.Z + 62
-        msLock(h.pc, true)
-        pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
-        -- v7.72: поворот героя — его собственный (пользователь: «цеплялся спиной к камере, а её развернуло»)
-        local hy = yaw; pcall(function() hy = h.p:K2_GetActorRotation().Yaw end)
-        pcall(function() h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = fz }, { Pitch = 0, Yaw = hy, Roll = 0 }, false, {}, true) end)
-        pcall(function() h.p.CharacterMovement:SetMovementMode(1, 0) end)
-        local ja = htAnim("jump")
-        local okA = msOverride(h.p, ja, 1, false)
-        pcall(function() local inst = h.p.Mesh:GetAnimInstance(); local m = inst:GetCurrentActiveMontage(); if m then inst:Montage_SetPosition(m, 0.45) end end)
-        pcall(function() hatch:SixGrabs() end)
-        local len = 2.3; pcall(function() len = ja:GetPlayLength() end)
-        HT.sh = { who = h.who, at = S.frames, stage = "jump", len = math.max(10, math.floor((len - 0.45) * 30) - 3) }
-        h.hang = false
-        log("люк (игроки): %s схватился — анимация сцены вместе с ручкой (%s)", h.who, okA and "ok" or "нет анимации")
-        break
-      end
-    end
+    HT["nh" .. h.who] = h.hang
   end
-  local function hanging(h) return HT.sh ~= nil and HT.sh.who == h.who end
+  local function hanging(h) return h.hang == true end
   local function open(hanger, holder, why)
     pcall(function() hatch:SixFalls_OpenHatch() end)
     local la = htAnim("legs"); if la and holder then msOverride(holder.p, la, 1, false) end

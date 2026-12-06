@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.92"
+local VERSION = "v6.93"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2184,6 +2184,7 @@ function extStop(reason)
   EXT.key, EXT.on = nil, nil
   local cm = nil; pcall(function() cm = AV.pc.PlayerCameraManager end)
   if not valid(cm) then log("камера игрока 2: «внешняя камера» — менеджера уже нет (%s)", tostring(reason)); return end
+  if cname(cm) ~= "CameraManager" then log("камера игрока 2: менеджер %s — не камера игры, «стоп» не шлю (%s)", cname(cm), tostring(reason)); return end   -- v6.93
   local r = extCall(string.format("stop %x", cm:GetAddress()))
   log("камера игрока 2: менеджер игры — снова обычный (%s) — %s", tostring(reason), tostring(r))
 end
@@ -2215,6 +2216,15 @@ function p2ExtTick(force)
   -- менеджер должен принадлежать этому контроллеру (иначе — объект прежнего мира)
   local own = nil; pcall(function() own = cm.PCOwner end)
   if not (valid(own) and addrOf(own) == addrOf(pc2)) then return end
+  -- v6.93: только менеджер камер игры (Helios CameraManager, как у Моно). Сразу после создания второго игрока у него
+  -- бывает обычный PlayerCameraManager движка — у того нет полей Helios (+0x27D0 и дальше), внешняя камера читала
+  -- чужую память: фатал exe+0xA27620 (03:30:22, и v6.76 01:38:20)
+  local cls1, cls2 = "?", "?"
+  pcall(function() cls1 = cname(S.pc1.PlayerCameraManager) end); pcall(function() cls2 = cname(cm) end)
+  if cls2 ~= "CameraManager" or cls1 ~= cls2 then
+    if EXT.badCls ~= cls2 then EXT.badCls = cls2; log("камера игрока 2: менеджер камер %s (у Моно %s) — внешнюю камеру не включаю", cls2, cls1) end
+    return
+  end
   local key = addrOf(cm) .. ":" .. addrOf(SPL.cam)
   if EXT.key ~= key then EXT.key, EXT.on = key, nil end
   -- нужна ли «внешняя камера»

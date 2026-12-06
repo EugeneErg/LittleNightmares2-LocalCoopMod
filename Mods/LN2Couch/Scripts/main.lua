@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.12"
+local VERSION = "v7.13"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13811,8 +13811,9 @@ function orlTick()
     if not SIXP.on then
       local c = sixpPC2()
       local ready, nr = sixPlayerReady(S.six)
-      local air = false; pcall(function() local m = S.six.CharacterMovement.MovementMode; air = (m == 3 or m == 6) end)
-      local why = (not valid(c) and "нет второго игрока") or (not ready and nr) or (air and "в прыжке/на уступе") or nil
+      -- падение (режим 3) не мешает — игрок сам приземлится; ждём только уступ/лазание ИИ (режим 6)
+      local air = false; pcall(function() air = (S.six.CharacterMovement.MovementMode == 6) end)
+      local why = (not valid(c) and "нет второго игрока") or (not ready and nr) or (air and "на уступе") or nil
       if why then
         if r.waitSaid ~= why then r.waitSaid = why; log("эстафета приказа: %s — взять пока нельзя: %s", nm, why) end
       elseif orlDetach(r) then
@@ -18435,7 +18436,9 @@ function sixPlayerReady(six)
   SIXP.born = SIXP.born or {}
   local a = addrOf(six)
   if not SIXP.born[a] then SIXP.born[a] = S.frames end
-  if S.frames - SIXP.born[a] < 60 then return false, "Шестая только появилась" end
+  -- v7.13: готовность — по частям (ниже), возраст только 3 кадра. Журнал v7.12 12:41:15: спаунер создаёт новую Шестую
+  -- ровно в начале сцены «за угол»; 2 с ожидания «только появилась» = 2 с бега ИИ по лестнице вместо игрока
+  if S.frames - SIXP.born[a] < 3 then return false, "Шестая только появилась" end
   local cm, ovr = nil, nil
   pcall(function() cm = six.CharacterMovement end); pcall(function() ovr = six.mAnimationOverrideComponent end)
   if not valid(cm) then return false, "у Шестой нет движения" end

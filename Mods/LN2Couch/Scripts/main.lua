@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.66"
+local VERSION = "v7.67"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -7923,6 +7923,10 @@ function monoSupportTick()
   if MS.state == nil then
     if not p1edge then return end
     if S.hoisting then return end
+    -- v7.67: Шестая (игрок 2) уже в стойке подсадки (sixPlayerSupportTick) — хват Моно это его часть (запрыгнуть),
+    -- а не вторая стойка; у люка подсадку ведёт hatchPlayersTick
+    if SIXP and (SIXP.support or SIXP.ins) then return end
+    if HT and HT.state then return end
     local ml = S.mono:K2_GetActorLocation()
     local best, bd, bl, bdir = nil, 150, nil, nil
     for _, cn in ipairs({ "HoistPlayerInteraction_C" }) do   -- v4.05: особые места — только Шестая под ИИ
@@ -8141,6 +8145,7 @@ HT_ANIM_PATH = {
   hang = "/Game/Characters/Six/Animations/ANIM_Six_SixHangFallIdle.ANIM_Six_SixHangFallIdle",
   fall = "/Game/Characters/Six/Animations/ANIM_Six_TrappedInCabin_HangFallDown.ANIM_Six_TrappedInCabin_HangFallDown",
   react = "/Game/Characters/Player/Animations/ANIM_Player_ReactSixFall.ANIM_Player_ReactSixFall",
+  legs = "/Game/Characters/Player/Animations/ANIM_Player_SixHangFallHelpUp.ANIM_Player_SixHangFallHelpUp",
 }
 function htAnim(k)
   HT.anims = HT.anims or {}
@@ -8241,7 +8246,14 @@ function hatchPlayersTick()
   if HT.state == nil then
     for i, h in ipairs(heroes) do
       local other = heroes[3 - i]
-      local grounded = false; pcall(function() local m = h.p.CharacterMovement.MovementMode; grounded = (m == 1 or m == 3) end)
+      local mm = 0; pcall(function() mm = h.p.CharacterMovement.MovementMode end)
+      local grounded = (mm == 1 or mm == 3)
+      -- v7.67: «прыгнул, потом нажал схватить» — тоже вис (в воздухе у места: «схватить» нажат или зажат)
+      if mm == 3 and dist(h.p) < 150 and (h.gEdge or (h.g and h.aEdge)) then
+        local ok = hang(h); HT.mode = 1
+        log("люк (игроки): %s — «схватить» в прыжке, виснет на ручке (%s)", h.who, ok and "ok" or "нет анимации")
+        return
+      end
       if grounded and dist(h.p) < 120 then
         if h.aEdge and h.g then
           local ok = hang(h); HT.mode = 1
@@ -8264,7 +8276,7 @@ function hatchPlayersTick()
   if HT.state == "ready" then
     local hd = heroes[heroIdx(HT.hold)]; local ot = heroes[3 - heroIdx(HT.hold)]
     if not hd.g then HT.h = nil; finish(hd.who .. " вышел из стойки подсадки"); return end
-    if ot.gEdge and dist(ot.p) < 250 then
+    if (ot.gEdge or ot.aEdge) and dist(ot.p) < 300 then
       local ok = hang(ot); HT.hold = hd; HT.state = "jump"; HT.pullAt = S.frames + 45
       log("люк (игроки): %s подсаживает %s — тот у ручки и виснет, %s держит за ноги (%s)", hd.who, ot.who, hd.who, ok and "ok" or "нет анимации")
     end
@@ -8283,8 +8295,10 @@ function hatchPlayersTick()
     if HT.hold and HT.pullAt and S.frames >= HT.pullAt then pull = true end
     if not HT.hold and ot.gEdge and dist(ot.p) < 150 then
       HT.hold = ot; msLock(ot.pc, true)
-      local ra = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
-      if ra then msOverride(ot.p, ra, 1, true) end
+      -- v7.67: держит за ноги — не стойка подсадки (пользователь: «тоже встаёт в подсадку»), а анимация игры
+      -- «помочь висящей Шестой» (ANIM_Player_SixHangFallHelpUp; скелет общий — и для Шестой)
+      local la = htAnim("legs")
+      if la then msOverride(ot.p, la, 1, false) end
       HT.pullAt = S.frames + 30
       log("люк (игроки): %s схватил %s за ноги — тянут", ot.who, h.who)
     end
@@ -15913,6 +15927,7 @@ function sixPlayerSupportTick()
   local edge = held and not SIXP.supPrev; SIXP.supPrev = held
   if not (edge and SIXP.on and valid(S.six) and valid(S.mono)) then return end
   if MS and MS.state then return end   -- Моно сам в поддержке — курок для его подсадки
+  if HT and HT.state then return end   -- v7.67: у люка подсадку ведёт hatchPlayersTick
   local busy = false
   pcall(function() if S.six.CharacterMovement.MovementMode ~= 1 then busy = true end end)
   for _, n in ipairs({ "PlayerPickupInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface" }) do

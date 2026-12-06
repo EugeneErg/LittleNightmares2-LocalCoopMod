@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.38"
+local VERSION = "v7.39"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14339,6 +14339,29 @@ end
 -- Моно, реагирует и на Шестую — к фильтру с битом Моно добавляется бит Шестой. Зоны «только Шестая» (сюжет её ИИ)
 -- и зоны врагов не трогаем. Кооператив выключен — фильтры как были
 PFE = PFE or { seen = {}, orig = {} }
+-- v7.39 (разбор «дверь открылась только для Моно»): кто из героев вошёл/вышел из зоны сценария и с каким фильтром
+ZLOG = ZLOG or { hooked = false, n = 0 }
+function zoneLogHook()
+  if ZLOG.hooked then return end
+  ZLOG.hooked = true
+  for _, fn in ipairs({ "OnBeginOverlap", "OnEndOverlap" }) do
+    local ok, e = pcall(RegisterHook, "/Script/Helios.PawnTriggerVolume:" .. fn, function(ctx, a1, a2)
+      pcall(function()
+        if not (SIX_PLAYER and S.coop) or ZLOG.n > 400 then return end
+        local vol = ctx:get(); local other = nil
+        pcall(function() other = a2:get() end)
+        if not valid(other) then pcall(function() other = a1:get() end) end
+        local who = (valid(other) and addrOf(other) == addrOf(S.six)) and "Шестая" or ((valid(other) and addrOf(other) == addrOf(S.mono)) and "Моно" or nil)
+        if not who then return end
+        ZLOG.n = ZLOG.n + 1
+        local f = -1; pcall(function() f = math.tointeger(vol.mPawnFilter.mPawnFilter) end)
+        local full = vol:GetFullName()
+        log("зона: %s %s %s (%s), фильтр %s", who, fn == "OnBeginOverlap" and "вошла/вошёл в" or "вышла/вышел из", vol:GetFName():ToString(), full:match("/(LVL_[^%.]+)%.") or "?", tostring(f))
+      end)
+    end)
+    log("зоны (разбор): перехват %s — %s", fn, ok and "есть" or tostring(e):sub(1, 100))
+  end
+end
 function pawnFilterTick()
   local on = SIX_PLAYER and S.coop
   if not on then
@@ -14350,6 +14373,7 @@ function pawnFilterTick()
     end
     return
   end
+  if LOGS_ON then pcall(zoneLogHook) end
   local added, bad, names = 0, 0, {}
   for _, v in ipairs(FindAllOf("PawnTriggerVolume") or {}) do
     if valid(v) then

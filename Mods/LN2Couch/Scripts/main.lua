@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.01"
+local VERSION = "v7.02"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18087,6 +18087,33 @@ function sixpPC2()
     if id == P2_PAD and valid(c) then return c end
   end
 end
+-- v7.02: экземпляр анимации героя или nil — без вызова метода у пустой сетки
+function sixpAnimOf(pawn)
+  if not valid(pawn) then return nil end
+  local mesh, inst = nil, nil
+  pcall(function() mesh = pawn.Mesh end)
+  if not valid(mesh) then return nil end
+  pcall(function() inst = mesh:GetAnimInstance() end)
+  if valid(inst) then return inst end
+  return nil
+end
+-- v7.02: ФАТАЛ 11:22:42 (exe+0xA1E227, чтение 0x1D0 — метод у пустой обёртки, вызов из UE4SS): в сцене кухни игра
+-- создала новую Шестую спаунером (BP_PlaypalSixSpawner9, 11:22:41.76), через 0.7 с приказов нет → мод взял её, пока
+-- у неё не было экземпляра анимации/компонентов. Берём только готовую: живёт ≥ 2 с, есть движение, сетка, анимация,
+-- узел оверлеев; у Моно тоже есть анимация
+function sixPlayerReady(six)
+  SIXP.born = SIXP.born or {}
+  local a = addrOf(six)
+  if not SIXP.born[a] then SIXP.born[a] = S.frames end
+  if S.frames - SIXP.born[a] < 60 then return false, "Шестая только появилась" end
+  local cm, ovr = nil, nil
+  pcall(function() cm = six.CharacterMovement end); pcall(function() ovr = six.mAnimationOverrideComponent end)
+  if not valid(cm) then return false, "у Шестой нет движения" end
+  if not sixpAnimOf(six) then return false, "у Шестой нет анимации" end
+  if not valid(ovr) then return false, "у Шестой нет узла анимаций" end
+  if not sixpAnimOf(S.mono) then return false, "у Моно нет анимации" end
+  return true
+end
 function sixpWire(c, six)
   local t = {}
   local nav, br, an = nil, nil, nil
@@ -18234,13 +18261,20 @@ function sixPlayerTakeCore(c, six)
   for _, f in ipairs(SIXP_LOCO) do pcall(function() if SIXP.loco[f] == nil then SIXP.loco[f] = six.CharacterMovement[f] end; six.CharacterMovement[f] = S.mono.CharacterMovement[f] end) end
   -- анимации: основа — набор Моно (вис, подъём, хваты), поверх — её набор
   pcall(function()
-    local si = six.Mesh:GetAnimInstance(); local mi = S.mono.Mesh:GetAnimInstance()
-    local cur = si.mDefaultAnimationSet
-    if valid(cur) and cur:GetFName():ToString() ~= mi.mDefaultAnimationSet:GetFName():ToString() then SIXP.set = cur end
-    si.mDefaultAnimationSet = mi.mDefaultAnimationSet
-    if SIXP.ovrFor ~= addrOf(six) then SIXP.ovrFor = addrOf(six); six.mAnimationOverrideComponent:AddOverrideAnimationSlots(SIXP.set, OVR_PRIO_LOCOMOTION) end
+    -- v7.02: каждый подобъект — после проверки (метод у пустой обёртки роняет игру мимо pcall)
+    local si, mi, ovr = sixpAnimOf(six), sixpAnimOf(S.mono), nil
+    pcall(function() ovr = six.mAnimationOverrideComponent end)
+    if not (valid(si) and valid(mi)) then return end
+    local cur, mset = nil, nil
+    pcall(function() cur = si.mDefaultAnimationSet end); pcall(function() mset = mi.mDefaultAnimationSet end)
+    if not valid(mset) then return end
+    if valid(cur) and cur:GetFName():ToString() ~= mset:GetFName():ToString() then SIXP.set = cur end
+    si.mDefaultAnimationSet = mset
+    if SIXP.ovrFor ~= addrOf(six) and valid(ovr) and valid(SIXP.set) then SIXP.ovrFor = addrOf(six); ovr:AddOverrideAnimationSlots(SIXP.set, OVR_PRIO_LOCOMOTION) end
   end)
-  pcall(function() showActor(six, true); six:SetActorEnableCollision(true); six.CharacterMovement:SetComponentTickEnabled(true) end)
+  pcall(function() showActor(six, true); six:SetActorEnableCollision(true) end)
+  local cm = nil; pcall(function() cm = six.CharacterMovement end)
+  if valid(cm) then pcall(function() cm:SetComponentTickEnabled(true) end) end
   SIXP.on, SIXP.six, SIXP.pc = true, addrOf(six), c
   log("Шестая — второй игрок: взял (Possess %s, связи %s, набор поверх %s)", okP and "ok" or "ошибка", w, valid(SIXP.set) and SIXP.set:GetFName():ToString() or "-")
 end
@@ -18340,7 +18374,8 @@ function sixPlayerTick()
     return
   end
   local busy = nil; pcall(function() busy = sixBusyNow() end)
-  local why = need or busy
+  local ready, notReady = sixPlayerReady(six)
+  local why = need or busy or (not ready and notReady) or nil
   if why then
     if SIXP.waitWhy ~= why then SIXP.waitWhy = why; log("Шестая — второй игрок: жду — %s", tostring(why)) end
     return

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.59"
+local VERSION = "v7.60"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4273,6 +4273,14 @@ local function setCoop(on, allowNoSix)
     S.ai = nil; pcall(function() S.ai = S.six.Controller end)
     -- v2.67: если Шестую сейчас ведёт второй контроллер игрока — её ИИ тот, что был
     if valid(S.ai) and SN and valid(SN.pc) and S.ai == SN.pc then S.ai = SN.ai end
+    -- v7.60: после пересоздания героев Шестая могла остаться у контроллера игрока 2 (отдать ИИ не дали — «не жива»):
+    -- её ИИ — прежний SIXP.ai, если он ещё жив
+    if valid(S.ai) and cname(S.ai):find("PlayerPawnController") and SIXP and valid(SIXP.ai) then
+      log("кооператив: Шестая у контроллера игрока (%s) — её ИИ беру прежний (%s)", cname(S.ai), cname(SIXP.ai))
+      S.ai = SIXP.ai
+      pcall(function() S.ai:Possess(S.six) end)
+      if SIXP then SIXP.on = false end
+    end
     SN.ai = S.ai
     log("Моно: %s у %s | Шестая: %s у %s", cname(S.mono), cname(S.mono.Controller), cname(S.six), cname(S.ai))
     pcall(sixLookSave, S.six)
@@ -21761,7 +21769,14 @@ local function Tick()
     local deathTD = S.deathTDAt and S.frames >= S.deathTDAt
     if deathTD then S.deathTDAt = nil; log("смерть Моно: убираю клона и второго игрока — иначе игра не возрождает (тьма)") end
     S.tdDeath = deathTD
-    if deathTD or (S.wnBad or 0) >= 15 or not valid(hero) or (MODE ~= "drive" and not valid(S.pc2)) then
+    -- v7.60: и Моно. Журнал 19:50:49 (загрузка у чердака): игра пересоздала Моно, Шестая осталась той же —
+    -- проверка смотрела только на Шестую: кооператив «включён» со старым (удалённым) Моно, sixPlayerTick отдал Шестую
+    -- ИИ («кооператив выключен») и больше не брал, само-включение кооператива не срабатывало (S.coop = true).
+    -- Теперь пропал любой из героев — то же, что смена уровня: всё выключаем, кооператив включится сам с новыми героями
+    local monoGone = not valid(S.mono)
+    if monoGone and not S.monoGoneSaid then S.monoGoneSaid = true; log("кооператив: Моно пропал (игра пересоздаёт героев) — как смена уровня") end
+    if not monoGone then S.monoGoneSaid = nil end
+    if deathTD or (S.wnBad or 0) >= 15 or not valid(hero) or monoGone or (MODE ~= "drive" and not valid(S.pc2)) then
       S.wnBad = 0
       if S.swap then pcall(swapTest) end
       if S.pcTest then pcall(playerCtrlTest, false) end

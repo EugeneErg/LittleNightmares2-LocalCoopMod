@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.92"
+local VERSION = "v7.93"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -20182,7 +20182,15 @@ function sixSpawnGuard()
   local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
   heroSpawnGuard(HSG.six, six, "Шестая")
   local mono = nil
-  pcall(function() local pc = S.pc1; if valid(pc) then mono = pc.Pawn end end)
+  -- v7.93: сначала — контроллер с ControllerId 0 среди контроллеров героев. Журналы 23:03:20 и 23:08:00: после загрузки
+  -- S.pc1 ещё указывал на контроллер меню (PlayerController, пешка nil) — сторож пола не видел нового Моно, тот стоял
+  -- на записанном месте без пола, проваливался и пропадал (через ~6 с у игрока 1 пешки нет — чёрный экран)
+  pcall(function()
+    for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+      if valid(c) and c.Player.ControllerId == 0 and valid(c.Pawn) then mono = c.Pawn end
+    end
+  end)
+  if not valid(mono) then pcall(function() local pc = S.pc1; if valid(pc) then mono = pc.Pawn end end) end
   if not valid(mono) then pcall(function() mono = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn end) end
   if not valid(mono) then mono = S.mono end
   if valid(mono) and cname(mono) == "BP_PlayerPawn_C" then heroSpawnGuard(HSG.mono, mono, "Моно") end

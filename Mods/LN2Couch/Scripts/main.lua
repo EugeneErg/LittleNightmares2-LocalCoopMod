@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.29"
+local VERSION = "v7.30"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14073,22 +14073,36 @@ function spFollowChain(fromKey, why)
   end
 end
 -- ИИ Шестой ведёт её к точке / у точки: какая точка и какое поведение (только читаем свежие ссылки)
+-- v7.30: журнал v7.29 16:03:10–39: после шага ComeOut ИИ довёл Шестую до исчезновения, а мод ни разу не увидел
+-- SP_WaitInStairs — функция брала UseSmartPointAction (старой точки) раньше GoUseSmartPointAction (новой цели).
+-- Теперь цель — GoUseSmartPointAction, если он идёт; шаг — только у UseSmartPointAction той же точки. И запись в журнал
+-- всех идущих поведений ИИ при каждом изменении (знать, что ИИ делает между точками: переходы, BP_Transition…)
 function sixAiPoint()
-  local sp, act, usep = nil, nil, nil
+  local go, goAct, use, usep, names = nil, nil, nil, nil, {}
   pcall(function()
     local rs = runningStatus()
     for _, p in ipairs(sixPatternsG()) do
-      local cn = cname(p)
-      if cn == "GoUseSmartPointAction" or cn == "UseSmartPointAction" or cn == "UseSmartPointOnceAction" then
-        local ok, stt = pcall(function() return p:GetStatus() end)
-        if ok and stt == rs then
+      local ok, stt = pcall(function() return p:GetStatus() end)
+      if ok and stt == rs then
+        local cn = cname(p)
+        names[#names + 1] = cn
+        if cn == "GoUseSmartPointAction" or cn == "UseSmartPointAction" or cn == "UseSmartPointOnceAction" then
           local x = nil; pcall(function() x = p.mSmartPoint end)
-          if valid(x) then sp, act = x, cn; if cn == "UseSmartPointAction" then usep = p end; if cn ~= "GoUseSmartPointAction" then break end end
+          if valid(x) then
+            if cn == "GoUseSmartPointAction" then go, goAct = x, cn
+            elseif not use then use = x; if cn == "UseSmartPointAction" then usep = p end end
+          end
         end
       end
     end
   end)
-  return sp, act, usep
+  local sig = table.concat(names, ",")
+  if SIX_PLAYER and not (SIXP and SIXP.on) and sig ~= SPCAT.patSig then SPCAT.patSig = sig; log("ИИ Шестой: поведения [%s]", sig) end
+  if go then
+    if use and addrOf(use) ~= addrOf(go) then usep = nil end
+    return go, goAct, usep
+  end
+  return use, use and "UseSmartPointAction" or nil, usep
 end
 -- v7.25: ТЕКУЩИЙ ШАГ точки. Запись sw1 (15:30): UseSmartPointAction.mLastPattern — UseSmartPointOnceAction, его
 -- mSPOrder — приказ шага (AIScriptedAnimOrder_N = запись mOrders точки). Шаг-выход: ПОСЛЕДНИЙ шаг точки, у которой

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.78"
+local VERSION = "v7.79"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8320,16 +8320,43 @@ function hatchPlayersTick()
   end
   -- время — игровые секунды (такты мода ~13 в секунду, не 30)
   local now = 0; pcall(function() now = UEHelpers.GetGameplayStatics():GetTimeSeconds(UEHelpers.GetWorld()) end)
+  -- v7.79: ДЁРГАНЬЕ — отдельная анимация (пользователь). Порядок сцены: рывок ручки 2,3 с (JumpToHandle), потом петля
+  -- виса с дёрганьем ANIM_Six_SixHangFallIdle (шаг IdleWait, 5,03 с; ручка в это время в своей петле), потом срыв.
+  -- Поза петли снята от пола (тело у ИИ стоит на полу, NoMovement), а наш висящий — в висе игры, тело наверху: на время
+  -- петли сетку героя опускаем на разницу высот (тело в висе − тело стоя на полу у места), после — назад
+  local function meshShift(h, dz)
+    pcall(function()
+      local m = h.p.Mesh
+      if dz then
+        local r = m.RelativeLocation; HT.meshRel = { X = r.X, Y = r.Y, Z = r.Z }
+        m:K2_SetRelativeLocation({ X = r.X, Y = r.Y, Z = r.Z - dz }, false, {}, true)
+      elseif HT.meshRel then
+        m:K2_SetRelativeLocation(HT.meshRel, false, {}, true); HT.meshRel = nil
+      end
+    end)
+  end
   if HT.sh then
     local sh = HT.sh; local h = heroOf(sh.who)
     if not h.hang then
+      if sh.stage == "jerk" then msStop(h.p); meshShift(h, nil) end
       stepReset(); HT.sh = nil
       log("люк (игроки): %s спрыгнул раньше срыва — шаг отменён, ручка в исходное", h.who)
-    elseif now - sh.t0 >= sh.len then
+    elseif sh.stage == "grab" and now - sh.t0 >= sh.len then
+      local L, D = {}, {}; pcall(function() o:GetInitiatorVectors(L, D) end)
+      local cz = nil; pcall(function() cz = h.p:K2_GetActorLocation().Z end)
+      local dz = (cz and type(L.Z) == "number") and (cz - L.Z) or 0
+      meshShift(h, dz)
+      local ja = htAnim("hang")
+      local okA = msOverride(h.p, ja, 1, false)
+      local len = 5.03; pcall(function() len = ja:GetPlayLength() end)
+      sh.stage, sh.t0, sh.len = "jerk", now, len
+      log("люк (игроки): %s дёргается на ручке (анимация виса сцены %s; сетка ниже на %.0f см — поза снята от пола)", h.who, okA and "ok" or "нет", dz)
+    elseif sh.stage == "jerk" and now - sh.t0 >= sh.len then
+      msStop(h.p); meshShift(h, nil)
       pcall(function() h.hi:ReleaseGrab(1) end)
       pcall(function() hatch:SixFalls_OpenHatch() end)
-      HT.sh = nil; HT.fallen = true
-      log("люк (игроки): %s сорвался с ручки — люк «упала» (2); теперь подсадка: «схватить» без прыжка у места — стойка", h.who)
+      HT.sh = nil; HT.fallen = true; HT.fallT = now
+      log("люк (игроки): %s сорвался с ручки — люк «упала» (2); теперь подсадка: отпусти и снова «схватить» без прыжка у места", h.who)
     end
     return
   end
@@ -8338,7 +8365,7 @@ function hatchPlayersTick()
       if h.hang then
         pcall(function() hatch:SixGrabs() end)
         local len = 2.3; pcall(function() local ha = StaticFindObject("/Game/GameplayLogic/Hangables/Animations/ANIM_Handle_SixHangFallJump.ANIM_Handle_SixHangFallJump"); if ha then len = ha:GetPlayLength() end end)
-        HT.sh = { who = h.who, at = S.frames, t0 = now, len = len }
+        HT.sh = { who = h.who, at = S.frames, t0 = now, len = len, stage = "grab" }
         log("люк (игроки): %s висит — ручка рвётся вниз, висящий с ней; через %.1f с срыв", h.who, len)
         return
       end
@@ -8425,7 +8452,10 @@ function hatchPlayersTick()
   if HT.state == nil and (hs >= 2 or HT.fallen) then
     for _, h in ipairs(heroes) do
       local mm = 0; pcall(function() mm = h.p.CharacterMovement.MovementMode end)
-      if mm == 1 and dist(h.p) < 150 and h.g and h.gHeld >= 12 then
+      -- v7.79: стойка — только «схватить», нажатый ПОСЛЕ срыва (держал с виса — не стойка) и ~0,4 с
+      if h.gEdge then HT["gs" .. h.who] = now end
+      local fresh = (HT["gs" .. h.who] or -1) > (HT.fallT or -1)
+      if mm == 1 and fresh and dist(h.p) < 150 and h.g and h.gHeld >= 6 then
         local L, D = {}, {}
         pcall(function() o:GetInitiatorVectors(L, D) end)
         local L2, D2 = {}, {}

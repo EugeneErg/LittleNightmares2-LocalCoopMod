@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.96"
+local VERSION = "v6.97"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18202,12 +18202,25 @@ end
 function sixPlayerRelease(why)
   if not SIXP.on then return end
   local six = S.six
+  -- v6.97: фатал 04:26:18 (exe+0xA1E227, чтение 0x1D0): Моно погиб, игра пересоздаёт героев — у уходящей Шестой
+  -- CharacterMovement и Mesh уже nullptr, а release звал six.Mesh:GetAnimInstance() (метод у пустой обёртки — UE4SS
+  -- падает мимо pcall). Каждый подобъект — только после проверки; у неживой/разбираемой Шестой ничего не трогаем
   if valid(six) and addrOf(six) == SIXP.six then
-    pcall(function() if SIXP.ucry ~= nil then six.bUseControllerRotationYaw = SIXP.ucry end end)
-    for f, v in pairs(SIXP.loco or {}) do pcall(function() six.CharacterMovement[f] = v end) end
-    pcall(function() if valid(SIXP.set) then six.Mesh:GetAnimInstance().mDefaultAnimationSet = SIXP.set end end)
-    pcall(function() if valid(SIXP.pc) then SIXP.pc:UnPossess() end end)
-    pcall(function() if valid(SIXP.ai) then SIXP.ai:Possess(six) end end)
+    local cm, mesh, inst = nil, nil, nil
+    pcall(function() cm = six.CharacterMovement end)
+    pcall(function() mesh = six.Mesh end)
+    if valid(mesh) then pcall(function() inst = mesh:GetAnimInstance() end) end
+    local alive = false
+    if valid(cm) and valid(mesh) then pcall(function() alive = six:IsAlive() ~= false end) end
+    if alive then
+      pcall(function() if SIXP.ucry ~= nil then six.bUseControllerRotationYaw = SIXP.ucry end end)
+      for f, v in pairs(SIXP.loco or {}) do pcall(function() cm[f] = v end) end
+      if valid(inst) and valid(SIXP.set) then pcall(function() inst.mDefaultAnimationSet = SIXP.set end) end
+      pcall(function() if valid(SIXP.pc) then SIXP.pc:UnPossess() end end)
+      pcall(function() if valid(SIXP.ai) then SIXP.ai:Possess(six) end end)
+    else
+      why = tostring(why) .. "; Шестая не жива/разбирается — её не трогаю"
+    end
   end
   SIXP.on = false
   log("Шестая — второй игрок: отдал ИИ (%s)", tostring(why))

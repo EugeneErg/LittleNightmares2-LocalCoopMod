@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.91"
+local VERSION = "v6.92"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3959,6 +3959,7 @@ end
 ------------------------------------------------------------------ включение / выключение
 -- v4.16: убрать лишних игроков движка (всех, кроме игрока с геймпадом 0)
 function removeExtraPlayers(tag)
+  if SIXP and SIXP.on then return end   -- v6.92: опыт «Шестая — второй игрок»: второго игрока не убирать
   if S.keepP2 then return end
   -- v5.92: игра вдвоём включена — второй игрок остаётся (он нужен до загрузки); после смерти — как раньше
   if EARLY_P2 and COOPCFG and COOPCFG.coop and tag ~= "кооператив выключен" and not S.tdDeath then
@@ -18080,9 +18081,15 @@ function sixPlayerExp(mode)
     log("опыт Шестая-игрок: выключен — Шестая снова у ИИ")
     return "выключен"
   end
-  if not (valid(six) and valid(c) and valid(S.mono)) then return "нет Шестой/контроллера/Моно" end
+  if not (valid(six) and valid(S.mono)) then return "нет Шестой/Моно" end
+  SIXP.on = true   -- до выключения кооператива: removeExtraPlayers второго игрока не уберёт
   if S.coop or (COOPCFG and COOPCFG.coop) then pcall(coopSetWant, false) end
-  SIXP.on = true
+  c = sixpPC2()
+  if not valid(c) then
+    pcall(function() UEHelpers.GetGameplayStatics():CreatePlayer(UEHelpers.GetWorld(), P2_PAD, true) end)
+    c = sixpPC2()
+  end
+  if not valid(c) then SIXP.on = false; return "второго игрока создать не вышло" end
   SIXP.old = nil; pcall(function() SIXP.old = c.Pawn end)
   SIXP.ai = nil; pcall(function() SIXP.ai = six.Controller end)
   if valid(SIXP.old) and addrOf(SIXP.old) ~= addrOf(six) then
@@ -18091,6 +18098,7 @@ function sixPlayerExp(mode)
   EP.placed = EP.placed or {}; EP.placed[addrOf(six)] = true   -- p2BrainFix не прячет/не держит Шестую
   -- Шестая — видна, со столкновениями, рядом с Моно
   pcall(function() showActor(six, true) end)
+  pcall(function() six:SetActorHiddenInGame(false); six.Mesh:SetVisibility(true, true); six.Mesh:SetHiddenInGame(false, true) end)
   pcall(function() six:K2_DetachFromActor(1, 1, 1) end)
   pcall(function() six:SetActorEnableCollision(true); six.CharacterMovement:SetComponentTickEnabled(true); six.CharacterMovement:SetMovementMode(1, 0) end)
   pcall(function()
@@ -18110,6 +18118,8 @@ function sixPlayerExp(mode)
     end)
   end
   local okP = pcall(function() c:Possess(six) end)
+  -- при создании второго игрока мод выключает такт его контроллера «до готовности героя» — включаем
+  pcall(function() c:SetActorTickEnabled(true) end); EP.tickOff = nil
   local w = sixpWire(c, six)
   pcall(avGameFocus, c)
   pcall(avNativeBind, c)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.79"
+local VERSION = "v7.80"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8139,6 +8139,7 @@ end
 -- (сам люк — SixGrabs); другой герой подходит под него (до 1,5 м) — висящий падает вместе с ручкой, люк открывается
 -- (SixFalls_OpenHatch, через 1,5 с OpenHatch — лестница, ключ «люк открыт»). Висящий жмёт прыжок или B — спрыгнул
 HATCH_PLAYERS = true
+HT_JERK_DELAY = 0.5   -- v7.80: дёрганье героя — через 0,5 с после хвата (ручка начинает трястись ~1,1 с, первый рывок петли — 0,6 с)
 HT = HT or { state = nil }
 HT_ANIM_PATH = {
   jump = "/Game/Characters/Six/Animations/ANIM_Six_SixHangFallJump.ANIM_Six_SixHangFallJump",
@@ -8335,13 +8336,21 @@ function hatchPlayersTick()
       end
     end)
   end
+  -- v7.80: остановка анимации мода без «анимации выхода» (skipExitAnimation=true): пользователь — «как будто два раза
+  -- спрыгивает» (выход из анимации мода + спрыгивание игры)
+  local function ovStop(p)
+    local oc = nil
+    if p == S.six then pcall(function() oc = S.anim.mAnimOverrideComponent end) end
+    if not valid(oc) then oc = compOf(p, "AnimationOverrideComponent") end
+    if valid(oc) then pcall(function() oc:StopAnimationSequenceOverride(true) end) end
+  end
   if HT.sh then
     local sh = HT.sh; local h = heroOf(sh.who)
     if not h.hang then
-      if sh.stage == "jerk" then msStop(h.p); meshShift(h, nil) end
+      if sh.stage == "jerk" then ovStop(h.p); meshShift(h, nil) end
       stepReset(); HT.sh = nil
       log("люк (игроки): %s спрыгнул раньше срыва — шаг отменён, ручка в исходное", h.who)
-    elseif sh.stage == "grab" and now - sh.t0 >= sh.len then
+    elseif sh.stage == "grab" and now - sh.t0 >= HT_JERK_DELAY then
       local L, D = {}, {}; pcall(function() o:GetInitiatorVectors(L, D) end)
       local cz = nil; pcall(function() cz = h.p:K2_GetActorLocation().Z end)
       local dz = (cz and type(L.Z) == "number") and (cz - L.Z) or 0
@@ -8352,15 +8361,15 @@ function hatchPlayersTick()
       sh.stage, sh.t0, sh.len = "jerk", now, len
       log("люк (игроки): %s дёргается на ручке (анимация виса сцены %s; сетка ниже на %.0f см — поза снята от пола)", h.who, okA and "ok" or "нет", dz)
     elseif sh.stage == "jerk" and now - sh.t0 >= sh.len then
-      msStop(h.p); meshShift(h, nil)
+      ovStop(h.p); meshShift(h, nil)
       pcall(function() h.hi:ReleaseGrab(1) end)
       pcall(function() hatch:SixFalls_OpenHatch() end)
-      HT.sh = nil; HT.fallen = true; HT.fallT = now
+      HT.sh = nil; HT.fallT = now
       log("люк (игроки): %s сорвался с ручки — люк «упала» (2); теперь подсадка: отпусти и снова «схватить» без прыжка у места", h.who)
     end
     return
   end
-  if not HT.state and hs < 2 and not HT.fallen then
+  if not HT.state and hs < 2 then
     for _, h in ipairs(heroes) do
       if h.hang then
         pcall(function() hatch:SixGrabs() end)
@@ -8449,7 +8458,9 @@ function hatchPlayersTick()
     end
     return
   end
-  if HT.state == nil and (hs >= 2 or HT.fallen) then
+  -- v7.80: стойка — только когда люк уже «упала» (2+) по состоянию самой игры: пока первая часть не сделана (ручка не
+  -- ушла вверх), подсадку не предлагаем (HT.fallen мог остаться от прошлой загрузки — убран)
+  if HT.state == nil and hs >= 2 then
     for _, h in ipairs(heroes) do
       local mm = 0; pcall(function() mm = h.p.CharacterMovement.MovementMode end)
       -- v7.79: стойка — только «схватить», нажатый ПОСЛЕ срыва (держал с виса — не стойка) и ~0,4 с

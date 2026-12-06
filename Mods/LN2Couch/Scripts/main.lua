@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.95"
+local VERSION = "v6.96"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17765,7 +17765,15 @@ function p2BrainFix()
           local mono = nil; pcall(function() mono = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn end)
           local monoFree = false
           pcall(function() monoFree = valid(mono) and addrOf(mono) ~= key and mono.CharacterMovement.MovementMode == 1 end)
-          if monoFree or S.frames - EP.holdAt > 900 then
+          if (monoFree or S.frames - EP.holdAt > 900) and SIX_PLAYER then
+            -- v6.96: в режиме «Шестая — второй игрок» свой герой второго игрока не нужен: не рядом с Моно, без
+            -- столкновений, стоит. Журнал v6.95: он стоял в 70 см за Моно в Trigger_HideShedFront; при взятии Шестой
+            -- (Possess + выкл. столкновений) зона сценария получала «вышел» от «игрока» и показывала стену сарая Моно
+            EP.placed[key] = true
+            pcall(function() pw:SetActorHiddenInGame(true); pw:SetActorEnableCollision(false) end)
+            pcall(function() pw.CharacterMovement:DisableMovement(); pw.CharacterMovement:SetComponentTickEnabled(false) end)
+            log("второй игрок: свой герой не нужен (Шестая — второй игрок) — оставил где создан, спрятан, без столкновений")
+          elseif monoFree or S.frames - EP.holdAt > 900 then
             EP.placed[key] = true
             pcall(function()
               if valid(mono) and addrOf(mono) ~= key then
@@ -18221,8 +18229,35 @@ function sixPlayerBindP1(now)
     pcall(function() if SIXP.pc:IsMoveInputIgnored() then SIXP.pc:ResetIgnoreMoveInput() end end)
   end
 end
+-- v6.96 (разбор): «Шестая неуправляема» (журнал v6.95) — пока второй игрок жмёт стик, раз в 2 с: что видит движок
+function sixPlayerDiag()
+  if not SIXP.on or (SIXP.diagAt or 0) > S.frames then return end
+  local st = PADS and PADS.slots and PADS.slots[pickP2Slot() or 1]
+  local moving = st and (math.abs(st.lx or 0) > 0.4 or math.abs(st.ly or 0) > 0.4 or (st.buttons or 0) ~= 0)
+  if not moving then return end
+  SIXP.diagAt = S.frames + 60
+  local c, six, t = SIXP.pc, S.six, {}
+  t[#t + 1] = string.format("стик (%.2f,%.2f) b%d", st.lx or 0, st.ly or 0, st.buttons or 0)
+  pcall(function() t[#t + 1] = string.format("ось движка X %.2f Y %.2f", c:GetInputAnalogKeyState(key("Gamepad_LeftX")), c:GetInputAnalogKeyState(key("Gamepad_LeftY"))) end)
+  pcall(function() t[#t + 1] = "запрет движения " .. tostring(c:IsMoveInputIgnored()) end)
+  pcall(function() t[#t + 1] = "такт контроллера " .. tostring(c:IsActorTickEnabled()) end)
+  pcall(function() t[#t + 1] = "камера " .. cname(c.PlayerCameraManager) end)
+  pcall(function() t[#t + 1] = "вид " .. cname(c:GetViewTarget()) end)
+  pcall(function() t[#t + 1] = "её контроллер " .. cname(six.Controller) .. ((addrOf(six.Controller) == addrOf(c)) and "(наш)" or "(чужой)") end)
+  pcall(function() local v = six:GetLastMovementInputVector(); t[#t + 1] = string.format("ввод героини (%.2f,%.2f)", v.X, v.Y) end)
+  pcall(function() local v = c.mBodyAnimator:GetMoveInput(); t[#t + 1] = string.format("тело (%.2f,%.2f)", v.X, v.Y) end)
+  pcall(function() local v = six:GetVelocity(); t[#t + 1] = string.format("скорость %.0f", math.sqrt(v.X * v.X + v.Y * v.Y)) end)
+  pcall(function() local m = six.CharacterMovement; t[#t + 1] = string.format("режим %s, такт движения %s, тяжесть %.1f", tostring(m.MovementMode), tostring(m:IsComponentTickEnabled()), m.GravityScale) end)
+  pcall(function() t[#t + 1] = "такт героини " .. tostring(six:IsActorTickEnabled()) end)
+  pcall(function() t[#t + 1] = "состояние " .. c:GetStateName():ToString() end)
+  local sv, sw = AV.bindOut, AV.bindWho; AV.bindOut = nil; AV.bindWho = "второго (разбор)"
+  pcall(avNativeBind, c, false)
+  local bo = AV.bindOut; AV.bindOut, AV.bindWho = sv, sw
+  if bo then t[#t + 1] = "привязки: " .. bo:gsub("\n", " | ") end
+  log("Шестая — второй игрок (разбор): %s", table.concat(t, "; "))
+end
 function sixPlayerTick()
-  if SIXP.on then sixPlayerBindP1(false) end
+  if SIXP.on then sixPlayerBindP1(false); pcall(sixPlayerDiag) end
   if not (S.coop and valid(S.mono) and valid(S.pc1)) then if SIXP.on then sixPlayerRelease("кооператив выключен") end; return end
   local six = S.six
   if not valid(six) then return end

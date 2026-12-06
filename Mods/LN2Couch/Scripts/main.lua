@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.03"
+local VERSION = "v7.04"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13553,6 +13553,7 @@ function ordrStart(o, cls)
   local t = {}
   for _, k in ipairs(cands) do t[#t + 1] = string.format("%s %.0f см", k.name, k.d) end
   ORDR.cur = { n = ORDR.n, cls = cls, cands = cands, at = S.frames }
+  pcall(ordCatNote, ORDR.cur, "start")
   log("приказы (разведка) %d: %s — цели-кандидаты: %s", ORDR.n, cls, #t > 0 and table.concat(t, ", ") or "нет")
 end
 function ordrEnd()
@@ -13565,6 +13566,88 @@ function ordrEnd()
     if sl and l then t[#t + 1] = string.format("%s %.0f см (было %.0f)", k.name, math.sqrt((l.x - sl.x)^2 + (l.y - sl.y)^2 + (l.z - sl.z)^2), k.d) end
   end
   log("приказы (разведка) %d кончился через %.1f с: %s — Шестая от кандидатов: %s", r.n, (S.frames - r.at) / 30, r.cls, #t > 0 and table.concat(t, ", ") or "-")
+  pcall(ordCatNote, r, "end", (S.frames - r.at) / 30, r.p2ran and "бежал игрок 2, у цели ИИ" or "ИИ")
+end
+-- v7.04: КАТАЛОГ ПРИКАЗОВ (запоминаем, что встречалось, между запусками): orders_catalog.txt — строка на пару
+-- «класс + цель»: сколько раз, первый раз, последнее расстояние в начале, длительность, кто выполнил. Новое — в журнал
+ORDCAT = ORDCAT or { loaded = false, rows = {} }
+function ordCatLoad()
+  if ORDCAT.loaded then return end
+  ORDCAT.loaded = true
+  local f = io.open(DIR .. "orders_catalog.txt", "r"); if not f then return end
+  for line in f:lines() do
+    local k, n, first, d, dur, who = line:match("^([^\t]+)\t(%d+)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)")
+    if k then ORDCAT.rows[k] = { n = tonumber(n), first = first, d = d, dur = dur, who = who } end
+  end
+  f:close()
+end
+function ordCatSave()
+  local f = io.open(DIR .. "orders_catalog.txt", "w"); if not f then return end
+  local ks = {}; for k in pairs(ORDCAT.rows) do ks[#ks + 1] = k end; table.sort(ks)
+  for _, k in ipairs(ks) do local r = ORDCAT.rows[k]; f:write(string.format("%s\t%d\t%s\t%s\t%s\t%s\n", k, r.n, r.first or "", r.d or "", r.dur or "", r.who or "")) end
+  f:close()
+end
+function ordCatKey(r)
+  local tgt = "-"
+  for _, k in ipairs(r.cands or {}) do if k.name == "mSmartPoint" or k.name == "mLookAtActor" then pcall(function() tgt = k.obj:GetOuter():GetFName():ToString() end); if tgt == "-" then pcall(function() tgt = k.obj:GetFName():ToString() end) end end end
+  return r.cls .. " " .. tgt
+end
+function ordCatNote(r, phase, dur, who)
+  pcall(ordCatLoad)
+  local key = ordCatKey(r)
+  local row = ORDCAT.rows[key]
+  if phase == "start" then
+    if not row then row = { n = 0, first = os.date("%Y-%m-%d %H:%M") }; ORDCAT.rows[key] = row; log("приказы: НОВЫЙ — %s (в каталоге его не было)", key) end
+    row.n = row.n + 1
+    local d = r.cands and r.cands[1] and r.cands[1].d or -1
+    row.d = string.format("%.0f", d)
+  else
+    if row then row.dur = string.format("%.1f", dur or 0); row.who = who or "" end
+  end
+  pcall(ordCatSave)
+end
+-- v7.04: «ИГРОК 2 БЕЖИТ К ЦЕЛИ ПРИКАЗА САМ» — прототип на AIScriptedSmartPointOrder (цель — mSmartPoint).
+-- Пока до умной точки дальше ORD_ARRIVE — Шестая у игрока 2 (приказ висит у её ИИ). У точки — ИИ доигрывает
+-- действие. Сдаёмся (ИИ сразу) если: за ORD_GIVEUP_S секунд Шестая не стала ближе на 0.5 м; или точка в списке
+-- orders_ai.txt (имя умной точки или класс приказа — строка на имя) — сцены «по времени», найденные в игре
+ORD_ARRIVE = 180
+ORD_GIVEUP_S = 20
+ORDRUN = ORDRUN or { key = nil }
+function ordAiList()
+  if ORDRUN.aiList then return ORDRUN.aiList end
+  ORDRUN.aiList = {}
+  local f = io.open(DIR .. "orders_ai.txt", "r")
+  if f then for line in f:lines() do local t = line:gsub("%s+$", ""); if t ~= "" and not t:find("^%-%-") then ORDRUN.aiList[#ORDRUN.aiList + 1] = t end end; f:close() end
+  return ORDRUN.aiList
+end
+-- вернуть причину отдать ИИ или nil (бежит игрок); вызывается, когда у Шестой приказ сценария
+function ordPlayerRuns()
+  local r = ORDR.cur
+  if not r or r.cls ~= "AIScriptedSmartPointOrder" then return false, "не «иди к точке»" end
+  local tgt = nil
+  for _, k in ipairs(r.cands or {}) do if k.name == "mSmartPoint" then tgt = k end end
+  if not tgt then return false, "у приказа нет точки" end
+  local key = tostring(r.n)
+  local nm = ordCatKey(r)
+  for _, w in ipairs(ordAiList()) do if nm:find(w, 1, true) then return false, "в списке «только ИИ» (" .. w .. ")" end end
+  local l, sl = ordrLoc(tgt.obj) or tgt.loc, ordrLoc(S.six)
+  if not (l and sl) then return false, "нет координат" end
+  local d = math.sqrt((l.x - sl.x)^2 + (l.y - sl.y)^2 + (l.z - sl.z)^2)
+  if ORDRUN.key ~= key then ORDRUN.key = key; ORDRUN.best = d; ORDRUN.bestAt = S.frames; ORDRUN.gaveUp = nil; ORDRUN.said = nil end
+  if ORDRUN.gaveUp then return false, ORDRUN.gaveUp end
+  if d < ORDRUN.best - 50 then ORDRUN.best = d; ORDRUN.bestAt = S.frames end
+  if d <= ORD_ARRIVE then
+    if ORDRUN.said ~= "arrive" then ORDRUN.said = "arrive"; log("Шестая — второй игрок: у цели приказа (%s, %.0f см) — доигрывает ИИ", nm, d) end
+    return false, "у цели"
+  end
+  if S.frames - ORDRUN.bestAt > ORD_GIVEUP_S * 30 then
+    ORDRUN.gaveUp = string.format("не приближалась %d с", ORD_GIVEUP_S)
+    log("Шестая — второй игрок: приказ %s — за %d с не стала ближе (%.0f см) — отдаю ИИ", nm, ORD_GIVEUP_S, d)
+    return false, ORDRUN.gaveUp
+  end
+  if ORDRUN.said ~= "run" then ORDRUN.said = "run"; log("Шестая — второй игрок: приказ «иди к точке» %s — бежит игрок 2 (%.0f м)", nm, d / 100) end
+  r.p2ran = true
+  return true
 end
 function sixNeeded()
   local why = nil
@@ -18432,6 +18515,9 @@ function sixPlayerTick()
   local need = nil; pcall(function() need = sixNeeded() end)
   -- из причин «нужна» — только сюжетные (приказ сценария, особая подсадка, сцена у точки); остальные — про клона
   if need and not (need:find("^приказ") or need:find("^особая подсадка") or need:find("^сцена у точки")) then need = nil end
+  local runs = false
+  if need and need:find("^приказ") then local ok, r = pcall(ordPlayerRuns); runs = ok and r == true end
+  if runs then need = nil end
   if SIXP.on then
     local cur = nil; pcall(function() cur = six.Controller end)
     if need then sixPlayerRelease("сюжету нужна она: " .. tostring(need)); SIXP.waitWhy = need; return end
@@ -18441,6 +18527,7 @@ function sixPlayerTick()
     return
   end
   local busy = nil; pcall(function() busy = sixBusyNow() end)
+  if runs and busy and busy:find("^приказ") then busy = nil end
   local ready, notReady = sixPlayerReady(six)
   local why = need or busy or (not ready and notReady) or nil
   if why then

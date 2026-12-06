@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.90"
+local VERSION = "v7.91"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16180,6 +16180,11 @@ function sixPlayerInsertTick()
     return
   end
   if not (SIXP.on and valid(S.six)) or SIXP.support then return end
+  -- v7.90: вставка — по нажатию игрока 2 («схватить» с вещью у гнезда), а не сама при подходе
+  -- (пользователь: «без моего управления сама вставила»)
+  local pr = false
+  pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; pr = (st and st.rt and st.rt > 0.5) or false end)
+  local edgeIns = pr and not SIXP.insPrev; SIXP.insPrev = pr
   local pi = nil; pcall(function() pi = S.six.PlayerPickupInterface end)
   if not valid(pi) then return end
   local pk = nil; pcall(function() pk = pi:GetCurrentlyHeldPickup() end)
@@ -16203,6 +16208,11 @@ function sixPlayerInsertTick()
     end)
   end
   if not slot then return end
+  if not edgeIns then
+    if not SIXP.insHint then SIXP.insHint = true; log("вставка (Шестая-игрок): у гнезда %s (%.0f см) с вещью — жду нажатия игрока 2", cname(slot), bd) end
+    return
+  end
+  SIXP.insHint = nil
   local item = nil; pcall(function() item = pk:GetOwner() end)
   local ai = SIXP.ai
   sixPlayerRelease("вставка " .. cname(item))
@@ -20771,10 +20781,28 @@ function sixPlayerTick()
   end
   local ready, notReady = sixPlayerReady(six)
   local why = need or busy or (not ready and notReady) or nil
+  -- v7.90: ИИ оставил Шестую держать вещь мира (ворот: режим 6, хват ≠0, приказов нет) — журнал 22:58:53…22:59:45: после
+  -- вставки рукоятки ИИ стоял у ворота в режиме 6 почти минуту, мод ждал «на земле» — ни ИИ, ни игрок не крутили.
+  -- Держание — действие игрока: отдаём его игроку 2 через 1,5 с ожидания (сюжетные приказы/монтаж сюда не попадают)
+  if why == "не на земле" then
+    local m, g = nil, {}
+    pcall(function() m = six.CharacterMovement.MovementMode end)
+    for _, n in ipairs({ "PlayerEntityGrabInterface", "PlayerDragInterface", "PlayerPickupInterface" }) do
+      pcall(function() local ci = six[n]; if valid(ci) and (ci.mGrabbingState or 0) ~= 0 then g[#g + 1] = n .. "=" .. tostring(ci.mGrabbingState) end end)
+    end
+    if m == 6 and #g > 0 then
+      SIXP.holdWait = SIXP.holdWait or S.frames
+      if S.frames - SIXP.holdWait >= 20 then
+        log("Шестая — второй игрок: ИИ держит вещь (режим 6, %s) без приказа — беру, держать/крутить дальше игроку 2", table.concat(g, ","))
+        why = nil
+      end
+    else SIXP.holdWait = nil end
+  else SIXP.holdWait = nil end
   if why then
     if SIXP.waitWhy ~= why then SIXP.waitWhy = why; log("Шестая — второй игрок: жду — %s", tostring(why)) end
     return
   end
+  SIXP.holdWait = nil
   SIXP.waitWhy = nil
   -- v7.08: берём посреди приказа «иди к точке» — сначала увести итог сценария на заглушку
   if orlRunning() and not orlDetach(ORL.cur) then ORL.cur.stage = "ai"; return end

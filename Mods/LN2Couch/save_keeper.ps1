@@ -8,13 +8,14 @@ if (-not $mtx.WaitOne(0)) { exit }
 New-Item -ItemType Directory -Force -Path $LNCp | Out-Null
 $log = Join-Path $LNArch '_keeper_log.txt'
 function L($s) { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss ') + $s) -Encoding UTF8 }
-L 'хранитель запущен (v2)'
+L 'хранитель запущен (v3)'
 $mig = LN-Migrate; if ($mig) { L "перенёс в новое хранилище: $mig" }
 $shotReq = Join-Path $LNMod 'shot_req.txt'
 Remove-Item -LiteralPath $shotReq -Force
 Remove-Item -LiteralPath (Join-Path $LNMod 'thumb_slot.txt') -Force
 Remove-Item -LiteralPath (Join-Path $LNMod 'thumb_hash.txt') -Force
 Remove-Item -LiteralPath (Join-Path $LNMod 'newgame_slot.txt') -Force
+Remove-Item -LiteralPath (Join-Path $LNMod 'pos_req.txt') -Force
 LN-WriteIndex
 $seen = @{}
 $pending = $null     # @{ hash; t }
@@ -50,6 +51,9 @@ while ($true) {
         }
         # свежая точка самой игры (не при запуске хранителя) — просим мод снять миниатюру
         if ($g -and -not $first -and ((Get-Date).ToUniversalTime().Ticks - $t) -lt [TimeSpan]::FromSeconds(20).Ticks) {
+          # v3: мод запишет, где в этот миг стояли герои (только в кооперативе) — время записи файла, мс
+          $ms = ([DateTimeOffset]$f.LastWriteTimeUtc).ToUnixTimeMilliseconds()
+          Add-Content -LiteralPath (Join-Path $LNMod 'pos_req.txt') -Value ("{0}`t{1}`t{2}" -f $r.hash, $ms, $r.dir) -Encoding ASCII
           $pending = @{ hash = $r.hash; t = Get-Date }
           Set-Content -LiteralPath $shotReq -Value $r.hash -Encoding ASCII
         }

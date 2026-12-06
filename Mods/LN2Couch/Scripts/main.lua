@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.93"
+local VERSION = "v7.94"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21857,8 +21857,10 @@ local function Tick()
   SPT("такт: позиции")
   do local okP, eP = pcall(posTick); if not okP and not POS.tickErr then POS.tickErr = true; log("позиции: ошибка %s", tostring(eP)) end end
   if S.frames % 10 == 3 then local okSh, eSh = pcall(cpmShotTick); if not okSh and not CPM.shotErr then CPM.shotErr = true; log("точки: ошибка снимка %s", tostring(eSh)) end end
-  if not SKEEP and S.frames >= 60 then
-    SKEEP = true
+  -- v7.94: свой флаг. С v6.41 имя SKEEP занято таблицей «части уровня Шестой» (SKEEP = SKEEP or {…} при загрузке) —
+  -- «not SKEEP» всегда ложно, хранитель точек не запускался ни разу: последние точки в cp_index.txt — 22.11.2026
+  if not SAVEKEEP_ON and S.frames >= 60 then
+    SAVEKEEP_ON = true
     local ok, err = pcall(os.execute, 'start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "ue4ss\\Mods\\LN2Couch\\save_keeper.ps1"')
     log("архив точек: хранитель (save_keeper.ps1) %s — каждая точка игры попадёт в LN2Saves; выбрать — «Выбор точки.cmd» в папке игры", ok and "запущен" or tostring(err))
   end

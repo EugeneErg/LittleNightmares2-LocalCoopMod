@@ -109,13 +109,14 @@ function LN-Migrate {
 function LN-WriteIndex {
   $lines = New-Object Collections.Generic.List[string]
   $lines.Add("P`t" + $Global:LNSave)
+  $lines.Add("A`t" + $Global:LNCp)   # v3: архив точек (мод читает pos.txt точки)
   $cur = @{}
   foreach ($f in @(Get-ChildItem -LiteralPath $Global:LNSave -Filter 'Data_*_*.sav' -ErrorAction SilentlyContinue)) {
     $m = [regex]::Match($f.Name, '^Data_(\d+)_(.+)\.sav$'); if (-not $m.Success) { continue }
     $s = [int]$m.Groups[1].Value
     $h = ''; try { $h = LN-Hash $f.FullName } catch {}
     $cur[$s] = $h
-    $lines.Add("S`t$s`t$($m.Groups[2].Value)`t$h")
+    $lines.Add("S`t$s`t$($m.Groups[2].Value)`t$h`t" + ([DateTimeOffset]$f.LastWriteTimeUtc).ToUnixTimeMilliseconds())
   }
   $all = @()
   foreach ($d in @(Get-ChildItem -LiteralPath $Global:LNCp -Directory -ErrorAction SilentlyContinue)) {

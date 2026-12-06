@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.63"
+local VERSION = "v7.64"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -15124,6 +15124,14 @@ function orlTick()
       -- ведёт её по лестнице к углу: ожидание «на уступе» = весь путь у ИИ. Не ждём ничего, кроме готовности; что
       -- происходит со взятой на уступе Шестой — записываем (orlWatch) раз в 0.5 с 10 с
       local why = (not valid(c) and "нет второго игрока") or (not ready and nr) or nil
+      -- v7.64: ИИ Шестой в парном действии с Моно (подсадка GoHoistPlayer, действие у точки, интерактивное состояние)
+      -- или Моно в особом режиме движения (6) — не берём: журнал v7.63 (и v7.61, v7.62) — эстафета взяла Шестую
+      -- через 0,5 с после загрузки посреди GoHoistPlayer (Моно в режиме 6), через ~6 с игра перезапускала героев
+      -- («звук смерти»), второй игрок движка пропадал, звук тоже. Эстафета брала мимо проверок sixPlayerTick
+      if not why then
+        pcall(function() local a = sixAIBusy(); if a and a ~= "GoUseSmartPointAction" then why = "ИИ в действии " .. a end end)
+        pcall(function() if S.mono.CharacterMovement.MovementMode == 6 then why = why or "Моно в особом действии (режим 6)" end end)
+      end
       if why then
         if r.waitSaid ~= why then r.waitSaid = why; log("эстафета приказа: %s — взять пока нельзя: %s", nm, why) end
       elseif orlDetach(r) then
@@ -20346,7 +20354,8 @@ function sixPlayerTick()
       if grounded then
         SIXP.pcMadeAt = S.frames
         local ok, r = pcall(function() return UEHelpers.GetGameplayStatics():CreatePlayer(UEHelpers.GetWorld(), P2_PAD, true) end)
-        log("Шестая — второй игрок: второго игрока движка нет — подключаю заново (геймпад %s): %s", tostring(P2_PAD), ok and cname(r) or tostring(r))
+        local n = -1; pcall(function() n = countLocalPlayers() end)
+        log("Шестая — второй игрок: второго игрока движка нет — подключаю заново (геймпад %s): %s; локальных игроков %s", tostring(P2_PAD), ok and cname(r) or tostring(r), tostring(n))
       end
     end
     return

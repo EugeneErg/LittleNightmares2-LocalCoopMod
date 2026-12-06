@@ -1365,3 +1365,60 @@ __declspec(dllexport) int ln2_stream(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_pe */
+/* v8.20: вызов UFunction у объекта через UObject::ProcessEvent (vtable +0x228, журнал UE4SS «UObject::ProcessEvent =
+   0x228») с ГОТОВЫМ буфером параметров. Нужен для зеркала подписок на доску героя: Lua не может передать делегат
+   (опыт bk55: вызов из Lua с делегатом-таблицей — фатал 02:48:40). Lua из перехвата BindOnValueChanged отдаёт адрес
+   буфера параметров самой игры (он жив, пока идёт исходный вызов), объект-доску Шестой и функцию.
+   Запрос pe_req.txt: строки «call <объект> <функция> <параметры> <размер>» (hex, размер — dec).
+   Проверки: объект и функция живы по таблице объектов (как «alive»), таблица функций объекта — внутри exe,
+   буфер читаем. */
+#define PE_REQ "ue4ss/Mods/LN2Couch/native/pe_req.txt"
+#define PE_OUT "ue4ss/Mods/LN2Couch/native/pe_out.txt"
+static int pe_alive(unsigned char *base, unsigned char *o)
+{
+    if (!ext_rvOK(o, 0x10)) return 0;
+    int idx = *(int *)(o + 0xC);
+    int num = *(int *)(base + 0x527003C);
+    unsigned char **chunks = *(unsigned char ***)(base + 0x5270028);
+    if (idx < 0 || idx >= num || !ext_rvOK(chunks, sizeof(void *) * (size_t)((idx >> 16) + 1))) return 0;
+    unsigned char *item = chunks[idx >> 16];
+    if (!ext_rvOK(item, (size_t)((idx & 0xFFFF) + 1) * 24)) return 0;
+    item += (size_t)(idx & 0xFFFF) * 24;
+    if (*(unsigned char **)item != o) return 0;
+    long fl = *(volatile long *)(item + 8);
+    return (fl & ((1L << 29) | (1L << 28))) == 0;
+}
+typedef void (*PE_FN)(void *obj, void *fn, void *params);
+__declspec(dllexport) int ln2_pe(void *L)
+{
+    (void)L;
+    FILE *out = fopen(PE_OUT, "w");
+    if (!out) return 0;
+    FILE *rq = fopen(PE_REQ, "r");
+    if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    static const unsigned char A_SIG[16] = {0x8b,0x40,0x0c,0x3b,0x05,0x75,0x91,0x12,0x04,0x7d,0x2a,0x99,0x0f,0xb7,0xd2,0x03};
+    if (!ext_rvOK(base + 0x1146EBE, 16) || memcmp(base + 0x1146EBE, A_SIG, 16)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); fclose(rq); return 0; }
+    IMAGE_DOS_HEADER *dh = (IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS *nh = (IMAGE_NT_HEADERS *)(base + dh->e_lfanew);
+    unsigned char *lo = base, *hi = base + nh->OptionalHeader.SizeOfImage;
+    char cmd[16]; unsigned long long o, f, p; int sz;
+    while (fscanf(rq, "%15s %llx %llx %llx %d", cmd, &o, &f, &p, &sz) == 5) {
+        unsigned char *obj = (unsigned char *)(uintptr_t)o, *fn = (unsigned char *)(uintptr_t)f, *par = (unsigned char *)(uintptr_t)p;
+        if (strcmp(cmd, "call")) { fprintf(out, "ERR команда\n"); continue; }
+        if (!pe_alive(base, obj)) { fprintf(out, "ERR объект не жив\n"); continue; }
+        if (!pe_alive(base, fn)) { fprintf(out, "ERR функция не жива\n"); continue; }
+        if (sz <= 0 || sz > 4096 || !ext_rvOK(par, (size_t)sz)) { fprintf(out, "ERR параметры\n"); continue; }
+        void **vt = *(void ***)obj;
+        if (!ext_rvOK(vt, 0x230)) { fprintf(out, "ERR таблица функций\n"); continue; }
+        unsigned char *pe = (unsigned char *)vt[0x228 / 8];
+        if (pe < lo || pe >= hi) { fprintf(out, "ERR ProcessEvent вне exe\n"); continue; }
+        ((PE_FN)pe)(obj, fn, par);
+        fprintf(out, "OK\n");
+    }
+    fclose(rq);
+    fclose(out);
+    return 0;
+}

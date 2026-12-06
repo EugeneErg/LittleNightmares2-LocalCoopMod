@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.88"
+local VERSION = "v7.89"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8237,9 +8237,12 @@ function htHangPoint()
   pcall(function() spot = HT.sp:K2_GetComponentLocation(); yaw = HT.sp:K2_GetComponentRotation().Yaw end)
   if not (loc and spot) then return nil end
   local gz = loc.Z
-  if ext and ext.o and ext.e then gz = ext.o.Z - ext.e.Z + 8 end   -- низ ручки (v7.71: вернул — хват был верный, «сквозь» — из-за анимации ручки)
+  if ext and ext.o and ext.e then gz = ext.o.Z - ext.e.Z + 8 end
   local gx, gy = loc.X, loc.Y
   if ext and ext.o then gx, gy = ext.o.X, ext.o.Y end
+  -- v7.89: точка виса — на самой перекладине (кость c_handle_0_bne). Нужна теперь только для подсадки; при низ+8 руки
+  -- висели на 51 см ниже перекладины (мост hb10: кость 1136, точка ≈1103 после срыва) — «почти долетел, не схватился»
+  pcall(function() local b = hc:GetSocketLocation(FName("c_handle_0_bne")); if type(b.Z) == "number" then gx, gy, gz = b.X, b.Y, b.Z end end)
   local hp = nil
   local ok, err = pcall(function()
     local gs = UEHelpers.GetGameplayStatics()
@@ -8279,7 +8282,12 @@ function hatchPlayersTick()
   local o = htPlace(); if not o then return end
   local oa = addrOf(o)
   if SHDONE and SHDONE[oa] and not HT.state then
-    if HT.hp and valid(HT.hp) then pcall(function() HT.hp:K2_DestroyActor() end); HT.hp = nil end
+    -- точку виса убрать, когда на ней никто не висит
+    if HT.hp and valid(HT.hp) then
+      local busy = false
+      for _, p in ipairs({ S.mono, S.six }) do local hg = false; pcall(function() hg = htHanging(p) end); if hg then busy = true end end
+      if not busy then pcall(function() HT.hp:K2_DestroyActor() end); HT.hp = nil end
+    end
     return
   end
   local spot, yaw = nil, 0
@@ -8400,8 +8408,7 @@ function hatchPlayersTick()
       log("люк (игроки): люк открыт, лестница опущена (3 «подсадка») — место отработано")
     end
     if S.frames - HT.at >= 45 then
-      for _, hh in ipairs(heroes) do msStop(hh.p); msLock(hh.pc, false); capIgnore(hh.p, false) end
-      if HT.hp and valid(HT.hp) then pcall(function() HT.hp:K2_DestroyActor() end); HT.hp = nil end
+      for _, hh in ipairs(heroes) do if not hh.hang then msStop(hh.p) end; msLock(hh.pc, false); capIgnore(hh.p, false) end
       HT.state, HT.st = nil, nil
     end
     return
@@ -8414,7 +8421,8 @@ function hatchPlayersTick()
       log("люк (игроки): %s", why)
     end
     if ot.hang then
-      pcall(function() ot.hi:ReleaseGrab(1) end)
+      -- v7.89: не отпускаем — пусть висит (журнал 22:50:37: схватился через 0,33 с, мод сразу отпустил — «не долетел,
+      -- а лестница упала»); точка виса живёт, пока на ней висят
       log("люк (игроки): %s подсажен и схватился за ручку", ot.who)
       HT.state = "open"; HT.at = S.frames
       return

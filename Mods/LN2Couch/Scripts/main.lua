@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.96"
+local VERSION = "v7.97"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2985,6 +2985,7 @@ function p1PawnWatch()
   if P1W.cdoCM and S.frames - (P1W.cdoAt or 0) >= 2 then
     local cm = P1W.cdoCM; P1W.cdoCM = nil
     pcall(function() cm.GravityScale = P1W.cdoG or 1.0 end)
+    if P1W.cdo then local c0 = P1W.cdo; P1W.cdo = nil; pcall(function() c0.SpawnCollisionHandlingMethod = P1W.cdoS or 3 end) end
     local t = {}
     for _, a in ipairs(FindAllOf("BP_PlayerPawn_C") or {}) do
       pcall(function()
@@ -20917,8 +20918,14 @@ pcall(function()
       -- (такт мода после создания — через 0,1–1 с, рывок загрузки). Вернёт p1PawnWatch через 2 такта
       if id == 0 then
         pcall(function()
-          local cm = StaticFindObject("/Game/Characters/Player/BP_PlayerPawn.BP_PlayerPawn_C"):GetCDO().CharacterMovement
+          local cdo = StaticFindObject("/Game/Characters/Player/BP_PlayerPawn.BP_PlayerPawn_C"):GetCDO()
+          local cm = cdo.CharacterMovement
           if valid(cm) and not P1W.cdoCM then P1W.cdoG = cm.GravityScale; cm.GravityScale = 0; P1W.cdoCM = cm; P1W.cdoAt = S.frames end
+          -- v7.97: разбор v7.96 (23:29:50) — через 0,05 с после создания героев есть только герой игрока 2: Моно не падал,
+          -- игра его НЕ СОЗДАЛА. У образца героя SpawnCollisionHandlingMethod = 3 («сдвинуть, а если мешает — не создавать»);
+          -- текущая точка чердака BP_HeliosPlayerStart_Attic (-4685,4495,1530) — у люка, который в сохранении уже открыт
+          -- (лестница). На время создания Моно — 2 («сдвинуть, но создать всегда»), вернёт p1PawnWatch
+          if not P1W.cdo then P1W.cdo = cdo; P1W.cdoS = cdo.SpawnCollisionHandlingMethod; cdo.SpawnCollisionHandlingMethod = 2 end
         end)
       end
       if id ~= P2_PAD then return end

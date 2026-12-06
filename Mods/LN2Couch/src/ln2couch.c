@@ -1020,6 +1020,28 @@ __declspec(dllexport) int ln2_order(void *L)
         typedef void (*Q2)(void *, void *);
         ((Q2)fq)(pawn, ord);
         fprintf(out, "OK queue %u\n", (unsigned)((unsigned char *)ord)[0x28]);
+    } else if (!strcmp(cmd, "root")) {
+        /* v7.16: "root <obj> <1|0>" — AddToRoot / RemoveFromRoot (бит 30 EInternalObjectFlags::RootSet в FUObjectItem.Flags,
+           +8). Так же, как игра корнит LatentAIOrderHolder в exe+0x1146EBE: индекс obj+0xC, NumElements exe+0x527003C,
+           таблица кусков exe+0x5270028, кусок = индекс>>16, элемент = (индекс&0xFFFF)*24. Нужно, чтобы прерванный у ИИ
+           приказ (на него больше никто не ссылается) не собрал сборщик мусора, пока игрок 2 бежит к точке. */
+        static const unsigned char R_SIG[16] = {0x8b,0x40,0x0c,0x3b,0x05,0x75,0x91,0x12,0x04,0x7d,0x2a,0x99,0x0f,0xb7,0xd2,0x03};
+        unsigned char *fr = base + 0x1146EBE;
+        unsigned char *o = (unsigned char *)(uintptr_t)a;
+        if (n < 3 || b > 1 || !ext_rvOK(o, 0x30)) { fprintf(out, "ERR объект\n"); fclose(out); return 0; }
+        if (!ext_rvOK(fr, 16) || memcmp(fr, R_SIG, 16)) { fprintf(out, "ERR не та версия игры (root)\n"); fclose(out); return 0; }
+        int idx = *(int *)(o + 0xC);
+        int num = *(int *)(base + 0x527003C);
+        unsigned char **chunks = *(unsigned char ***)(base + 0x5270028);
+        if (idx < 0 || idx >= num || !ext_rvOK(chunks, sizeof(void *) * ((idx >> 16) + 1))) { fprintf(out, "ERR индекс\n"); fclose(out); return 0; }
+        unsigned char *item = chunks[idx >> 16];
+        if (!ext_rvOK(item, (size_t)((idx & 0xFFFF) + 1) * 24)) { fprintf(out, "ERR кусок\n"); fclose(out); return 0; }
+        item += (size_t)(idx & 0xFFFF) * 24;
+        if (*(unsigned char **)item != o) { fprintf(out, "ERR элемент не тот объект\n"); fclose(out); return 0; }
+        volatile long *fl = (volatile long *)(item + 8);
+        long was = *fl;
+        if (b) InterlockedOr(fl, 1L << 30); else InterlockedAnd(fl, ~(1L << 30));
+        fprintf(out, "OK root %d->%d\n", (int)((was >> 30) & 1), (int)b);
     } else fprintf(out, "ERR команда\n");
     fclose(out);
     return 0;

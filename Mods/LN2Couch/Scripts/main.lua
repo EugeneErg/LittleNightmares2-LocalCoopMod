@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.23"
+local VERSION = "v7.24"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13983,6 +13983,23 @@ function spCat(sp)
     local c, w = spGeneral(sp)
     memo = { c, "признаки: " .. w }
     if k then SPCAT.memo[k] = memo end
+    -- v7.24: точки, которых нет в данных из пака (дополнение, обновление игры), — в sp_new.txt: категория по признакам,
+    -- шаги; спорную допишем в sp_overrides.txt
+    if k and not data then
+      memo[2] = memo[2] .. " (новая точка — записана в sp_new.txt)"
+      pcall(function()
+        local f = io.open(DIR .. "sp_new.txt", "a")
+        if f then
+          local steps = {}
+          for _, e in ipairs(spdbArr(sp.mOrders) or {}) do
+            local m = nil; pcall(function() m = e.mOrder end)
+            if valid(m) then local an = "-"; pcall(function() an = m.Animation:GetFName():ToString() end); steps[#steps + 1] = cname(m) .. ":" .. an end
+          end
+          f:write(string.format("%s\t%s\t%s\t%s\n", k, c, w, table.concat(steps, " / "))); f:close()
+        end
+      end)
+      log("умные точки: новая точка %s (нет в данных) — по признакам «%s» (%s)", k, c, w)
+    end
   end
   return memo[1], memo[2], k, data and data.next
 end

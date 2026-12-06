@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.67"
+local VERSION = "v7.68"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8201,125 +8201,172 @@ function htGrab(who)
   if who == "Моно" then g = g or isDown(S.pc1, "Gamepad_RightTrigger") or false end
   return g
 end
+-- v7.68: РУЧКА ЛЮКА — НАСТОЯЩИЙ ПРЕДМЕТ ДЛЯ ВИСА ИГРЫ. Факты (ассеты, извлечены через мост): ANIM_Six_SixHangFallJump
+-- 2,3 с — прыжок, вис и падение (у ручки ANIM_Handle_SixHangFallJump звук отрыва на 1,13 с): это неудачная попытка
+-- Шестой из сцены, а не вис — отсюда «зацепился и через секунду упал, крюк трясётся» (v7.65–v7.67). Петли виса для
+-- этой ручки у героев нет. В игре вис на ручках/шнурах — UHangableComponent + UGrabHelper (BP_CosmeticHangable —
+-- невидимая точка виса, есть в LVL_GC_161_Shed, грузится с этой точкой сохранения): прыжок + «схватить» — вис, пока
+-- держишь «схватить», отпустил — спрыгнул; работает у обоих героев (PlayerHangableInterface, mGrabbedHangable).
+-- Поэтому: у ручки ставим такую точку виса — вис и спрыгивание делает сама игра. Мод только:
+--  • висит один, второй под ним жмёт «схватить» — схватил за ноги → ручка вниз (SixFalls_OpenHatch), висящий
+--    отпускает (ReleaseGrab), через 1,5 с OpenHatch;
+--  • подсадка (режим 2) — как в других местах мода (v1.46 «Моно в поддержке»): «схватить» без прыжка у места —
+--    стойка; второй «схватить»/прыжок рядом — бросок вверх к ручке (LaunchCharacter), он хватается сам (держит
+--    «схватить»); повис — подсаживавший держит его за ноги → то же открытие
+function htHangPoint()
+  if HT.hp and valid(HT.hp) then return HT.hp end
+  local cls = nil
+  pcall(function() cls = StaticFindObject("/Game/GameplayLogic/Hangables/BP_CosmeticHangable.BP_CosmeticHangable_C") end)
+  if not valid(cls) then pcall(function() LoadAsset("/Game/GameplayLogic/Hangables/BP_CosmeticHangable.BP_CosmeticHangable_C"); cls = StaticFindObject("/Game/GameplayLogic/Hangables/BP_CosmeticHangable.BP_CosmeticHangable_C") end) end
+  if not valid(cls) then if not HT.noCls then HT.noCls = true; log("люк (игроки): класса BP_CosmeticHangable нет в памяти") end; return nil end
+  local hatch = nil; pcall(function() hatch = FindFirstOf("BP_AtticHatchAndLadder_C") end)
+  if not valid(hatch) then return nil end
+  local hc, loc, ext = nil, nil, nil
+  pcall(function() hc = hatch.SKM_HangingHandle end)
+  pcall(function() loc = hc:K2_GetComponentLocation() end)
+  pcall(function() local b = hc.Bounds; ext = { o = b.Origin, e = b.BoxExtent } end)
+  local spot, yaw = nil, 0
+  pcall(function() spot = HT.sp:K2_GetComponentLocation(); yaw = HT.sp:K2_GetComponentRotation().Yaw end)
+  if not (loc and spot) then return nil end
+  local gz = loc.Z
+  if ext and ext.o and ext.e then gz = ext.o.Z - ext.e.Z + 8 end   -- низ ручки
+  local gx, gy = loc.X, loc.Y
+  if ext and ext.o then gx, gy = ext.o.X, ext.o.Y end
+  local hp = nil
+  local ok, err = pcall(function()
+    local gs = UEHelpers.GetGameplayStatics()
+    local t = { Rotation = { X = 0, Y = 0, Z = math.sin(math.rad(yaw) / 2), W = math.cos(math.rad(yaw) / 2) }, Translation = { X = gx, Y = gy, Z = gz }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local a = gs:BeginDeferredActorSpawnFromClass(S.pc1, cls, t, 1, S.pc1)
+    hp = gs:FinishSpawningActor(a, t)
+  end)
+  if valid(hp) then
+    HT.hp = hp; HT.hpZ = gz
+    log("люк (игроки): точка виса игры у ручки поставлена (%.0f, %.0f, %.0f; ручка %.0f,%.0f,%.0f; место %.0f см ниже) — вис делает игра", gx, gy, gz, loc.X, loc.Y, loc.Z, gz - spot.Z)
+  else log("люк (игроки): точку виса поставить не вышло: %s", tostring(err)) end
+  return hp
+end
+function htHanging(p)
+  local hi = nil; pcall(function() hi = p.PlayerHangableInterface end)
+  if not valid(hi) then return false, nil end
+  local hg = nil; pcall(function() hg = hi.mGrabbedHangable end)
+  if not valid(hg) then return false, hi end
+  local mine = false
+  pcall(function() mine = valid(HT.hp) and addrOf(hg:GetOwner()) == addrOf(HT.hp) end)
+  return mine, hi
+end
 function hatchPlayersTick()
   if not (HATCH_PLAYERS and SIX_PLAYER and S.coop and valid(S.mono) and valid(S.six)) then return end
-  if not HT.state and not (SIXP and SIXP.on) then return end
   local o = htPlace(); if not o then return end
   local oa = addrOf(o)
-  if not HT.state and SHDONE and SHDONE[oa] then return end
+  if SHDONE and SHDONE[oa] and not HT.state then
+    if HT.hp and valid(HT.hp) then pcall(function() HT.hp:K2_DestroyActor() end); HT.hp = nil end
+    return
+  end
   local spot, yaw = nil, 0
   pcall(function() spot = HT.sp:K2_GetComponentLocation(); yaw = HT.sp:K2_GetComponentRotation().Yaw end)
   if not spot then return end
   local heroes = { { who = "Моно", p = S.mono, pc = S.pc1 }, { who = "Шестая", p = S.six, pc = SIXP.pc } }
   local function dist(p)
     local l = nil; pcall(function() l = p:K2_GetActorLocation() end)
-    if not l then return 1e9 end
-    if math.abs(l.Z - spot.Z) > 300 then return 1e9 end
+    if not l or math.abs(l.Z - spot.Z) > 400 then return 1e9 end
     return math.sqrt((l.X - spot.X)^2 + (l.Y - spot.Y)^2)
   end
-  for _, h in ipairs(heroes) do
+  -- точка виса — когда кто-то из героев ближе 15 м
+  if not (HT.hp and valid(HT.hp)) then
+    if dist(S.mono) < 1500 or dist(S.six) < 1500 then htHangPoint() end
+    if not (HT.hp and valid(HT.hp)) then return end
+  end
+  for i, h in ipairs(heroes) do
     local a = htPad(h.who); h.aEdge = a and not HT["a" .. h.who]; HT["a" .. h.who] = a
     local g = htGrab(h.who); h.g = g; h.gEdge = g and not HT["g" .. h.who]; HT["g" .. h.who] = g
     if g then HT["gh" .. h.who] = (HT["gh" .. h.who] or 0) + 1 else HT["gh" .. h.who] = 0 end
     h.gHeld = HT["gh" .. h.who]
+    h.hang, h.hi = htHanging(h.p)
+    if h.hang and not HT["hang" .. h.who] then log("люк (игроки): %s висит на ручке (вис игры) — второй, под ним «схватить» за ноги", h.who); pcall(function() FindFirstOf("BP_AtticHatchAndLadder_C"):SixGrabs() end) end
+    if not h.hang and HT["hang" .. h.who] then log("люк (игроки): %s отпустил ручку", h.who) end
+    HT["hang" .. h.who] = h.hang
   end
   local hatch = nil; pcall(function() hatch = FindFirstOf("BP_AtticHatchAndLadder_C") end)
-  local function place(h, faceBack)
-    pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
-    pcall(function() local l = h.p:K2_GetActorLocation(); h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = l.Z }, { Pitch = 0, Yaw = yaw + (faceBack and 180 or 0), Roll = 0 }, false, {}, true) end)
+  local function open(hanger, holder, why)
+    pcall(function() hatch:SixFalls_OpenHatch() end)
+    local la = htAnim("legs"); if la and holder then msOverride(holder.p, la, 1, false) end
+    pcall(function() hanger.hi:ReleaseGrab(1) end)
+    HT.state = "open"; HT.at = S.frames; HT.holder = holder
+    log("люк (игроки): %s — %s тянет %s вниз, ручка опускается, люк открывается", why, holder and holder.who or "?", hanger.who)
   end
-  local function hang(h)
-    local a = htAnim("jump")
-    msLock(h.pc, true); place(h)
-    local okA = msOverride(h.p, a, 1, false)
-    local len = 1.0; pcall(function() len = a:GetPlayLength() end)
-    HT.h = h; HT.state = "jump"; HT.at = S.frames; HT.len = math.max(10, math.floor(len * 30) - 4)
-    pcall(function() hatch:SixGrabs() end)
-    return okA
-  end
-  local function release(h) if h then msStop(h.p); msLock(h.pc, false) end end
-  local function finish(why)
-    release(HT.h); release(HT.hold)
-    log("люк (игроки): %s", why)
-    HT.state, HT.h, HT.hold, HT.mode = nil, nil, nil, nil
-  end
-  if HT.state == nil then
-    for i, h in ipairs(heroes) do
-      local other = heroes[3 - i]
-      local mm = 0; pcall(function() mm = h.p.CharacterMovement.MovementMode end)
-      local grounded = (mm == 1 or mm == 3)
-      -- v7.67: «прыгнул, потом нажал схватить» — тоже вис (в воздухе у места: «схватить» нажат или зажат)
-      if mm == 3 and dist(h.p) < 150 and (h.gEdge or (h.g and h.aEdge)) then
-        local ok = hang(h); HT.mode = 1
-        log("люк (игроки): %s — «схватить» в прыжке, виснет на ручке (%s)", h.who, ok and "ok" or "нет анимации")
-        return
-      end
-      if grounded and dist(h.p) < 120 then
-        if h.aEdge and h.g then
-          local ok = hang(h); HT.mode = 1
-          log("люк (игроки): %s — прыжок с «схватить», виснет на ручке (%s)", h.who, ok and "ok" or "нет анимации")
-          return
-        end
-        if h.g and h.gHeld >= 12 and not h.aEdge then
-          msLock(h.pc, true); place(h, true)
-          local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
-          local ok = msOverride(h.p, a, 1, true)
-          HT.state, HT.hold, HT.at, HT.mode = "ready", h, S.frames, 2
-          log("люк (игроки): %s — «схватить» без прыжка: стойка подсадки (%s); второй — «схватить» рядом", h.who, ok and "ok" or "нет анимации")
-          return
-        end
-      end
-    end
-    return
-  end
-  local function heroIdx(x) return (x and x.who == "Моно") and 1 or 2 end
-  if HT.state == "ready" then
-    local hd = heroes[heroIdx(HT.hold)]; local ot = heroes[3 - heroIdx(HT.hold)]
-    if not hd.g then HT.h = nil; finish(hd.who .. " вышел из стойки подсадки"); return end
-    if (ot.gEdge or ot.aEdge) and dist(ot.p) < 300 then
-      local ok = hang(ot); HT.hold = hd; HT.state = "jump"; HT.pullAt = S.frames + 45
-      log("люк (игроки): %s подсаживает %s — тот у ручки и виснет, %s держит за ноги (%s)", hd.who, ot.who, hd.who, ok and "ok" or "нет анимации")
-    end
-    return
-  end
-  local h = heroes[heroIdx(HT.h)]
-  local ot = heroes[3 - heroIdx(HT.h)]
-  if HT.state == "jump" or HT.state == "hang" then
-    if not h.g and not HT.hold then finish(h.who .. " отпустил «схватить» — спрыгнул с ручки"); return end
-    if HT.state == "jump" and S.frames - HT.at >= HT.len then
-      msOverride(h.p, htAnim("hang"), 1, true); HT.state = "hang"; HT.at = S.frames
-      log("люк (игроки): %s висит на ручке — второй, подойди и «схватить» (за ноги)", h.who)
-    end
-    -- за ноги: второй под висящим жмёт «схватить», или его держит подсаживавший (режим 2)
-    local pull = false
-    if HT.hold and HT.pullAt and S.frames >= HT.pullAt then pull = true end
-    if not HT.hold and ot.gEdge and dist(ot.p) < 150 then
-      HT.hold = ot; msLock(ot.pc, true)
-      -- v7.67: держит за ноги — не стойка подсадки (пользователь: «тоже встаёт в подсадку»), а анимация игры
-      -- «помочь висящей Шестой» (ANIM_Player_SixHangFallHelpUp; скелет общий — и для Шестой)
-      local la = htAnim("legs")
-      if la then msOverride(ot.p, la, 1, false) end
-      HT.pullAt = S.frames + 30
-      log("люк (игроки): %s схватил %s за ноги — тянут", ot.who, h.who)
-    end
-    if HT.state == "hang" and pull then
-      local fa = htAnim("fall")
-      local okF = fa and msOverride(h.p, fa, 1, false) or false
-      pcall(function() hatch:SixFalls_OpenHatch() end)
-      local flen = 1.6; pcall(function() flen = fa:GetPlayLength() end)
-      HT.state = "fall"; HT.at = S.frames; HT.len = math.max(20, math.floor(flen * 30))
-      log("люк (игроки): %s падает с ручкой, люк открывается (падение %s)", h.who, okF and "ok" or "нет анимации")
-    end
-    return
-  end
-  if HT.state == "fall" then
+  if HT.state == "open" then
     if S.frames - HT.at == 45 then
       pcall(function() hatch:OpenHatch() end)
       pcall(function() HT.sp:SetEnabled(false) end)
       shMarkDone(o, oa)
       log("люк (игроки): люк открыт, лестница опущена — место отработано")
     end
-    if S.frames - HT.at >= math.max(HT.len, 50) then finish("оба снова у игроков") end
+    if S.frames - HT.at >= 60 then
+      if HT.holder then msStop(HT.holder.p); msLock(HT.holder.pc, false) end
+      if HT.st and HT.st.p then msStop(HT.st.p); msLock(HT.st.pc, false) end
+      if HT.hp and valid(HT.hp) then pcall(function() HT.hp:K2_DestroyActor() end); HT.hp = nil end
+      HT.state, HT.holder, HT.st = nil, nil, nil
+    end
+    return
+  end
+  -- за ноги: висит один, второй под ним (до 1,5 м от места) жмёт «схватить»
+  for i, h in ipairs(heroes) do
+    local ot = heroes[3 - i]
+    if h.hang and not ot.hang and ot.gEdge and dist(ot.p) < 150 then
+      msLock(ot.pc, true)
+      open(h, ot, "за ноги")
+      return
+    end
+  end
+  -- подсадка (режим 2)
+  if HT.state == "stance" then
+    local hd = HT.st; local ot = heroes[(hd.who == "Моно") and 2 or 1]; local hdNow = heroes[(hd.who == "Моно") and 1 or 2]
+    if ot.hang then
+      HT.state = "stanceHold"
+      log("люк (игроки): %s повис после подсадки — %s держит за ноги", ot.who, hd.who)
+      open(ot, hd, "подсадка")
+      return
+    end
+    if HT.launchAt then
+      if S.frames - HT.launchAt > 75 then
+        HT.launchAt = nil
+        log("люк (игроки): %s не схватился за ручку после броска (держи «схватить» в полёте)", ot.who)
+      end
+      return
+    end
+    if not hdNow.g then msStop(hd.p); msLock(hd.pc, false); HT.state, HT.st = nil, nil; log("люк (игроки): %s вышел из стойки подсадки", hd.who); return end
+    if (ot.gEdge or ot.aEdge) and dist(ot.p) < 300 then
+      local d = { X = math.cos(math.rad(yaw)), Y = math.sin(math.rad(yaw)) }
+      local am = msAnim("ANIM_Six_HoistPlayerJumpFast") or msAnim("ANIM_Six_HoistPlayer")
+      msOverride(hd.p, am, 1, false)
+      local ol = ot.p:K2_GetActorLocation()
+      pcall(function() ot.p.CharacterMovement:StopMovementImmediately() end)
+      pcall(function() ot.p:K2_SetActorLocation({ X = spot.X - d.X * 50, Y = spot.Y - d.Y * 50, Z = ol.Z }, false, {}, true) end)
+      local need = (HT.hpZ or (spot.Z + 250)) - ol.Z + 20
+      local vz = math.sqrt(2 * 980 * math.max(need, 100))
+      local tap = vz / 980
+      local hl = HT.hp:K2_GetActorLocation()
+      local cl = ot.p:K2_GetActorLocation()
+      pcall(function() ot.p:LaunchCharacter({ X = (hl.X - cl.X) / tap, Y = (hl.Y - cl.Y) / tap, Z = vz }, true, true) end)
+      HT.launchAt = S.frames
+      log("люк (игроки): %s подбрасывает %s к ручке (вверх %.0f, до ручки по высоте %.0f см) — держи «схватить»", hd.who, ot.who, vz, need)
+    end
+    return
+  end
+  if HT.state == nil then
+    for i, h in ipairs(heroes) do
+      local mm = 0; pcall(function() mm = h.p.CharacterMovement.MovementMode end)
+      if mm == 1 and not h.hang and dist(h.p) < 120 and h.g and h.gHeld >= 12 then
+        msLock(h.pc, true)
+        pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
+        pcall(function() local l = h.p:K2_GetActorLocation(); h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = l.Z }, { Pitch = 0, Yaw = yaw + 180, Roll = 0 }, false, {}, true) end)
+        local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
+        local ok = msOverride(h.p, a, 1, true)
+        HT.state, HT.st, HT.launchAt = "stance", h, nil
+        log("люк (игроки): %s — стойка подсадки (%s); второй — «схватить» или прыжок рядом", h.who, ok and "ok" or "нет анимации")
+        return
+      end
+    end
   end
 end
 

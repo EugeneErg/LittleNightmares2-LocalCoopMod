@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.45"
+local VERSION = "v7.46"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -926,6 +926,7 @@ function whoInstall()
     local a = addr(c); if a then req[#req + 1] = "excl=" .. a end
   end
   local out = whoCall(req) or "?"
+  if uoa then WHO.uoaAddr = tonumber(uoa, 16) end
   if uoa then local o2 = whoCall({ "uobjarr=" .. uoa }) or ""; WHO.uoaOk = o2:find("проверен") ~= nil; log("кто игрок (библиотека): %s", (o2:match("^[^\n]*") or "?")) end
   WHO.ok = out:find("поставлено") ~= nil and not out:find("offs=%-1") and not out:find("offs=%d+,%-1")
   log("кто игрок (библиотека): %s", (out:gsub("\n", " | ")))
@@ -14348,7 +14349,15 @@ function sixGestureComp(six)
   end
   local t = {}
   pcall(function() local fc = gi.mFlowControlComponent; if not valid(fc) then gi.mFlowControlComponent = six.mFlowControlComponent; t[#t + 1] = "поток" end end)
-  pcall(function() local cb = nil; pcall(function() cb = gi.mChalkboard:Get() end); if not valid(cb) then gi.mChalkboard = six:GetCharacterChalkboardWrapper(); t[#t + 1] = "доска" end end)
+  -- доска: слабая ссылка +0xE0; пустая (индекс −1) — пишем памятью (v7.46)
+  pcall(function()
+    local r = peekRun({ { gi:GetAddress() + 0xE0, 8 } })
+    if r and r[1] and r[1] ~= "ERR" and PK_i32(r[1], 0) == -1 then
+      local cb = six:GetCharacterChalkboardWrapper()
+      local ok, why = weakSetRaw(gi:GetAddress() + 0xE0, cb)
+      t[#t + 1] = "доска " .. (ok and "записана" or "НЕ записана") .. " (" .. tostring(why) .. ")"
+    end
+  end)
   pcall(function() gi.mGestureTargetClass = S.mono:GetClass(); t[#t + 1] = "цель Моно" end)
   if valid(mg) then pcall(function() gi.mGestureBackToNormalCooldown = mg.mGestureBackToNormalCooldown end) end
   SIXP.gi = gi
@@ -14391,6 +14400,33 @@ function sixPlayerCallStop()
   local gi = SIXP.gi
   SIXP.giOn = nil
   if valid(gi) then pcall(function() gi:StopGesturing() end) end
+end
+-- v7.46: СЛАБАЯ ССЫЛКА ЗАПИСЬЮ ПАМЯТИ. Журнал v7.45: у добавленного компонента жеста данные пишутся (mIsGesturing 1, углы,
+-- сторона), а слабая ссылка на доску (+0xE0) пустая (индекс −1) — жест не попадает в доску «/FlowControl/Gesture Data», и
+-- анимация его не видит. UE4SS слабую ссылку не присваивает. FWeakObjectPtr = {индекс объекта, серийный номер}: индекс —
+-- UObject+0xC, серийный — FUObjectItem+0x10 в GUObjectArray (куски по 64К, элемент 0x18, указатель кусков +0x10, число +0x24)
+function weakSetRaw(dst, obj)
+  if not (valid(obj) and dst and WHO and WHO.uoaAddr) then return false, "нет адреса списка объектов" end
+  local oa = obj:GetAddress()
+  local r = peekRun({ { oa + 0xC, 4 }, { WHO.uoaAddr + 0x10, 8 }, { WHO.uoaAddr + 0x24, 4 } })
+  if not (r and r[1] and r[2] and r[3] and r[1] ~= "ERR" and r[2] ~= "ERR" and r[3] ~= "ERR") then return false, "чтение списка" end
+  local idx, chunks, num = PK_i32(r[1], 0), PK_u64(r[2], 0), PK_i32(r[3], 0)
+  if idx < 0 or idx >= num or chunks == 0 then return false, "индекс " .. idx end
+  local r2 = peekRun({ { chunks + (idx // 65536) * 8, 8 } })
+  if not (r2 and r2[1] and r2[1] ~= "ERR") then return false, "кусок" end
+  local item = PK_u64(r2[1], 0) + (idx % 65536) * 0x18
+  local r3 = peekRun({ { item, 0x18 } })
+  if not (r3 and r3[1] and r3[1] ~= "ERR") then return false, "элемент" end
+  if PK_u64(r3[1], 0) ~= oa then return false, "элемент не тот" end
+  local serial = PK_i32(r3[1], 0x10)
+  if serial == 0 then
+    -- серийного ещё нет (на объект не было слабых ссылок): ставим свой, заведомо непохожий на счётчик игры
+    serial = 0x3F000000 + (idx % 0x00FFFFFF)
+    local w = pokeRun({ { item + 0x10, serial } })
+    if not (w and w[1] and w[1]:find("^OK")) then return false, "серийный не записан" end
+  end
+  local w = pokeRun({ { dst, idx }, { dst + 4, serial } })
+  return (w and w[1] and w[1]:find("^OK") and w[2] and w[2]:find("^OK")) and true or false, string.format("индекс %d, серийный %d", idx, serial)
 end
 -- запасной путь (v7.36): жест подменой анимации на всё тело
 function sixPlayerCallOverride(second)

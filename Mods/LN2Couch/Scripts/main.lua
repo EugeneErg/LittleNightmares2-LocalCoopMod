@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.18"
+local VERSION = "v7.19"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17463,6 +17463,113 @@ function cpmShotTick()
   log("точки: снимок для миниатюры %s", ok and "сделан" or tostring(e))
 end
 
+-- v7.19: БАЗА УМНЫХ ТОЧЕК. Разведка sp1/sp2: умная точка (класс SmartPoint, компонент актёра SP_*) хранит, что делает
+-- ИИ у неё: mOrders — список приказов у точки (анимация AIScriptedAnimOrder / состояние AnimState, ожидание Wait,
+-- взгляд Look, интерактивное состояние, предмет, головоломка, Blueprint-приказы вроде DespawnSelf), mLoopOrders,
+-- mNextPointActor — следующая точка цепочки, mGoalRadius / mUseExactPosition / mUseExactDirection. Каждая загруженная
+-- точка один раз пишется в smartpoints_db.txt (дополняется по ходу игры, между запусками). Это база знаний для
+-- деления «просто добежать» / «действие у точки» / «цепочка дальше».
+SPDB = SPDB or { known = nil, n = 0, lastCount = -1 }
+function spdbStr(v, depth)
+  depth = depth or 0
+  if v == nil then return "nil" end
+  local t = type(v)
+  if t == "number" then return (math.floor(v) == v) and tostring(v) or string.format("%.2f", v) end
+  if t ~= "userdata" then return tostring(v) end
+  local okN, fn = pcall(function() return v:GetFullName() end)
+  if okN and type(fn) == "string" and fn ~= "" then return (fn:gsub("^%S+%s+", "")) end
+  local okS, ts = pcall(function() return v:ToString() end)
+  if okS and type(ts) == "string" then return ts end
+  if depth > 1 then return "(структура)" end
+  local parts = {}
+  for _, k in ipairs({ "X", "Y", "Z", "Min", "Max", "Value", "TagName", "OtherActor", "ComponentProperty", "Name", "Time", "LowerBound", "UpperBound" }) do
+    local ok2, x = pcall(function() return v[k] end)
+    if ok2 and x ~= nil then parts[#parts + 1] = k .. "=" .. spdbStr(x, depth + 1) end
+  end
+  return #parts > 0 and ("{" .. table.concat(parts, " ") .. "}") or "(структура)"
+end
+function spdbProps(o, skip)
+  local out = {}
+  local c = nil; pcall(function() c = o:GetClass() end)
+  local d = 0
+  while valid(c) and d < 6 do
+    local cn = "?"; pcall(function() cn = c:GetFName():ToString() end)
+    if cn == "Object" or cn == "AIScriptedOrder" or cn == "SceneComponent" or cn == "ActorComponent" or cn == "BaseAIPoint" then break end
+    pcall(function() c:ForEachProperty(function(pr)
+      local pn = "?"; pcall(function() pn = pr:GetFName():ToString() end)
+      if not (skip and skip[pn]) then
+        local pt = "?"; pcall(function() pt = pr:GetClass():GetFName():ToString() end)
+        if not pt:find("Delegate") then
+          local vs = "?"; pcall(function() vs = spdbStr(o[pn]) end)
+          out[#out + 1] = pn .. "=" .. vs
+        end
+      end
+    end) end)
+    local okS, sup = pcall(function() return c:GetSuperStruct() end); c = okS and sup or nil; d = d + 1
+  end
+  return out
+end
+function spdbArr(a)
+  local items = {}
+  if a == nil then return items end
+  local okF = pcall(function() a:ForEach(function(i, e) local v = nil; pcall(function() v = e:get() end); items[#items + 1] = v end) end)
+  if not okF or #items == 0 then
+    local okL, n = pcall(function() return #a end)
+    if okL and type(n) == "number" then for i = 1, n do local v = nil; pcall(function() v = a[i] end); items[#items + 1] = v end end
+  end
+  return items
+end
+function spdbLoad()
+  SPDB.known = {}
+  local f = io.open(DIR .. "smartpoints_db.txt", "r")
+  if not f then return end
+  for line in f:lines() do local k = line:match("^== (%S+)"); if k then SPDB.known[k] = true; SPDB.n = SPDB.n + 1 end end
+  f:close()
+end
+function spdbKind(orders, nextName)
+  local acts = {}
+  for _, o in ipairs(orders) do
+    local cn = cname(o)
+    if cn ~= "AIScriptedLookOrder" and cn ~= "AIScriptedLocomotionModeOrder" and cn ~= "AIClearDetectionOrder" then acts[#acts + 1] = cn end
+  end
+  local k = #acts == 0 and "добежать" or ("действие: " .. table.concat(acts, ","))
+  if nextName and nextName ~= "" and nextName ~= "nil" and not nextName:find("None") then k = k .. " → дальше " .. nextName end
+  return k
+end
+function spdbTick()
+  if not SPDB.known then spdbLoad() end
+  local all = FindAllOf("SmartPoint") or {}
+  if #all == SPDB.lastCount then return end
+  SPDB.lastCount = #all
+  local f = nil
+  local added = 0
+  for _, sp in ipairs(all) do
+    if valid(sp) then
+      local path = "?"; pcall(function() path = sp:GetFullName():gsub("^%S+%s+", "") end)
+      if path ~= "?" and not path:find("^/Script/") and not path:find("Default__") and not SPDB.known[path] then
+        SPDB.known[path] = true
+        f = f or io.open(DIR .. "smartpoints_db.txt", "a")
+        if not f then return end
+        local ow, owc = nil, "?"; pcall(function() ow = sp:GetOwner() end); if valid(ow) then owc = cname(ow) end
+        local loc = "?"; pcall(function() local x = sp:K2_GetComponentLocation(); loc = string.format("(%.0f,%.0f,%.0f)", x.X, x.Y, x.Z) end)
+        local orders = {}; pcall(function() orders = spdbArr(sp.mOrders) end)
+        local nxt = "?"; pcall(function() nxt = spdbStr(sp.mNextPointActor) end)
+        local nxs = "?"; pcall(function() nxs = spdbStr(sp.mNextPointActorSoftPtr) end)
+        local nextName = (nxs ~= "?" and nxs ~= "" and nxs ~= "nil") and nxs or nxt
+        f:write(string.format("== %s\n  вид: %s\n  актёр %s, место %s, приказов %d\n", path, spdbKind(orders, nextName), owc, loc, #orders))
+        f:write("  " .. table.concat(spdbProps(sp, { mOrders = true, mVisitorsInfo = true }), "\n  ") .. "\n")
+        for i, o in ipairs(orders) do
+          if valid(o) then
+            f:write(string.format("  приказ %d: %s\n    %s\n", i, cname(o), table.concat(spdbProps(o), "\n    ")))
+          else f:write(string.format("  приказ %d: nil\n", i)) end
+        end
+        added = added + 1
+      end
+    end
+  end
+  if f then f:close() end
+  if added > 0 then SPDB.n = SPDB.n + added; log("база умных точек: +%d (всего %d, загружено сейчас %d) — smartpoints_db.txt", added, SPDB.n, #all) end
+end
 -- v5.01: канал моста. Файл bridge_cmd.lua: первая строка "-- id: <имя>", последняя "-- end".
 -- Выполняется один раз в игровом потоке; P(...) пишет строку ответа.
 -- v5.02: каждый шаг моста — в trail.txt (в v5.01 ответы пропадали без следа)
@@ -19888,6 +19995,7 @@ end
 local function Tick()
   S.frames = S.frames + 1
   if S.frames % 15 == 0 then local okB, eB = pcall(bridgeTick); if not okB then log("мост: ошибка %s", tostring(eB)) end end
+  if S.frames % 150 == 75 then local okD, eD = pcall(spdbTick); if not okD then log("база умных точек: ошибка %s", tostring(eD)) end end
   SPT("такт: кто игрок")
   do local okW, eW = pcall(whoTick); if not okW and not WHO.tickErr then WHO.tickErr = true; log("кто игрок (библиотека): ошибка %s", tostring(eW)) end end
   do local okC, eC = pcall(cpmTick); if not okC and not CPM.tickErr then CPM.tickErr = true; log("точки: ошибка меню %s", tostring(eC)) end end

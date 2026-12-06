@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.08"
+local VERSION = "v7.09"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13552,7 +13552,7 @@ function ordrStart(o, cls)
   if f then f:close() end
   local t = {}
   for _, k in ipairs(cands) do t[#t + 1] = string.format("%s %.0f см", k.name, k.d) end
-  ORDR.cur = { n = ORDR.n, cls = cls, cands = cands, at = S.frames }
+  ORDR.cur = { n = ORDR.n, cls = cls, cands = cands, at = S.frames, o = o }
   pcall(ordCatNote, ORDR.cur, "start")
   log("приказы (разведка) %d: %s — цели-кандидаты: %s", ORDR.n, cls, #t > 0 and table.concat(t, ", ") or "нет")
 end
@@ -13701,6 +13701,15 @@ function orlHook()
   if ORL.hooked then return end
   ORL.hooked = true
   local ok, e = pcall(function()
+    RegisterHook("/Script/Helios.AIBlueprintLibrary:AISmartPointOrder_Actor", function() end, function(ctx, pawn, spa, lmode, inter, latent, cb, handle)
+      pcall(function()
+        if not (SIX_PLAYER and S.coop and valid(S.six)) then return end
+        local p = pawn:get()
+        if not (valid(p) and addrOf(p) == addrOf(S.six)) then return end
+        local h = handle:get(); local o = h.mScriptedOrderShared
+        if valid(o) then orlAdopt(o, "перехват AISmartPointOrder_Actor") end
+      end)
+    end)
     RegisterHook("/Script/Helios.AIBlueprintLibrary:AISmartPointOrder", function() end, function(ctx, pawn, spa, sp, look, lsel, nav, lmode, inter, latent, cb, handle)
       pcall(function()
         if not (SIX_PLAYER and S.coop and valid(S.six)) then return end
@@ -13708,15 +13717,29 @@ function orlHook()
         if not (valid(p) and addrOf(p) == addrOf(S.six)) then return end
         local h = handle:get(); local o = h.mScriptedOrderShared
         if not valid(o) then return end
-        local spc = nil; pcall(function() spc = sp:get() end)
-        if not valid(spc) then pcall(function() local a = spa:get(); if valid(a) then spc = a.SmartPointComponent end end) end
-        local nm = "?"; pcall(function() nm = spc:GetOuter():GetFName():ToString() end)
-        ORL.cur = { o = o, oa = addrOf(o), sp = spc, name = nm, at = S.frames, stage = nil, best = nil, bestAt = S.frames }
-        log("эстафета приказа: сценарий дал Шестой «иди к точке» %s (статус %s, у неё %s)", nm, tostring(orlStatus(o)), SIXP.on and "игрок 2" or "ИИ")
+        orlAdopt(o, "перехват AISmartPointOrder")
       end)
     end)
   end)
   log("эстафета приказа: перехват AISmartPointOrder — %s", ok and "ok" or tostring(e))
+end
+-- v7.09: приказ берём в эстафету из любого источника (перехват выдачи, или ИИ уже его исполняет — ORDR), если его
+-- итога ждёт сценарий (есть LatentAIOrderHolder с mOrder = приказ). Журнал v7.08 12:20:50: SP_SixPeekCorner пришёл
+-- не через перехваченную AISmartPointOrder — эстафета его не видела
+function orlAdopt(o, src)
+  if not valid(o) then return end
+  if ORL.cur and ORL.cur.oa == addrOf(o) then return end
+  if ORL.seen and ORL.seen[addrOf(o)] then return end
+  ORL.seen = ORL.seen or {}; ORL.seen[addrOf(o)] = true
+  local cls = cname(o)
+  if cls ~= "AIScriptedSmartPointOrder" then return end
+  local spc = nil; pcall(function() spc = o.mSmartPoint end)
+  if not valid(spc) then log("эстафета приказа: приказ без точки (%s) — делает ИИ", src); return end
+  local nm = "?"; pcall(function() nm = spc:GetOuter():GetFName():ToString() end)
+  local h = orlHolderOf(o)
+  if not valid(h) then log("эстафета приказа: %s (%s) — итога не ждёт сценарий (нет держателя) — делает ИИ, как в игре", nm, src); return end
+  ORL.cur = { o = o, oa = addrOf(o), sp = spc, name = nm, at = S.frames, stage = nil, best = nil, bestAt = S.frames }
+  log("эстафета приказа: «иди к точке» %s (%s, статус %s, у Шестой %s)", nm, src, tostring(orlStatus(o)), SIXP.on and "игрок 2" or "ИИ")
 end
 function orlDist(r)
   local l = nil; pcall(function() local x = r.sp:GetMoveToLocation(); l = { x = x.X, y = x.Y, z = x.Z } end)
@@ -18643,6 +18666,7 @@ function sixPlayerTick()
   local six = S.six
   if not valid(six) then return end
   pcall(orlHook)
+  if not ORL.cur and ORDR and ORDR.cur and valid(ORDR.cur.o) then pcall(orlAdopt, ORDR.cur.o, "ИИ уже исполняет") end
   if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); ORL.cur = nil end end
   if SIXP.on and SIXP.six ~= addrOf(six) then SIXP.on = false; SIXP.ovrFor = nil; SIXP.loco = nil; SIXP.ucry = nil; SIXP.set = nil; log("Шестая — второй игрок: новая Шестая (уровень/возрождение) — возьму заново") end
   if S.frames % 15 ~= 4 then return end

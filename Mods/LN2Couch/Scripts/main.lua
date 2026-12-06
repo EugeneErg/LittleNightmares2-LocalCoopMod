@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.31"
+local VERSION = "v7.32"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13883,6 +13883,14 @@ function orlLiveSp(r)
   return nil
 end
 function orlDist(r)
+  if r.kind == "move" then
+    local l = nil
+    if r.tgtActor and valid(r.tgtActor) then l = ordrLoc(r.tgtActor) end
+    l = l or r.tgtLoc
+    local sl = ordrLoc(S.six)
+    if not (l and sl) then return nil end
+    return math.sqrt((l.x - sl.x)^2 + (l.y - sl.y)^2 + (l.z - sl.z)^2)
+  end
   local sp = orlLiveSp(r)
   if not sp then return nil end
   local l = nil; pcall(function() local x = sp:GetMoveToLocation(); l = { x = x.X, y = x.Y, z = x.Z } end)
@@ -13930,6 +13938,12 @@ function orlDespawnInPlace(r, why)
   return true
 end
 function orlHandToAi(r, why)
+  -- v7.32: «иди в место» — у цели приказ просто засчитан (действия нет), Шестая остаётся у игрока 2
+  if r.kind == "move" then
+    if orlOAlive(r) then pcall(orlNative, string.format("status %X 4", r.oa)) end
+    orlEnd(r, "%s: «иди в место» засчитан (статус %s), Шестая у игрока 2", why, tostring(orlOAlive(r) and orlStatus(r.o) or "-"))
+    return
+  end
   if r.despawn and orlDespawnInPlace(r, why) then return end
   if SIXP.on then sixPlayerRelease("эстафета приказа: " .. why) end
   local sp = orlLiveSp(r)
@@ -14234,6 +14248,44 @@ function squeezeGapTick()
     end
   end
 end
+-- v7.32: «ИДИ В МЕСТО» (AIScriptedMoveOrder) — общий интерфейс «добежать», действия у цели нет. Журнал v7.31 16:23:27–47:
+-- после ComeOut у ИИ только ProcessScriptedOrderAction (не умная точка) — бег к лестнице и наверх ведут приказы сценария
+-- (переход BP_TransitionUsingRootMotion), мод их не видел, и Шестая доставалась игроку 2 только после щели (новая от
+-- спаунера). Теперь: ИИ исполняет «иди в место» — Шестая у игрока 2, он бежит сам; у цели (радиус приказа + 1.2 м)
+-- приказ засчитан (статус 4) — сценарий получает свой «дошла».
+function moveOrderTick()
+  if not (SIX_PLAYER and valid(S.six)) or SIXP.on then return end
+  if ORL.cur and ORL.cur.kind == "move" then return end
+  local mo = nil
+  pcall(function()
+    local rs = runningStatus()
+    for _, p in ipairs(sixPatternsG()) do
+      if cname(p) == "ProcessScriptedOrderAction" then
+        local ok, stt = pcall(function() return p:GetStatus() end)
+        if ok and stt == rs then local o = nil; pcall(function() o = p.mOrder end); if valid(o) and cname(o) == "AIScriptedMoveOrder" then mo = o end end
+      end
+    end
+  end)
+  if not mo then return end
+  local a = addrOf(mo)
+  ORL.moveSeen = ORL.moveSeen or {}
+  if ORL.moveSeen[a] then return end
+  ORL.moveSeen[a] = true
+  local ta, tl, rad = nil, nil, 20
+  pcall(function() ta = mo.targetActor end)
+  if not valid(ta) then ta = nil end
+  pcall(function() local v = mo.TargetLocation; if v and v.X then tl = { x = v.X, y = v.Y, z = v.Z } end end)
+  pcall(function() rad = tonumber(mo.mGoalRadius) or 20 end)
+  local nm = ta and ("к " .. ta:GetFName():ToString()) or (tl and string.format("в (%.0f,%.0f,%.0f)", tl.x, tl.y, tl.z) or "?")
+  if ORL.cur then
+    local r0 = ORL.cur
+    ORL.freed = ORL.freed or {}; if r0.oa then ORL.freed[r0.oa] = S.frames end
+    orlEnd(r0, "ИИ получил «иди в место» %s — эта эстафета окончена", nm)
+  end
+  ORL.cur = { o = mo, oa = a, oi = orlIdx(mo), kind = "move", despawn = false, name = "«иди в место» " .. nm, tgtActor = ta, tgtLoc = tl, radius = rad, at = S.frames, stage = nil, noHolder = true }
+  orlRoot(ORL.cur, true)
+  log("эстафета: ИИ ведёт Шестую приказом «иди в место» %s (радиус %.0f) — это путь, его ведёт игрок 2", nm, rad)
+end
 function spChainTick()
   if not (SIX_PLAYER and valid(S.six)) or SIXP.on then SPCAT.aiKey = nil; return end
   local sp, act, usep = sixAiPoint()
@@ -14342,6 +14394,7 @@ function orlTick()
   local d = orlDist(r)
   if not d then return end
   local nm = r.name
+  if r.kind == "move" and r.stage == nil then r.stage = "run"; r.best = d; r.bestAt = S.frames; log("эстафета: «иди в место» %s — до цели %.1f м — бежит игрок 2", nm, d / 100) end
   for _, w in ipairs(ordAiList()) do if nm:find(w, 1, true) then r.stage = "ai"; r.aiOnly = true; log("эстафета приказа: %s — в списке «только ИИ»", nm); return end end
   if r.stage == nil then
     -- v7.21: категория точки
@@ -14404,6 +14457,7 @@ function orlTick()
     -- «только для Моно» (знакомство: SP_SixRunsUpTheStairs в 1.7 м за щелью BP_SqueezeGap3, PawnTypes=2) — ИИ доигрывает
     -- с ORL_ARRIVE_DESPAWN
     local arrive = ORL_ARRIVE
+    if r.kind == "move" then arrive = math.max(ORL_ARRIVE, (r.radius or 20) + 120) end
     if r.despawn == nil then r.despawn = false; local lsp = orlLiveSp(r); if lsp then pcall(function() for _, e in ipairs(spdbArr(lsp.mOrders) or {}) do local m = nil; pcall(function() m = e.mOrder end); if valid(m) and cname(m) == "DespawnSelf_C" then r.despawn = true end end end) end end
     if r.despawn then arrive = ORL_ARRIVE_DESPAWN end
     if d <= arrive then orlHandToAi(r, string.format("у точки (%.0f см%s)", d, r.despawn and ", точка исчезновения" or "")); return end
@@ -19463,6 +19517,7 @@ function sixPlayerTick()
   pcall(orlHook)
   if not ORL.cur and ORDR and ORDR.cur and valid(ORDR.cur.o) then pcall(orlAdopt, ORDR.cur.o, "ИИ уже исполняет") end
   if S.frames % 150 == 40 then local okQ, eQ = pcall(squeezeGapTick); if not okQ then log("щели: ошибка %s", tostring(eQ)) end end
+  if S.frames % 5 == 2 then local okM, eM = pcall(moveOrderTick); if not okM then log("иди в место: ошибка %s", tostring(eM)) end end
   if S.frames % 10 == 3 then local okC, eC = pcall(spChainTick); if not okC then log("цепочка точек: ошибка %s", tostring(eC)) end end
   if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); local rr = ORL.cur; if rr then pcall(orlUnrootAll, rr) end; ORL.cur = nil end end
   pcall(orlWatch)

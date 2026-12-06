@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v6.90"
+local VERSION = "v6.91"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v6.90"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch12.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch13.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch12.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch13.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -2492,11 +2492,11 @@ function forgetLevelRefs(why)
   -- читает массив менеджера (+0x27D0) из освобождённой памяти
   if EP2 then EP2.pc, EP2.at = nil, -999 end
   if EXT then EXT.key, EXT.on = nil, nil end   -- v6.76: менеджеры «вне границ» нового уровня — выключить заново
-  if PTSUB then PTSUB.list = nil; PTSUB.at = -1000 end   -- v6.65: собрать заново для нового уровня (заранее, пока Шестая спит)
+  if PTSUB then PTSUB.list = nil; PTSUB.at = -1000; PTSUB.seen = {}; PTSUB.inside = {}; PTSUB.monoIn = {}; PTSUB.nat = {} end   -- v6.91: и «уже видел зону» — после перезапуска точки Моно в зоне сарая снова «вошёл» (стена)   -- v6.65: собрать заново для нового уровня (заранее, пока Шестая спит)
   if PTEH then PTEH.byFn = {} end
   if SHU then SHU.hid = nil end
   if SPAT then SPAT.mc = nil end
-  if AUD then AUD.comp = nil; AUD.skip = nil; AUD.csent = nil; AUD.mc = nil; if AUD.on then AUD.on = false end; pcall(audCall, "c 0 0"); pcall(audCall, "skip 0") end
+  if AUD then AUD.actA = nil; AUD.comp = nil; AUD.skip = nil; AUD.csent = nil; AUD.mc = nil; if AUD.on then AUD.on = false end; pcall(audCall, "c 0 0"); pcall(audCall, "skip 0") end
   SKEEP.frozen, SKEEP.good, SKEEP.okN, SKEEP.seenVis = nil, nil, 0, {}
 end
 pcall(function()
@@ -2932,6 +2932,17 @@ function audTrackMono()
     AUD.mc, AUD.mowner = mc, addrOf(S.mono)
   end
   if mc then local rt = extCall(string.format("track %x", mc:GetAddress())); if rt and not rt:find("^OK") and AUD.lastT ~= rt then AUD.lastT = rt; log("звук: «звук героя» — Моно: %s", rt) end end
+  -- v6.91: и активная зона — зона Моно, сеттером игры (ln2_ext «active»). «track» сам зону не пересчитывает: после
+  -- «начать с контрольной точки» осталась AV_Attic (клон), Моно в сарае глушился, пока не перейдёт в другую зону
+  if mc then
+    local va = 0; local vn = "улица"
+    pcall(function() local v = mc:GetCurrentAudioVolume(); if valid(v) then va = v:GetAddress(); vn = v:GetFName():ToString() end end)
+    if AUD.actA ~= va or S.frames - (AUD.actAt or -999) > 60 then
+      local ra = extCall(string.format("active %x", va))
+      if AUD.actA ~= va then log("звук: активная зона — зона Моно %s: %s", vn, tostring(ra)) end
+      AUD.actA, AUD.actAt = va, S.frames
+    end
+  end
 end
 function audTick()
   if S.frames % 5 == 3 then pcall(audTrackMono) end
@@ -3315,9 +3326,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch12.dll"
-EXT_DLL = DIR .. "native/ln2couch12.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch12.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch13.dll"
+EXT_DLL = DIR .. "native/ln2couch13.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch13.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -11663,7 +11674,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch12.dll"
+POKE_DLL = DIR .. "native/ln2couch13.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end

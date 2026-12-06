@@ -907,7 +907,7 @@ __declspec(dllexport) int ln2_ext(void *L)
     if (secs < 0.0f || secs > 5.0f) secs = 0.0f;
     fclose(rq);
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    if (n < 2 || !mgr || !ext_rvOK((void *)(uintptr_t)mgr, (strcmp(cmd, "listen") && strcmp(cmd, "spatial") && strcmp(cmd, "track")) ? 0x3970 : 0x200)) { fprintf(out, "ERR запрос/менеджер\n"); fclose(out); return 0; }
+    if (n < 2 || (strcmp(cmd, "active") && (!mgr || !ext_rvOK((void *)(uintptr_t)mgr, (strcmp(cmd, "listen") && strcmp(cmd, "spatial") && strcmp(cmd, "track")) ? 0x3970 : 0x200))) || (!strcmp(cmd, "active") && mgr && !ext_rvOK((void *)(uintptr_t)mgr, 0x200))) { fprintf(out, "ERR запрос/менеджер\n"); fclose(out); return 0; }
     if (!strcmp(cmd, "start")) {
         unsigned char *f = base + 0xA309A0;
         if (n < 3 || !actor || !ext_rvOK((void *)(uintptr_t)actor, 0x300)) { fprintf(out, "ERR камера\n"); fclose(out); return 0; }
@@ -957,6 +957,23 @@ __declspec(dllexport) int ln2_ext(void *L)
         if (!dev) { fprintf(out, "ERR нет звукового устройства\n"); fclose(out); return 0; }
         ((S2)fs)(dev, (void *)(uintptr_t)mgr);
         fprintf(out, "OK track\n");
+    } else if (!strcmp(cmd, "active")) {
+        /* v6.91: "active <AkAudioVolume hex | 0>" — the active audio volume of the device (device+0x3F0, weak ptr) through the
+           game's own setter exe+0x104A240 (rcx device, rdx volume, r8b force): it compares with the current one, assigns, and
+           (unless device+0x470) tells the ambience/state system (exe+0xDE91A0 on device+0x68). Mono's volume is given by Lua
+           (AkComponent:GetCurrentAudioVolume) — after a checkpoint restart the game kept the clone's volume (AV_Attic) and
+           Mono's sounds in the shed stayed muffled. Here `mgr` is the volume (0 = outside). */
+        static const unsigned char GET_SIG[16] = {0x48,0x83,0xec,0x28,0x80,0x3d,0x8e,0x4a,0x10,0x04,0x00,0x75,0x7b,0x65,0x48,0x8b};
+        static const unsigned char ACT_SIG[32] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48,
+                                                  0x8b,0xf2,0x48,0x8b,0xf9,0x45,0x84,0xc0,0x75,0x11,0x48,0x81,0xc1,0xf0,0x03,0x00};
+        unsigned char *fg = base + 0x1034AB0, *fa = base + 0x104A240;
+        if (!ext_rvOK(fg, 16) || memcmp(fg, GET_SIG, 16) || !ext_rvOK(fa, 32) || memcmp(fa, ACT_SIG, 32)) { fprintf(out, "ERR не та версия игры (active)\n"); fclose(out); return 0; }
+        typedef void *(*G0)(void);
+        typedef void (*A3)(void *, void *, unsigned long long);
+        void *dev = ((G0)fg)();
+        if (!dev) { fprintf(out, "ERR нет звукового устройства\n"); fclose(out); return 0; }
+        ((A3)fa)(dev, (void *)(uintptr_t)mgr, 0ULL);
+        fprintf(out, "OK active\n");
     } else fprintf(out, "ERR команда\n");
     fclose(out);
     return 0;

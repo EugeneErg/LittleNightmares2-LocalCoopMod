@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.15"
+local VERSION = "v8.16"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -20398,6 +20398,52 @@ HSG = HSG or { six = {}, mono = {} }
 -- отпустил её; пол комнаты LVL_PreOrderDLC_HideAndSeek ещё не был загружен (загрузился в 01:38:29) — она провалилась
 -- на 128 см под него, в щель («тесный чердак, Шестую не видно»; комнатная камера DollhouseCameraActor3 — в той же
 -- части, Шестая вне её зоны)
+-- v8.16: «ГЕРОЙ ПОЯВИЛСЯ НА ЭТОЙ ТОЧКЕ» ДЛЯ ГЕРОЯ ИГРОКА 2. Комната DLC на чердаке (LVL_PreOrderDLC_HideAndSeek, байт-код
+-- сценария уровня, kdump_map): свет потолка (SpotLight_MAIN_Ceiling.SetVisibility) и бег гнома (BP_SplineNome_Initial.Trigger)
+-- включает событие точки BP_HeliosPlayerStart_HideAndSeek.OnPlayerSpawnedHere (PlayerStartEvent → смещение 72) — его игра шлёт,
+-- когда ИГРОК появляется на этой точке. После загрузки/перезапуска Моно появляется на своей точке (сарай), а Шестую мод ставит
+-- на её записанное место в комнате — событие комнаты никто не шлёт: темно, гном не бегает. «Кто игрок» тут ни при чём
+-- (журнал v8.15: гномы спрашивают и получают Шестую). Равноправие: герой игрока 2 «появился» на ближайшей точке своей
+-- комнаты — мод вызывает у сценария её уровня ту же привязанную функцию с Шестой. Один раз на героя и точку; не для
+-- текущей точки игры (её событие игра уже отдала Моно)
+P2START = P2START or { done = {} }
+function p2StartEvents(hero, why)
+  if not valid(hero) then return end
+  local hl, ml = nil, nil
+  pcall(function() local l = hero:K2_GetActorLocation(); hl = { X = l.X, Y = l.Y, Z = l.Z } end)
+  pcall(function() local l = S.mono:K2_GetActorLocation(); ml = { X = l.X, Y = l.Y, Z = l.Z } end)
+  if not (hl and ml) then return end
+  -- рядом с Моно — его точку и её события игра уже отдала: ничего не делаем (правило v6.66: сценарий за героя 2
+  -- не зовём там, где он может подействовать на Моно)
+  local dm = math.sqrt((hl.X - ml.X)^2 + (hl.Y - ml.Y)^2 + (hl.Z - ml.Z)^2)
+  if dm < 1500 then return end
+  local ha = addrOf(hero)
+  local best, bd = nil, nil
+  for _, st in ipairs(FindAllOf("HeliosPlayerStart") or {}) do
+    pcall(function()
+      if not valid(st) then return end
+      local l = st:K2_GetActorLocation()
+      local d = math.sqrt((l.X - hl.X)^2 + (l.Y - hl.Y)^2)
+      if d > 1500 or math.abs(l.Z - hl.Z) > 400 then return end
+      local cur = false; pcall(function() cur = st:IsCurrentCheckpoint() end)
+      if cur then return end
+      if not bd or d < bd then best, bd = st, d end
+    end)
+  end
+  if not best then log("появление: герой игрока 2 (%.0f м от Моно) — точек возрождения ближе 15 м нет", dm / 100); return end
+  local key = tostring(ha) .. ":" .. tostring(addrOf(best))
+  if P2START.done[key] then return end
+  P2START.done[key] = true
+  local sname = best:GetFName():ToString()
+  local lsa = nil; pcall(function() lsa = best:GetOuter().LevelScriptActor end)
+  if not valid(lsa) then log("появление: герой игрока 2 у точки %s — сценария её уровня нет", sname); return end
+  local fname = nil
+  local pat = "^BndEvt__" .. sname:gsub("%p", "%%%0") .. "_K2Node_ActorBoundEvent_%d+_PlayerStartEvent__DelegateSignature$"
+  pcall(function() lsa:GetClass():ForEachFunction(function(f) local n = f:GetFName():ToString(); if n:find(pat) then fname = n end end) end)
+  if not fname then log("появление: герой игрока 2 у точки %s (%.0f см) — сценарий %s на её появление не подписан", sname, bd, cname(lsa)); return end
+  local ok, e = pcall(function() lsa[fname](lsa, hero) end)
+  log("появление: герой игрока 2 (%s, %.0f м от Моно) — «появился на точке» %s (%.0f см) для сценария %s: %s (%s)", cname(hero), dm / 100, sname, bd, cname(lsa), ok and "ok" or tostring(e), tostring(why))
+end
 function heroGuardAgain(which)
   local G = HSG and HSG[which]; if not G then return end
   G.cur = nil; G.done = false
@@ -20470,6 +20516,8 @@ function heroSpawnGuard(G, pawn, who)
     pcall(function() G.cm.GravityScale = G.grav or 1.0; G.cm.Velocity = { X = 0, Y = 0, Z = 0 }; G.cm:SetComponentTickEnabled(true) end)
     G.done = true; G.relAt = S.frames
     log("появление: пол у места (%s) %s — отпускаю (%.1f с, частей %d)", who, late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - G.at) / 30, #G.names)
+    -- v8.16: герой игрока 2 стоит на своём месте и пол есть — события точки его комнаты (свет, гном)
+    if who == "Шестая" and SIX_PLAYER and COOPCFG and COOPCFG.coop then pcall(p2StartEvents, pawn, "пол у места") end
   end
 end
 function sixSpawnGuard()

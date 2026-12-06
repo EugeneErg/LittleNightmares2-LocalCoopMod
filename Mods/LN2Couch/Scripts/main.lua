@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.20"
+local VERSION = "v8.21"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2577,6 +2577,7 @@ function forgetLevelRefs(why)
   if ORDR then ORDR.cur = nil end
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
+  if ENSEE then ENSEE.orig = {} end   -- v8.21: восприятие врагов — новые объекты
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
   if S then S.mono, S.six, S.ai, S.sixHD, S.monoHD = nil, nil, nil, nil, nil end
@@ -3226,6 +3227,8 @@ function rlvTick()
 end
 function curtainTick()
   pcall(deathHooksInit)
+  pcall(enemyPlayerHook)
+  pcall(enemySeeSixTick)
   pcall(chalkHooksInit)
   pcall(p2FallTick)
   pcall(armHooksTick)
@@ -13751,13 +13754,16 @@ function enemyPlayerHook()
   ENP.hooked = true
   local function isEnemy(p) local cn = cname(p); if cn:find("Nome") then return false end; for _, pt in ipairs(ENEMY_PAT) do if cn:find(pt) then return true end end; return false end
   local function pick(pattern)
-    if not (AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono)) then return nil end
+    -- v8.21: герой игрока 2 — клон ИЛИ Шестая-игрок (P2PAWN); раньше только клон (AV.pawn), а перехват ставился
+    -- из tnswTick, который без клона выходит сразу — в режиме Шестой-игрока враги её не выбирали вовсе
+    local p2 = P2PAWN()
+    if not (valid(p2) and valid(S.mono)) then return nil end
     local en = nil; pcall(function() en = pattern:get().mPawnSelf end)
     if not valid(en) or not isEnemy(en) then return nil end
-    local el, cl, ml = en:K2_GetActorLocation(), AV.pawn:K2_GetActorLocation(), S.mono:K2_GetActorLocation()
+    local el, cl, ml = en:K2_GetActorLocation(), p2:K2_GetActorLocation(), S.mono:K2_GetActorLocation()
     local function d(a, b) return math.sqrt((a.X - b.X)^2 + (a.Y - b.Y)^2 + ((a.Z - b.Z) * 2)^2) end
     local dc, dm = d(el, cl), d(el, ml)
-    local alive = true; pcall(function() alive = AV.pawn:IsAlive() ~= false end)
+    local alive = true; pcall(function() alive = p2:IsAlive() ~= false end)
     if not alive then return nil end
     local k = addrOf(en)
     local on = ENP.latch[k]
@@ -13766,7 +13772,7 @@ function enemyPlayerHook()
       ENP.latch[k] = on
       log("враг %s: «игрок» для его поведений — %s (до клона %.0f, до Моно %.0f)", cname(en), on and "КЛОН" or "Моно", dc, dm)
     end
-    if on then return en, dc end
+    if on then return en, dc, p2 end
     return nil
   end
   local res = {}
@@ -13774,18 +13780,18 @@ function enemyPlayerHook()
     local ok, e = pcall(function()
       RegisterHook("/Script/Helios.PatternLibrary:" .. fn, function() end, function(ctx, pattern, exists, alive, pawn, dist, vel)
         pcall(function()
-          local en, dc = pick(pattern)
+          local en, dc, p2 = pick(pattern)
           if not en then return end
-          pawn:set(AV.pawn)
+          pawn:set(p2)
           if fn == "Player" then
             pcall(function() dist:set(dc) end)
-            pcall(function() local v = AV.pawn:GetVelocity(); vel:set({ X = v.X, Y = v.Y, Z = v.Z }) end)
+            pcall(function() local v = p2:GetVelocity(); vel:set({ X = v.X, Y = v.Y, Z = v.Z }) end)
           end
           ENP.n = ENP.n + 1
           if not ENP.said[fn] then
             ENP.said[fn] = true
-            local now = "?"; pcall(function() now = cname(pawn:get()) .. (addrOf(pawn:get()) == addrOf(AV.pawn) and " (клон — подмена прошла)" or " (НЕ клон — подмена не прошла)") end)
-            log("враг %s спросил %s — отдал клона; сейчас в ответе %s", cname(en), fn, now)
+            local now = "?"; pcall(function() now = cname(pawn:get()) .. (addrOf(pawn:get()) == addrOf(p2) and " (герой 2 — подмена прошла)" or " (НЕ герой 2 — подмена не прошла)") end)
+            log("враг %s спросил %s — отдал героя игрока 2 (%s); сейчас в ответе %s", cname(en), fn, cname(p2), now)
           end
         end)
       end)
@@ -13797,6 +13803,33 @@ end
 -- v8.13: перехваты смерти/«начать с точки» (v5.72, v5.79) жили в tnswTick, а он выходит сразу, если нет клона —
 -- в режиме «Шестая — второй игрок» они НЕ СТАВИЛИСЬ (журнал v8.12: RespawnPlayer без строки «позиции: начать с
 -- контрольной точки»; смерть не включала путь «убрать второго игрока»). Теперь ставятся всегда, из curtainTick
+-- v8.21: ВРАГИ НЕ ЗАМЕЧАЮТ ШЕСТУЮ. Восприятие врага (UPerceptionAnalyzer.mIgnoredPawnTypes, маска 1<<EPawnType) у охотника
+-- 8180 = 0x1FF4: игнорирует Six(2) и всех, кроме Boy(1). С клоном (класс Моно, Boy) это не мешало; Шестая-игрок —
+-- тип Six. Пока Шестая у игрока 2: у врагов, которые видят Boy и не видят Six, бит Six снимается (равноправие);
+-- отдали ИИ — прежняя маска
+ENSEE = ENSEE or { orig = {} }
+function enemySeeSixTick()
+  if S.frames % 60 ~= 23 then return end
+  local want = SIXP and SIXP.on and SIX_PLAYER
+  for _, a in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
+    pcall(function()
+      if not valid(a) then return end
+      local k = addrOf(a)
+      local m = a.mIgnoredPawnTypes
+      if type(m) ~= "number" then return end
+      if want then
+        if not ENSEE.orig[k] and (m & 4) ~= 0 and (m & 2) == 0 then
+          ENSEE.orig[k] = m
+          a.mIgnoredPawnTypes = m & ~4
+          local own = "?"; pcall(function() own = cname(a:GetOuter():GetOuter()) end)
+          log("враги: %s теперь замечает Шестую (маска %d → %d)", own, m, m & ~4)
+        end
+      elseif ENSEE.orig[k] then
+        a.mIgnoredPawnTypes = ENSEE.orig[k]; ENSEE.orig[k] = nil
+      end
+    end)
+  end
+end
 function deathHooksInit()
   if TNSW.killHooked then return end
   TNSW.killHooked = true

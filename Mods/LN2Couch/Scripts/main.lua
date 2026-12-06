@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.77"
+local VERSION = "v7.78"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8307,41 +8307,39 @@ function hatchPlayersTick()
   local function heroOf(who) return heroes[(who == "Моно") and 1 or 2] end
   local function hangEnable(on) pcall(function() HT.hp.Hangable.mEnabled = on end) end
   local function capIgnore(p, on) pcall(function() p.CapsuleComponent:SetCollisionResponseToChannel(2, on and 0 or 2) end) end
-  -- 1) вис со срывом
+  -- 1) вис со срывом. v7.78: без переноса на пол и без анимации прыжка сцены (пользователь: «телепортировало на пол и
+  -- опять прыгнула»; запустить анимацию героя с середины нечем: у PlayAnimationSequenceOverride2 нет времени начала,
+  -- слотов для монтажа у ANIM_BP нет). Вис — вис игры на точке виса, прицепленной к кости ручки c_handle_0_bne:
+  -- ручка играет свою анимацию (SixGrabs), висящий ходит вместе с ней — синхронно сам. Анимация ручки «схватилась»
+  -- 2,3 с (ANIM_Handle_SixHangFallJump, звук отрыва на 1,13 с) — по её концу срыв: висящий отпускает (ReleaseGrab),
+  -- люк SixFalls_OpenHatch (2). Отпустил раньше — шаг отменён: ручка и люк в исходное (состояния 0, Reset Anim BP)
+  local function stepReset()
+    pcall(function() hatch["ANIM BP Hanging Handle"]["Rope States"] = 0 end)
+    pcall(function() hatch["ANIM BP Ladder"].HatchStates = 0 end)
+    pcall(function() hatch["Reset Anim BP"](hatch) end)
+  end
+  -- время — игровые секунды (такты мода ~13 в секунду, не 30)
+  local now = 0; pcall(function() now = UEHelpers.GetGameplayStatics():GetTimeSeconds(UEHelpers.GetWorld()) end)
   if HT.sh then
     local sh = HT.sh; local h = heroOf(sh.who)
-    if S.frames - sh.at >= sh.len then
-      msStop(h.p); msLock(h.pc, false); hangEnable(true)
+    if not h.hang then
+      stepReset(); HT.sh = nil
+      log("люк (игроки): %s спрыгнул раньше срыва — шаг отменён, ручка в исходное", h.who)
+    elseif now - sh.t0 >= sh.len then
+      pcall(function() h.hi:ReleaseGrab(1) end)
       pcall(function() hatch:SixFalls_OpenHatch() end)
       HT.sh = nil; HT.fallen = true
-      log("люк (игроки): %s сорвался с ручкой — люк «упала» (2); теперь подсадка: «схватить» без прыжка у места — стойка", h.who)
+      log("люк (игроки): %s сорвался с ручки — люк «упала» (2); теперь подсадка: «схватить» без прыжка у места — стойка", h.who)
     end
     return
   end
-  if not HT.state then
+  if not HT.state and hs < 2 and not HT.fallen then
     for _, h in ipairs(heroes) do
-      local mm = 0; pcall(function() mm = h.p.CharacterMovement.MovementMode end)
-      local js = HT["js" .. h.who]
-      if mm == 3 and HT["mm" .. h.who] == 1 then HT["js" .. h.who] = { f = S.frames }; js = HT["js" .. h.who] end
-      if mm == 1 then HT["js" .. h.who] = nil; js = nil end
-      HT["mm" .. h.who] = mm
-      local hangTry = (h.aEdge and h.g) or (mm == 3 and js and S.frames - js.f <= 12 and (h.gEdge or (h.g and h.aEdge))) or (h.hang and h.hi)
-      if hs < 2 and not HT.fallen and dist(h.p) < 120 and hangTry then
-        local L, D = {}, {}; pcall(function() o:GetInitiatorVectors(L, D) end)
-        local fz = (type(L.Z) == "number") and L.Z or spot.Z + 62
-        local hy = yaw; pcall(function() hy = h.p:K2_GetActorRotation().Yaw end)
-        if h.hang and h.hi then pcall(function() h.hi:ReleaseGrab(1) end) end
-        hangEnable(false)
-        msLock(h.pc, true)
-        pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
-        pcall(function() h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = fz }, { Pitch = 0, Yaw = hy, Roll = 0 }, false, {}, true) end)
-        pcall(function() h.p.CharacterMovement:SetMovementMode(1, 0) end)
-        local ja = htAnim("jump")
-        local okA = msOverride(h.p, ja, 1, false)
+      if h.hang then
         pcall(function() hatch:SixGrabs() end)
-        local len = 2.3; pcall(function() len = ja:GetPlayLength() end)
-        HT.sh = { who = h.who, at = S.frames, len = math.max(10, math.floor(len * 30)) }
-        log("люк (игроки): %s — прыжок к ручке, вис и срыв (анимация сцены синхронно с ручкой: %s)", h.who, okA and "ok" or "нет анимации")
+        local len = 2.3; pcall(function() local ha = StaticFindObject("/Game/GameplayLogic/Hangables/Animations/ANIM_Handle_SixHangFallJump.ANIM_Handle_SixHangFallJump"); if ha then len = ha:GetPlayLength() end end)
+        HT.sh = { who = h.who, at = S.frames, t0 = now, len = len }
+        log("люк (игроки): %s висит — ручка рвётся вниз, висящий с ней; через %.1f с срыв", h.who, len)
         return
       end
     end

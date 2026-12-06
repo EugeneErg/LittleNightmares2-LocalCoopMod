@@ -1177,6 +1177,9 @@ __declspec(dllexport) int ln2_aud(void *L)
     if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
     char cmd[16] = {0}; unsigned long long b = 0; int on = 0;
     int n = fscanf(rq, "%15s %llx %d", cmd, &b, &on);
+    /* v7.55: «U» — список источников (по адресу в строке) после первой строки */
+    static unsigned long long ulist[512]; int un = 0;
+    if (n >= 1 && !strcmp(cmd, "U")) { unsigned long long a; while (un < 512 && fscanf(rq, "%llx", &a) == 1) ulist[un++] = a; }
     fclose(rq);
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
     audv_get = (WeakGetFn)(base + 0x169FAC0);
@@ -1224,6 +1227,25 @@ __declspec(dllexport) int ln2_aud(void *L)
     } else if (n >= 2 && !strcmp(cmd, "o")) {
         if (!b) audv_nown = 0; else if (audv_nown < 16) { audv_ownc[audv_nown] = (void *)(uintptr_t)b; audv_nown++; }
         fprintf(out, "OK o %d own %lld e0 %lld other %lld hits %lld toB %lld\n", audv_nown, audv_own, audv_e0, audv_other, audv_hits, audv_toB);
+    } else if (n >= 2 && !strcmp(cmd, "u")) {
+        /* v7.55: пересчитать приглушение ОДНОГО источника: exe+0x104AB90(comp, 1) — как обёртка игры 0x103B210.
+           «r» (цикл 0x104C3F0) уронил игру: в конце он зовёт то же для device+0x3A8 без проверки — там было пусто
+           (дамп 19:10:45: чтение 0x2F0 в 0x104ABA3, rcx = 0) */
+        typedef void (*MuteFn)(void *comp, char flag);
+        static const unsigned char MSIG[8] = {0x88,0x54,0x24,0x10,0x55,0x41,0x56,0x48};
+        unsigned char *c = (unsigned char *)(uintptr_t)b;
+        if (memcmp(base + 0x104AB90, MSIG, 8)) fprintf(out, "ERR не та версия игры (источник)\n");
+        else if (!c || !readable(c, 0x480)) fprintf(out, "ERR нет источника\n");
+        else { ((MuteFn)(base + 0x104AB90))(c, 1); fprintf(out, "OK u hits %lld toB %lld own %lld\n", audv_hits, audv_toB, audv_own); }
+    } else if (n >= 1 && !strcmp(cmd, "U")) {
+        typedef void (*MuteFn)(void *comp, char flag);
+        static const unsigned char MSIG2[8] = {0x88,0x54,0x24,0x10,0x55,0x41,0x56,0x48};
+        if (memcmp(base + 0x104AB90, MSIG2, 8)) fprintf(out, "ERR не та версия игры (источник)\n");
+        else {
+            int done = 0;
+            for (int i = 0; i < un; i++) { unsigned char *c = (unsigned char *)(uintptr_t)ulist[i]; if (c && readable(c, 0x480)) { ((MuteFn)(base + 0x104AB90))(c, 1); done++; } }
+            fprintf(out, "OK U %d/%d hits %lld toB %lld own %lld\n", done, un, audv_hits, audv_toB, audv_own);
+        }
     } else if (n >= 1 && !strcmp(cmd, "r")) {
         /* v7.53: пересчитать приглушение ВСЕХ источников (как игра при смене активной зоны): exe+0x104C3F0(device, 1)
            обходит зарегистрированные источники (device+0x408) и зовёт exe+0x104AB90 для каждого. Нужно, когда меняется

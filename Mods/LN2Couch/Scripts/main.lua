@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.53"
+local VERSION = "v7.55"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v7.53"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch20.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch21.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch20.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch21.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -2426,7 +2426,7 @@ function monoHidesLevel(n)
   end)
   return res
 end
--- v7.31: ПОДГРУЗКА ДЛЯ ДВОИХ в самой игре (ln2_stream, ln2couch20.dll): машина частей уровня игры не прячет и не
+-- v7.31: ПОДГРУЗКА ДЛЯ ДВОИХ в самой игре (ln2_stream, ln2couch21.dll): машина частей уровня игры не прячет и не
 -- выгружает части из списка «нужны второму герою» — список = части зон подгрузки, где стоит Шестая/клон (hvwCloneNeeds).
 -- Журнал v7.29: игра выгружала LVL_GC_151_Cabin_Hallway_Front 7 раз за 10 с, мод возвращал после и сдавался на 20 с —
 -- пол под Шестой пропадал. Теперь выгрузки нет вовсе; старое удержание после выгрузки — запасное.
@@ -2434,7 +2434,7 @@ STRN = STRN or { fn = nil, err = false, hooked = false, sig = nil }
 function streamNative(line)
   if not STRN.fn and not STRN.err then
     local fn, e = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch20.dll", "ln2_stream") end
+    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch21.dll", "ln2_stream") end
     if fn then STRN.fn = fn else STRN.err = true; log("подгрузка (игра): библиотека не загружена: %s", tostring(e)) end
   end
   if not STRN.fn then return nil end
@@ -3223,15 +3223,21 @@ function audTick()
     st = st:gsub("([%x][%x][%x][%x][%x][%x][%x][%x]+)", function(h) local k = h:lower():gsub("^0+", ""); return nm[k] or h end)
     log("звук (разбор): учёт зоны героя 2 — %s", (st:gsub("\n", " | ")))
   end
+  AUD_REFRESH = true
   -- v7.53: ПЕРЕСЧЁТ ПРИГЛУШЕНИЯ ВСЕХ ИСТОЧНИКОВ. Игра пересчитывает приглушение источника только при его переходе между
   -- зонами или при смене активной зоны (зоны Моно). Журнал v7.52: Шестая на чердаке, за 30 с через учёт прошёл 1 звук —
   -- неподвижные источники чердака (фон, предметы) были посчитаны, когда Шестой там не было, и так и остались заглушены.
   -- Зона Шестой сменилась — и раз в 3 с, пока экран разделён, — мод зовёт пересчёт игры (exe+0x104C3F0, как при смене
   -- активной зоны), а учёт «зона героя 2» (aud_pick) открывает источники её зоны
   local changed = bn ~= AUD.last
-  if changed or S.frames - (AUD.refAt or -9999) >= 90 then
+  -- v7.54: цикл пересчёта игры (exe+0x104C3F0) уронил игру (дамп: в конце он зовёт приглушение для пустого device+0x3A8).
+  -- v7.55: снова включено — пересчёт по каждому источнику отдельно с проверкой (ln2_aud «U»).
+  if AUD_REFRESH and (changed or S.frames - (AUD.refAt or -9999) >= 90) then
     AUD.refAt = S.frames
-    local rr = audCall("r 0 0")
+    -- v7.55: не цикл игры (уронил: в конце зовёт пустой источник device+0x3A8), а каждый источник отдельно (ln2_aud «U»)
+    local list = {}
+    for _, x in ipairs(FAO_RAW("AkComponent") or {}) do pcall(function() if valid(x) then list[#list + 1] = string.format("%x", x:GetAddress()) end end) end
+    local rr = audCall("U 0 0\n" .. table.concat(list, "\n"))
     if changed or (rr and not rr:find("^OK")) then log("звук: пересчёт приглушения всех источников — %s", tostring(rr)) end
   end
   if changed then AUD.last = bn; log("звук: зона Шестой — %s%s", bn, r and (" (" .. r .. ")") or "") end
@@ -3568,9 +3574,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch20.dll"
-EXT_DLL = DIR .. "native/ln2couch20.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch20.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch21.dll"
+EXT_DLL = DIR .. "native/ln2couch21.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch21.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -11918,7 +11924,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch20.dll"
+POKE_DLL = DIR .. "native/ln2couch21.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -13956,7 +13962,7 @@ ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была �
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch20.dll", "ln2_order") end
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch21.dll", "ln2_order") end
     if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
   end
   if not ORL.fn then return nil end

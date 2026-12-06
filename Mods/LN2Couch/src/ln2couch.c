@@ -1220,3 +1220,101 @@ __declspec(dllexport) int ln2_aud(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_stream
+   v7.31: ПОДГРУЗКА ДЛЯ ДВОИХ — системно. Игра выбирает части уровня по зоне подгрузки, куда последним вошёл Моно, и
+   прячет/выгружает остальные через машину состояний частей (у каждой части объект состояния, rdi+0x30 = ULevelStreaming):
+   «спрятать» exe+0x1291830 → SetShouldBeVisible(false) (вызов exe+0x2BADE50 в exe+0x1291884),
+   «выгрузить» exe+0x1291920 → ULevelStreaming::SetShouldBeLoaded(false) (виртуальный +0x278, вызов в exe+0x1291952).
+   Мод больше не возвращает часть ПОСЛЕ выгрузки (мигание, «не держу 20 с» — пол пропадал под Шестой): в этих двух местах
+   для частей из списка «нужны второму герою» (Lua: зоны подгрузки, где стоит Шестая) игра получает true вместо false —
+   часть остаётся загруженной и видимой. Список пуст — поведение игры без изменений. */
+#define STR_OUT "ue4ss/Mods/LN2Couch/native/stream_out.txt"
+#define STR_REQ "ue4ss/Mods/LN2Couch/native/stream_req.txt"
+#define STR_MAX 64
+static void *volatile str_keep[STR_MAX];
+static volatile int str_n = 0;
+static int str_hooked = 0;
+static unsigned char *str_tramp = 0;
+static unsigned char str_origA[5], str_origB[6];
+static volatile long long str_keptHide = 0, str_keptUnload = 0, str_seenHide = 0, str_seenUnload = 0;
+int __cdecl str_has(void *lvl, int kind)
+{
+    if (kind) str_seenUnload++; else str_seenHide++;
+    int n = str_n;
+    for (int i = 0; i < n && i < STR_MAX; i++) if (str_keep[i] == lvl) { if (kind) str_keptUnload++; else str_keptHide++; return 1; }
+    return 0;
+}
+void *str_realVis = 0;
+__asm__(
+    /* A: вместо call SetShouldBeVisible(level=rcx, dl=0) */
+    ".globl str_stubA\n str_stubA:\n"
+    " push %rcx\n push %rdx\n push %r8\n push %r9\n push %r10\n push %r11\n sub $0x28, %rsp\n"
+    " xor %edx, %edx\n call str_has\n"
+    " add $0x28, %rsp\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rdx\n pop %rcx\n"
+    " test %eax, %eax\n jz 1f\n mov $1, %dl\n"
+    "1:\n jmp *str_realVis(%rip)\n"
+    /* B: вместо call [rax+0x278] = SetShouldBeLoaded(level=rcx, edx=0) */
+    ".globl str_stubB\n str_stubB:\n"
+    " push %rcx\n push %rdx\n push %r8\n push %r9\n push %r10\n push %r11\n sub $0x28, %rsp\n"
+    " mov $1, %edx\n call str_has\n"
+    " add $0x28, %rsp\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rdx\n pop %rcx\n"
+    " test %eax, %eax\n jz 2f\n mov $1, %edx\n"
+    "2:\n mov (%rcx), %rax\n jmp *0x278(%rax)\n");
+extern void str_stubA(void);
+extern void str_stubB(void);
+__declspec(dllexport) int ln2_stream(void *L)
+{
+    (void)L;
+    FILE *out = fopen(STR_OUT, "w");
+    if (!out) return 0;
+    FILE *rq = fopen(STR_REQ, "r");
+    if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    char cmd[16] = {0};
+    if (fscanf(rq, "%15s", cmd) != 1) { fclose(rq); fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    if (!strcmp(cmd, "hook")) {
+        fclose(rq);
+        if (str_hooked) { fprintf(out, "OK уже\n"); fclose(out); return 0; }
+        static const unsigned char SIG_A[20] = {0x48,0x8b,0x4f,0x40,0x48,0x8b,0xd0,0xe8,0x52,0x63,0x00,0x00,0x48,0x8b,0x4f,0x30,0x33,0xd2,0xe8,0xc7};
+        static const unsigned char SIG_B[16] = {0x48,0x8b,0x4f,0x30,0x33,0xd2,0x48,0x8b,0x01,0xff,0x90,0x78,0x02,0x00,0x00,0x48};
+        unsigned char *a = base + 0x1291884, *b = base + 0x1291952;
+        if (memcmp(a - 18, SIG_A, 20) || a + 5 + *(int32_t *)(a + 1) != base + 0x2BADE50) { fprintf(out, "ERR не та версия игры (спрятать)\n"); fclose(out); return 0; }
+        if (memcmp(b - 9, SIG_B, 16)) { fprintf(out, "ERR не та версия игры (выгрузить)\n"); fclose(out); return 0; }
+        str_realVis = base + 0x2BADE50;
+        if (!str_tramp) str_tramp = alloc_near(base);
+        if (!str_tramp) { fprintf(out, "ERR нет памяти рядом с игрой\n"); fclose(out); return 0; }
+        void *stubs[2] = {(void *)str_stubA, (void *)str_stubB};
+        for (int i = 0; i < 2; i++) { unsigned char *t = str_tramp + i * 16; t[0] = 0xFF; t[1] = 0x25; *(int32_t *)(t + 2) = 0; *(void **)(t + 6) = stubs[i]; }
+        FlushInstructionCache(GetCurrentProcess(), str_tramp, 64);
+        memcpy(str_origA, a, 5); memcpy(str_origB, b, 6);
+        unsigned char na[5]; na[0] = 0xE8; *(int32_t *)(na + 1) = (int32_t)(str_tramp - (a + 5));
+        unsigned char nb[6]; nb[0] = 0xE8; *(int32_t *)(nb + 1) = (int32_t)((str_tramp + 16) - (b + 5)); nb[5] = 0x90;
+        DWORD old;
+        if (!VirtualProtect(b, 6, PAGE_EXECUTE_READWRITE, &old)) { fprintf(out, "ERR защита памяти\n"); fclose(out); return 0; }
+        memcpy(b, nb, 6); VirtualProtect(b, 6, old, &old); FlushInstructionCache(GetCurrentProcess(), b, 6);
+        if (!patch5(a, na)) { fprintf(out, "ERR защита памяти\n"); fclose(out); return 0; }
+        str_hooked = 1;
+        fprintf(out, "OK hook\n");
+    } else if (!strcmp(cmd, "keep")) {
+        int n = 0; unsigned long long v; void *tmp[STR_MAX];
+        while (n < STR_MAX && fscanf(rq, "%llx", &v) == 1) tmp[n++] = (void *)(uintptr_t)v;
+        fclose(rq);
+        str_n = 0;
+        for (int i = 0; i < n; i++) str_keep[i] = tmp[i];
+        str_n = n;
+        fprintf(out, "OK keep %d | спрятать: всего %lld, оставлено %lld | выгрузить: всего %lld, оставлено %lld\n", n, str_seenHide, str_keptHide, str_seenUnload, str_keptUnload);
+    } else if (!strcmp(cmd, "unhook")) {
+        fclose(rq);
+        str_n = 0;
+        if (str_hooked) {
+            unsigned char *a = base + 0x1291884, *b = base + 0x1291952; DWORD old;
+            patch5(a, str_origA);
+            if (VirtualProtect(b, 6, PAGE_EXECUTE_READWRITE, &old)) { memcpy(b, str_origB, 6); VirtualProtect(b, 6, old, &old); FlushInstructionCache(GetCurrentProcess(), b, 6); }
+        }
+        str_hooked = 0;
+        fprintf(out, "OK unhook\n");
+    } else { fclose(rq); fprintf(out, "ERR команда\n"); }
+    fclose(out);
+    return 0;
+}

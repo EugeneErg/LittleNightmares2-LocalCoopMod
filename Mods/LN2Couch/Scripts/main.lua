@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.39"
+local VERSION = "v7.40"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14347,12 +14347,29 @@ function zoneLogHook()
   for _, fn in ipairs({ "OnBeginOverlap", "OnEndOverlap" }) do
     local ok, e = pcall(RegisterHook, "/Script/Helios.PawnTriggerVolume:" .. fn, function(ctx, a1, a2)
       pcall(function()
-        if not (SIX_PLAYER and S.coop) or ZLOG.n > 400 then return end
+        if not (SIX_PLAYER and S.coop) then return end
         local vol = ctx:get(); local other = nil
         pcall(function() other = a2:get() end)
         if not valid(other) then pcall(function() other = a1:get() end) end
         local who = (valid(other) and addrOf(other) == addrOf(S.six)) and "Шестая" or ((valid(other) and addrOf(other) == addrOf(S.mono)) and "Моно" or nil)
         if not who then return end
+        -- v7.40: СЦЕНАРИЙ ЗОНЫ, СРАБОТАВШЕЙ ИЗ-ЗА ШЕСТОЙ, НА «КТО ИГРОК» ПОЛУЧАЕТ ШЕСТУЮ (как v5.77 для клона, тот же
+        -- механизм привязки SCN.pin). Журнал v7.39: Шестая вошла в PawnTriggerVolume_MonoFalls (гостиная) — сценарий
+        -- уронил Моно, который был далеко: зона видит Шестую (v7.35), а действие сценарий делает над «игроком» = Моно
+        pcall(function()
+          local lsa = nil; pcall(function() lsa = vol:GetOuter().LevelScriptActor end)
+          if not valid(lsa) then return end
+          local la = addrOf(lsa)
+          SCN.obj[la] = lsa
+          if who == "Моно" then SCN.monoIn[la] = S.frames; return end
+          local inM = false; pcall(function() inM = vol:IsPawnOverlapping(S.mono) end)
+          if inM then return end
+          if fn == "OnBeginOverlap" or (SCN.pin[la] and S.frames < SCN.pin[la]) then
+            SCN.pin[la] = S.frames + 90
+            PINS.sig = "#"; pcall(pinTick, true)
+          end
+        end)
+        if not LOGS_ON or ZLOG.n > 400 then return end
         ZLOG.n = ZLOG.n + 1
         local f = -1; pcall(function() f = math.tointeger(vol.mPawnFilter.mPawnFilter) end)
         local full = vol:GetFullName()
@@ -14373,7 +14390,7 @@ function pawnFilterTick()
     end
     return
   end
-  if LOGS_ON then pcall(zoneLogHook) end
+  pcall(zoneLogHook)
   local added, bad, names = 0, 0, {}
   for _, v in ipairs(FindAllOf("PawnTriggerVolume") or {}) do
     if valid(v) then

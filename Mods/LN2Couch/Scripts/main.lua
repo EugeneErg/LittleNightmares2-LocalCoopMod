@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.33"
+local VERSION = "v7.34"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2861,6 +2861,49 @@ function preSpawnCurrent(why)
   end
   if PRESP.saidCur ~= why then PRESP.saidCur = why; log("появление: %s — текущих точек возрождения %d", why, found) end
 end
+-- v7.34: сколько подписчиков у «создана» (mOnSpawned, TArray вызовов: число на +8); nil — не прочитать
+function spawnListeners(sp)
+  if not valid(sp) then return nil end
+  if not PRESP.onSpOff then
+    PRESP.onSpOff = -1
+    pcall(function()
+      StaticFindObject("/Script/Helios.AISpawner"):ForEachProperty(function(p)
+        if p:GetFName():ToString() == "mOnSpawned" then pcall(function() PRESP.onSpOff = p:GetOffset_Internal() end) end
+      end)
+    end)
+  end
+  if PRESP.onSpOff < 0 then return nil end
+  local out = peekRun({ { sp:GetAddress() + PRESP.onSpOff + 8, 4 } })
+  if not (out and out[1] and out[1] ~= "ERR") then return nil end
+  return PK_i32(out[1], 0)
+end
+-- v7.34: спаунер всё же создал новую Шестую (его слушает сценарий) — она и есть Шестая игрока 2, на месте прежней
+function spawnAdoptTick()
+  local h = PRESP.hold
+  if not h then return end
+  if h.ign then
+    -- на случай, если «после вызова» не пришло: свойство спаунера вернуть на следующем такте
+    h.ign = false
+    pcall(function() if valid(h.sp) then h.sp.mIgnoreIfCharacterExists = (h.ignWas == true) end end)
+    if valid(S.six) and addrOf(S.six) == h.oldA and valid(h.old) then
+      local np = nil; pcall(function() np = h.sp.mPawnReference end)
+      if not (valid(np) and addrOf(np) ~= h.oldA and addrOf(np) ~= h.refBefore) then PRESP.hold = nil; log("появление: такт спустя — Шестая игрока 2 та же, спаунер новую не создал"); return end
+    end
+  end
+  if S.frames - h.at > 600 then log("появление: новой Шестой от %s за 10 с нет — жду обычным порядком", valid(h.sp) and h.sp:GetFName():ToString() or "?"); PRESP.hold = nil; return end
+  local np = nil; pcall(function() np = h.sp.mPawnReference end)
+  if not (valid(np) and addrOf(np) ~= h.oldA and addrOf(np) ~= h.refBefore) then return end
+  local d = -1
+  pcall(function()
+    local l = np:K2_GetActorLocation()
+    d = math.sqrt((l.X - h.loc.X)^2 + (l.Y - h.loc.Y)^2 + (l.Z - h.loc.Z)^2)
+    if d > 150 then np:K2_SetActorLocationAndRotation(h.loc, { Pitch = 0, Yaw = h.yaw, Roll = 0 }, false, {}, true) end
+  end)
+  S.six = np; pcall(function() S.ai = np.Controller end)
+  SIXP.on = false; SIXP.waitWhy = nil
+  PRESP.hold = nil
+  log("появление: новая Шестая %s — теперь она у игрока 2 (была в %.0f см от прежней%s)", np:GetFName():ToString(), d, d > 150 and ", поставил на место прежней" or "")
+end
 function preSpawnHook()
   if PRESP.hooked then return end
   PRESP.hooked = true
@@ -2876,8 +2919,24 @@ function preSpawnHook()
       PRESP.spawnAI = (PRESP.spawnAI or 0) + 1
       log("появление: спаунер Шестой %s создаёт её", sp:GetFName():ToString())
       preSpawnCurrent("перед созданием Шестой")
-      -- v7.29: посреди уровня, Шестая у игрока 2 — новая появится на её месте (без переноса)
+      -- v7.34: у спаунера своё свойство mIgnoreIfCharacterExists («не создавать, если герой уже есть»). Шестая у игрока 2
+      -- жива — включаем его на время вызова: игра сама не убирает её и не создаёт новую. Если сценарий уровня слушает
+      -- «создана» (mOnSpawned), создание оставляем (иначе сюжет не узнает), а новую Шестую забираем (spawnAdoptTick)
       if COOP_NO_TELEPORT and SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
+        local l = S.six:K2_GetActorLocation(); local rr = S.six:K2_GetActorRotation()
+        PRESP.hold = { old = S.six, oldA = addrOf(S.six), sp = sp, loc = { X = l.X, Y = l.Y, Z = l.Z }, yaw = rr.Yaw, at = S.frames }
+        pcall(function() PRESP.hold.refBefore = addrOf(sp.mPawnReference) end)
+        local nl = spawnListeners(sp)
+        if nl == 0 then
+          local was = nil; pcall(function() was = sp.mIgnoreIfCharacterExists end)
+          local okI = pcall(function() sp.mIgnoreIfCharacterExists = true end)
+          PRESP.hold.ign = okI; PRESP.hold.ignWas = was
+          log("появление: кооператив — у спаунера %s слушателей «создана» нет: «не создавать, если герой есть» %s (было %s) — Шестая остаётся у игрока 2",
+            sp:GetFName():ToString(), okI and "включено" or "не включить", tostring(was))
+          if okI then return end
+        else
+          log("появление: кооператив — спаунер %s слушают (%s) — создание оставляю, новую Шестую возьму на месте старой", sp:GetFName():ToString(), tostring(nl))
+        end
         pcall(function()
           local l = S.six:K2_GetActorLocation(); local r = S.six:K2_GetActorRotation()
           local sl = sp:K2_GetActorLocation()
@@ -2886,6 +2945,17 @@ function preSpawnHook()
           sp:K2_TeleportTo({ X = l.X, Y = l.Y, Z = l.Z }, { Pitch = 0, Yaw = r.Yaw, Roll = 0 })
           log("появление: кооператив — спаунер %s перенесён на место Шестой игрока 2 (было %.0f см): без переноса героя", sp:GetFName():ToString(), d)
         end)
+      end
+    end)
+  end, function(ctx)
+    -- после вызова: свойство спаунера — как было
+    pcall(function()
+      local h = PRESP.hold
+      if h and h.ign then
+        pcall(function() if valid(h.sp) then h.sp.mIgnoreIfCharacterExists = (h.ignWas == true) end end)
+        local same = valid(S.six) and addrOf(S.six) == h.oldA
+        log("появление: после вызова — свойство вернул (%s), Шестая игрока 2 %s", tostring(h.ignWas == true), same and "та же" or "СМЕНИЛАСЬ")
+        if same then PRESP.hold = nil end
       end
     end)
   end)
@@ -17021,7 +17091,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(sixPlayerTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

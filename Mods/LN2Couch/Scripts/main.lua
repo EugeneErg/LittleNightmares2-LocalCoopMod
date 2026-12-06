@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.21"
+local VERSION = "v7.22"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13973,10 +13973,13 @@ end
 -- цепочка без нового приказа: ИИ сам перешёл к следующей точке (знакомство: SP_SixHang → SP_WaitInStairs → …)
 -- зов Шестой-игрока: если игра сама не начала жест (её ввод «позвать» на этой кнопке), играем её анимацию зова в
 -- сторону Моно поверх движения (слот анимации) и её голос «Friendly_Call»
-function sixPlayerCall()
+function sixPlayerCall(second)
   local ai = nil; pcall(function() ai = S.six.Mesh:GetAnimInstance() end)
   local cur = nil; pcall(function() local m = ai:GetCurrentActiveMontage(); if valid(m) then cur = m:GetFName():ToString() end end)
-  if cur and cur:find("Call") then log("Шестая-игрок: зов — игра сама (%s)", cur); return end
+  if cur and cur:find("Call") then log("Шестая-игрок: зов — %s (%s)", second and "зов мода, как у Шестой под модом" or "игра сама", cur); return end
+  -- v7.22: сначала — зов, который давно сделан для настоящей Шестой (sixCall: её приказ анимации зова + голос);
+  -- через 10 кадров проверяем, пошёл ли жест; нет — запасной способ ниже
+  if not second then local okC = pcall(sixCall); SIXP.callCheck = S.frames + 10; log("Шестая-игрок: зов — способ sixCall%s, проверю жест", okC and "" or " (ошибка)"); return end
   local side = "Forward"
   pcall(function()
     local a = S.six:K2_GetActorLocation(); local b = S.mono:K2_GetActorLocation()
@@ -13990,8 +13993,8 @@ function sixPlayerCall()
   if not valid(anim) then nm = "ANIM_Six_CallPlayer"; anim = StaticFindObject("/Game/Characters/Six/Animations/" .. nm .. "." .. nm) end
   local okA, eA = false, "нет анимации"
   if valid(anim) and valid(ai) then okA, eA = pcall(function() ai:PlaySlotAnimationAsDynamicMontage(anim, FName("DefaultSlot"), 0.2, 0.25, 1.0, 1, -1.0, 0.0) end) end
-  pcall(function() sixVoice(S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud") end)
-  log("Шестая-игрок: зов %s (%s)%s", nm, side, okA and "" or (" — анимация: " .. tostring(eA)))
+  -- голос уже дал sixCall
+  log("Шестая-игрок: зов — жеста от sixCall нет, играю %s слотом (%s)%s", nm, side, okA and "" or (" — анимация: " .. tostring(eA)))
 end
 function spChainTick()
   if not (SIX_PLAYER and valid(S.six)) or SIXP.on then SPCAT.aiKey = nil; return end
@@ -20435,6 +20438,7 @@ local function Tick()
       if SIX_PLAYER and SIXP.on and yb and not S.prevY2 then SIXP.callAt = S.frames end
       S.prevY2 = yb
       if SIXP.callAt and S.frames - SIXP.callAt >= 8 then SIXP.callAt = nil; pcall(sixPlayerCall) end
+      if SIXP.callCheck and S.frames >= SIXP.callCheck then SIXP.callCheck = nil; pcall(sixPlayerCall, true) end
       if EXPERIMENTS and combo and not S.prevCombo then local ok, e = pcall(pcStage); if not ok then log("опыт: ошибка %s", tostring(e)) end end
       S.prevCombo = combo
       local right = st and bit(st.buttons, 0x0008) or false

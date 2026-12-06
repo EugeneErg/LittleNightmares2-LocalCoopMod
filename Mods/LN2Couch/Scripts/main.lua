@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.46"
+local VERSION = "v7.47"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14394,7 +14394,10 @@ function sixGestureDiag()
     if not r then return tag .. " ?" end
     return string.format("%s данные %s | поток+доска %s | переопределители %s | цель %s", tag, r[1] or "?", r[2] or "?", r[3] or "?", r[4] or "?")
   end
-  log("зов (разбор, +%d кадр): %s || %s", dt, dump("Шестая", SIXP.gi), dump("Моно", mg))
+  local sp = function(p) local v = -1; pcall(function() local q = p:GetVelocity(); v = math.sqrt(q.X * q.X + q.Y * q.Y) end); return v end
+  local st = "?"; pcall(function() st = S.six.mAnimationControlComponent.mCurrentStateName:ToString() end)
+  local stm = "?"; pcall(function() stm = S.mono.mAnimationControlComponent.mCurrentStateName:ToString() end)
+  log("зов (разбор, +%d кадр): скорость Шестой %.0f (сост. %s), Моно %.0f (сост. %s) | %s || %s", dt, sp(S.six), st, sp(S.mono), stm, dump("Шестая", SIXP.gi), dump("Моно", mg))
 end
 function sixPlayerCallStop()
   local gi = SIXP.gi

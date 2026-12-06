@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.84"
+local VERSION = "v7.85"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8352,7 +8352,7 @@ function hatchPlayersTick()
     if h.g then sh.relT = nil else sh.relT = sh.relT or now end
     local el = now - sh.t0
     if not sh.synced and el >= sh.hlen then msOverride(h.p, htAnim("hang"), 1, true); sh.synced = true end
-    local pull = ot.g and dist(ot.p) < 150 and el >= 1.2
+    local pull = false   -- v7.85: пользователь — второй под висящим срыв не вызывает (только отпускание висящего)
     if (sh.relT and now - sh.relT >= 0.15) or pull then
       if el >= 1.2 or pull then
         if pull then local ra = htAnim("react"); if ra then msOverride(ot.p, ra, 1, false) end end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.56"
+local VERSION = "v7.57"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14679,6 +14679,8 @@ function zoneLogHook()
           if who == "Моно" then SCN.monoIn[la] = S.frames; return end
           local inM = false; pcall(function() inM = vol:IsPawnOverlapping(S.mono) end)
           if inM then return end
+          local zn = ""; pcall(function() zn = vol:GetFName():ToString() end)
+          for _, pat in ipairs(PFE_SKIP or {}) do if zn:find(pat) then return end end
           -- v7.42: зоны Моно, в которые Шестая вошла, пока ею правит ИИ (доигрывает сцену), — запомнить: после взятия
           -- их «вошла» сценарию повторяется (zoneReplayAI)
           if fn == "OnBeginOverlap" and not SIXP.on then
@@ -14700,6 +14702,15 @@ function zoneLogHook()
     log("зоны (разбор): перехват %s — %s", fn, ok and "есть" or tostring(e):sub(1, 100))
   end
 end
+-- v7.57: ЗОНЫ-СЦЕНЫ «С ВЕЩЬЮ В РУКАХ» РАВНОПРАВИЕМ НЕ ТРОГАЕМ. Журнал v7.56 (чердак): Шестая-игрок вошла в
+-- Trigger_PlayerDropCrank — сценарий (разбор байт-кода уровня LVL_GC_155_Cabin_Attic_02, вход 18247) делает так: если
+-- «игрок» держит вещь — ждёт, пока он её уронит; иначе напарнику (Playpal) — приказ ИИ «подобрать рукоятку»
+-- (SkipCurrentAction + AIItemOrder DroppedCrank), «игроку» — анимация ANIM_Player_LandingConcussive и набор умений
+-- StopAll → OnlyAllowMovement. Это сцена «Моно провалился с рукояткой, Шестая её подбирает». С привязкой (v7.40)
+-- «игрок» и «напарник» — оба Шестая: ей и оглушение, и приказ ИИ при управлении игроком; анимация сдвигала её через
+-- край зоны → вход/выход каждые 20–50 мс несколько секунд (та самая «зациклилась»). Клон эти зоны уже обходил
+-- (PTSUB_SKIP, v4.44: Drop/Crank). Теперь и фильтр зоны остаётся только Моно
+PFE_SKIP = { "Drop", "Crank" }
 function pawnFilterTick()
   local on = SIX_PLAYER and S.coop
   if not on then
@@ -14718,7 +14729,11 @@ function pawnFilterTick()
       local a = addrOf(v)
       if a then
         local f = nil; pcall(function() f = math.tointeger(v.mPawnFilter.mPawnFilter) end)
-        if f and (f & 2) ~= 0 and (f & 4) == 0 then
+        local skip = false
+        pcall(function() local nm = v:GetFName():ToString(); for _, pat in ipairs(PFE_SKIP) do if nm:find(pat) then skip = true end end end)
+        if skip then
+          if PFE.orig[a] then pcall(function() v.mPawnFilter.mPawnFilter = PFE.orig[a].v end); PFE.orig[a] = nil; log("зоны: %s — снова только для Моно (сцена падения с рукояткой)", v:GetFName():ToString()) end
+        elseif f and (f & 2) ~= 0 and (f & 4) == 0 then
           pcall(function() v.mPawnFilter.mPawnFilter = f | 4 end)
           local now = nil; pcall(function() now = math.tointeger(v.mPawnFilter.mPawnFilter) end)
           if now == (f | 4) then
@@ -15662,6 +15677,128 @@ function supportTick()
   else
     log("сцена: поддержка не включилась — клон снова на месте")
     STAGE.freeFor = 999
+  end
+end
+-- v7.57: ПОДДЕРЖКА (ПОДСАДКА МОНО) ШЕСТОЙ ИГРОКА 2 — тот же способ, что у клона (supportTick) и у ведомой Шестой
+-- (p2Actions): игрок 2 зажал хват у точки подсадки (Hoist*) или ловли в прыжке (LongJump*) ближе 2.5 м — Шестую ведёт
+-- её ИИ (hoistOrder: включены поведения поддержки, зона места раздута), отпустил — снова у игрока 2.
+-- Поведения ИИ при выходе не выключаем (у Шестой-игрока ИИ должен остаться рабочим для сюжета) — только расстояния,
+-- приказы и ввод
+function sixPlayerSupportTick()
+  local held = false
+  pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; held = (st and st.rt and st.rt > 0.5) or false end)
+  if SIXP.support then
+    if held then return end
+    pcall(restoreDistances); pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
+    log("Шестая-игрок: поддержка отпущена — вернётся к игроку 2 (была %.1f с)", (S.frames - SIXP.support.at) / 30)
+    SIXP.support = nil
+    return
+  end
+  local edge = held and not SIXP.supPrev; SIXP.supPrev = held
+  if not (edge and SIXP.on and valid(S.six) and valid(S.mono)) then return end
+  if MS and MS.state then return end   -- Моно сам в поддержке — курок для его подсадки
+  local busy = false
+  pcall(function() if S.six.CharacterMovement.MovementMode ~= 1 then busy = true end end)
+  for _, n in ipairs({ "PlayerPickupInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface" }) do
+    pcall(function() local c = S.six[n]; if valid(c) and c.mGrabbingState ~= 0 then busy = true end end)
+  end
+  if busy then return end
+  local pt, pat, what = nil, nil, nil
+  pcall(function()
+    for _, e in ipairs(smartNear(S.six, 250)) do
+      if e.name:find("Hoist") then pt, pat, what = e, "Hoist", "подсадка"; break end
+      if e.name:find("LongJump") then pt, pat, what = e, "GoUseBestSmartPoint", "ловля в прыжке"; break end
+    end
+  end)
+  if not pt then return end
+  local ai = SIXP.ai
+  sixPlayerRelease("поддержка: " .. what)
+  pcall(function() if valid(ai) then S.ai = ai end end)
+  if hoistOrder(pt.o, pat) then
+    SIXP.support = { at = S.frames, pat = pat }
+    log("Шестая-игрок: поддержка — держит хват, её ИИ встаёт к точке %s (%.0f см)", tostring(pt.name), pt.d or -1)
+  else
+    log("Шестая-игрок: поддержка не включилась (%s) — вернётся к игроку 2", what)
+  end
+end
+-- v7.57: ВСТАВКА РУКОЯТКИ В ГНЕЗДО ШЕСТОЙ-ИГРОКОМ — как у клона (v3.85, insertSwapTick): гнездо (PP_SlotCrankTemplate,
+-- разбор байт-кода: ReceivePieceStartAction → InteractingPawn = isPlayer ? «игрок» : «напарник», дальше ждёт метку
+-- анимации CARRY_ItemEnterSlot у этого героя и только тогда берёт вещь из рук) вставку делает анимацией героя. Под
+-- управлением игрока у Шестой этой анимации нет (журнал v7.56: гнездо спросило «кто игрок» один раз — и ничего).
+-- Её ИИ вставляет сам (приказ игры «головоломка» AIPuzzleOrder — у клона так и работало). Поэтому: Шестая-игрок
+-- с вещью в руках у пустого гнезда (до 1,6 м) — на время вставки её ведёт ИИ, вставила — снова у игрока 2
+INS_SIX_UUID = 7301
+function sixPlayerInsertTick()
+  if SIXP.ins then
+    local I = SIXP.ins
+    local done = false; pcall(function() done = I.slot:HasCrankBP() end)
+    local age = S.frames - I.at
+    if done and not I.doneAt then I.doneAt = S.frames; log("вставка (Шестая-игрок): вставила %s за %.1f с", cname(I.item), age / 30) end
+    local calmSix = true
+    pcall(function() if S.six.CharacterMovement.MovementMode ~= 1 then calmSix = false end end)
+    pcall(function() if valid(S.six.Mesh:GetAnimInstance():GetCurrentActiveMontage()) then calmSix = false end end)
+    if (I.doneAt and S.frames - I.doneAt > 15 and calmSix) or (I.doneAt and S.frames - I.doneAt > 90) or age > 450 then
+      if not I.doneAt then log("вставка (Шестая-игрок): за 15 с не вставила — вернётся к игроку 2") end
+      pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
+      SIXP.ins = nil
+    end
+    return
+  end
+  if not (SIXP.on and valid(S.six)) or SIXP.support then return end
+  local pi = nil; pcall(function() pi = S.six.PlayerPickupInterface end)
+  if not valid(pi) then return end
+  local pk = nil; pcall(function() pk = pi:GetCurrentlyHeldPickup() end)
+  if not valid(pk) then SIXP.slots = nil; return end
+  if not SIXP.slots or S.frames - (SIXP.slotsAt or 0) > 60 then
+    SIXP.slots = {}; SIXP.slotsAt = S.frames
+    for _, a in ipairs(FindAllOf("Actor") or {}) do
+      pcall(function() if cname(a):find("Slot") then local ok = pcall(function() return a:HasCrankBP() end); if ok then SIXP.slots[#SIXP.slots + 1] = a end end end)
+    end
+  end
+  local l = nil; pcall(function() l = S.six:K2_GetActorLocation() end)
+  if not l then return end
+  local slot, bd = nil, 160
+  for _, a in ipairs(SIXP.slots) do
+    pcall(function()
+      if valid(a) and not a:HasCrankBP() then
+        local al = a:K2_GetActorLocation()
+        local d = math.sqrt((al.X - l.X)^2 + (al.Y - l.Y)^2)
+        if d < bd and math.abs(al.Z - l.Z) < 200 then slot, bd = a, d end
+      end
+    end)
+  end
+  if not slot then return end
+  local item = nil; pcall(function() item = pk:GetOwner() end)
+  local ai = SIXP.ai
+  sixPlayerRelease("вставка " .. cname(item))
+  pcall(function() if valid(ai) then S.ai = ai end end)
+  local okO, eO = pcall(function()
+    aiLibG():AIPuzzleOrder(S.six, slot, 0, { Linkage = -1, UUID = INS_SIX_UUID, ExecutionFunction = FName("None"), CallbackTarget = S.pc1 }, {}, {})
+  end)
+  log("вставка (Шестая-игрок): принесла %s к %s (%.0f см) — вставляет её ИИ, приказ «головоломка» %s", cname(item), cname(slot), bd, okO and "дан" or tostring(eO))
+  SIXP.ins = { slot = slot, item = item, at = S.frames }
+end
+-- v7.57 (разбор): крутит ли Шестая-игрок вставленный ворот — раз в секунду положение ворота рядом с ней (до 2 м)
+function sixPlayerCrankDiag()
+  if not (SIXP.on and valid(S.six)) or S.frames % 30 ~= 11 then return end
+  local l = nil; pcall(function() l = S.six:K2_GetActorLocation() end)
+  if not l then return end
+  SIXP.crk = SIXP.crk or {}
+  for _, a in ipairs(FindAllOf("PP_SlotCrankTemplate_C") or {}) do
+    pcall(function()
+      if not valid(a) then return end
+      local al = a:K2_GetActorLocation()
+      if math.sqrt((al.X - l.X)^2 + (al.Y - l.Y)^2) > 200 or math.abs(al.Z - l.Z) > 250 then return end
+      local has = a:HasCrankBP(); local pr = a:GetPieceProgress()
+      local k = addrOf(a); local was = SIXP.crk[k]
+      local st = string.format("%s %.3f", tostring(has), pr)
+      if was ~= st then
+        SIXP.crk[k] = st
+        local g = {}
+        for _, n in ipairs({ "PlayerEntityGrabInterface", "PlayerDragInterface", "PlayerPickupInterface" }) do pcall(function() local c = S.six[n]; if valid(c) and (c.mGrabbingState or 0) ~= 0 then g[#g + 1] = n .. "=" .. tostring(c.mGrabbingState) end end) end
+        log("ворот (Шестая-игрок рядом): %s — рукоятка %s, положение %.3f, хват %s", a:GetFName():ToString(), has and "в гнезде" or "нет", pr, #g > 0 and table.concat(g, ",") or "нет")
+      end
+    end)
   end
 end
 function supportReleaseTick()
@@ -20080,6 +20217,7 @@ function sixPlayerTick()
     pcall(function() if addrOf(c.mNavigator.mPawnSelf) ~= addrOf(six) then sixpWire(c, six) end end)
     return
   end
+  if SIXP.support or SIXP.ins then return end   -- v7.57: идёт поддержка (подсадка) — Шестую не забираем, пока держат хват
   local busy = nil; pcall(function() busy = sixBusyNow() end)
   if runs and busy and busy:find("^приказ") then busy = nil end
   -- v7.08: ИИ идёт к точке приказа (GoUseSmartPointAction / ProcessScriptedOrder…) — это и забираем у него
@@ -21410,7 +21548,7 @@ local function Tick()
       -- игры «напарник», и в одиночку он тащил ящик с силой Шестой (0.2)
       if S.frames % 5 == 0 then pcall(dragDynTick); DRAGM.on = true end
       if S.frames % 10 == 0 then pcall(dragRecon) end
-    elseif SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
+    elseif SIX_PLAYER and SIXP and (SIXP.on or SIXP.support or SIXP.ins) and valid(S.six) then
       -- v7.56: ШЕСТАЯ ИГРОКА 2 — те же системы «на двоих», что у клона: подсадка/поддержка Моно, ловля, тяжёлые ящики
       -- только вдвоём. Раньше этот режим попадал в ветку «до клона» (P2early), где только экран: Шестая одна тянула
       -- чемодан, подсадки не было. Экран — как там
@@ -21422,6 +21560,9 @@ local function Tick()
         local okc, ec = pcall(monoCatchTick); if not okc and not S.mcErr then S.mcErr = true; log("Моно ловит: ошибка %s", tostring(ec)) end
       end
       if S.frames % 5 == 0 then pcall(dragDynTick); DRAGM.on = true end
+      pcall(sixPlayerCrankDiag)
+      if not S.paused then local okI, eI = pcall(sixPlayerInsertTick); if not okI and not S.spiErr then S.spiErr = true; log("Шестая-игрок: вставка — ошибка %s", tostring(eI)) end end
+      if not S.paused then local okS, eS = pcall(sixPlayerSupportTick); if not okS and not S.spsErr then S.spsErr = true; log("Шестая-игрок: поддержка — ошибка %s", tostring(eS)) end end
     elseif P2early() then
       -- v6.62: кооператив включён, клон ещё не встал (Шестая спит) — экран уже делится, второй вид на Шестой
       SPT("такт: экран (до клона)")

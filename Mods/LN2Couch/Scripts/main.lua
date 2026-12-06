@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.85"
+local VERSION = "v7.86"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8423,13 +8423,18 @@ function hatchPlayersTick()
       if S.frames - HT.at == 6 then
         msStop(ot.p)
         local cl = ot.p:K2_GetActorLocation()
-        local rise = math.max(120, (HT.hpZ or (HT.L.Z + 150)) - cl.Z + 30)
+        -- v7.86: после срыва ручка уходит вверх, а точка виса прицеплена к её кости — высота берётся ТЕКУЩАЯ (раньше —
+        -- высота при постановке, ~2 м над полом: «герои не допрыгивают»). Центр героя в висе ≈ на 100 см ниже рук,
+        -- запас 50 см
+        local hz = HT.hpZ or (HT.L.Z + 150)
+        pcall(function() hz = HT.hp:K2_GetActorLocation().Z end)
+        local rise = math.max(150, hz - 100 - cl.Z + 50)
         local vz = math.sqrt(2 * 980 * rise)
         local tap = vz / 980
         local tx, ty = HT.L.X + HT.D.X * 25, HT.L.Y + HT.D.Y * 25
         pcall(function() ot.p:LaunchCharacter({ X = (tx - cl.X) / tap, Y = (ty - cl.Y) / tap, Z = vz }, true, true) end)
         msLock(ot.pc, false)
-        log("люк (игроки): бросок %s (вверх %.0f см) — держи «схватить»", ot.who, rise)
+        log("люк (игроки): бросок %s (вверх %.0f см; точка виса на %.0f см выше центра) — держи «схватить»", ot.who, rise, hz - cl.Z)
       end
       if S.frames - HT.at > 75 then
         capIgnore(hd.p, false); capIgnore(ot.p, false)

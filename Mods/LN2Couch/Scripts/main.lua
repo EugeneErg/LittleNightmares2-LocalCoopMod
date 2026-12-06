@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.09"
+local VERSION = "v8.10"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2564,6 +2564,21 @@ function forgetLevelRefs(why)
   if SPAT then SPAT.mc = nil end
   if AUD then AUD.actA = nil; AUD.comp = nil; AUD.skip = nil; AUD.csent = nil; AUD.mc = nil; if AUD.on then AUD.on = false end; pcall(audCall, "c 0 0"); pcall(audCall, "skip 0") end
   SKEEP.frozen, SKEEP.good, SKEEP.okN, SKEEP.seenVis = nil, nil, 0, {}
+  -- v8.10: ссылки на объекты прежнего мира, заведённые после v6.78 — перезагрузка уровня (RestartLevel) идёт мимо
+  -- главного меню, и фатал 01:15:00 (UE4SS.dll+0x223AAD, чтение 0xffffffffffffffff) — обращение к объекту прежнего мира
+  CRK2 = {}
+  if PDA then PDA.saved, PDA.relAt, PDA.none = nil, nil, nil end
+  if HSG then HSG.six, HSG.mono = {}, {} end
+  if HT then HT.hp, HT.sp, HT.state, HT.sh, HT.st = nil, nil, nil, nil, nil end
+  if SIXP then SIXP.on, SIXP.own, SIXP.ai, SIXP.support, SIXP.ins, SIXP.holdWait, SIXP.waitWhy = false, nil, nil, nil, nil, nil, nil; SIXP.slots, SIXP.crk, SIXP.born = nil, nil, {} end
+  if MS then MS.state = nil end
+  INS, INSX = {}, {}
+  if ORL then ORL.cur = nil end
+  if ORDR then ORDR.cur = nil end
+  if POSE then POSE.lock, POSE.sixWant = nil, nil end
+  if PRESP then PRESP.hold = nil end
+  if CRK then CRK = nil end
+  if S then S.mono, S.six, S.ai, S.sixHD, S.monoHD = nil, nil, nil, nil, nil end
 end
 pcall(function()
   RegisterLoadMapPreHook(function() forgetLevelRefs("загрузка") end)
@@ -3189,8 +3204,28 @@ function sixCrankDriveTick()
   CRK2.n = (CRK2.n or 0) + 1
   if CRK2.n % 15 == 1 then log("ворот (Шестая-игрок): стик (%.2f, %.2f), вдоль хода %.2f, положение %.2f → %.2f", lx, ly, along, prog, nx) end
 end
+-- v8.10: ПЕРЕЗАПУСК С ТОЧКИ = ЗАГРУЗКА ТОГО ЖЕ. Опыт bk42 (01:14): APlayerController:RestartLevel — полная перезагрузка
+-- карты; второй игрок движка её пережил (контроллер создан заново, «игра создаёт ему героя»). Через 2 такта после
+-- ConfirmKill (мягкий перезапуск игры ещё не дошёл до пересоздания героев) — RestartLevel у контроллера игрока 1;
+-- места героев — как после загрузки (POS.armed). Не чаще раза в 20 с (защита от петли)
+RLV = RLV or {}
+function rlvTick()
+  if not RLV.want then return end
+  if S.frames - RLV.want < 2 then return end
+  RLV.want = nil
+  local now = os.time()
+  if RLV.last and now - RLV.last < 20 then log("перезапуск: повтор через %d с — не перезагружаю (защита от петли)", now - RLV.last); return end
+  local pc = nil
+  for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do pcall(function() if valid(c) and c.Player.ControllerId == 0 then pc = c end end) end
+  if not valid(pc) then log("перезапуск: контроллера игрока 1 нет — оставляю как в игре"); return end
+  RLV.last = now
+  POS.armed = true
+  local ok, e = pcall(function() pc:RestartLevel() end)
+  log("перезапуск с точки / смерть → перезагрузка уровня (как загрузка того же): %s", ok and "ok" or tostring(e))
+end
 function curtainTick()
   pcall(gameStateLog)
+  pcall(rlvTick)
   pcall(sixCrankDriveTick)
   pcall(p1PawnWatch)
   pcall(pullDetachDiagHook)
@@ -20239,6 +20274,10 @@ function p2BrainFix()
             EP.holdKey, EP.holdAt = key, S.frames
             pcall(function() pw.CharacterMovement:DisableMovement() end)
             pcall(function() pw.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)
+            -- v8.10: в режиме «Шестая — второй игрок» тело второго игрока не нужно — сразу без столкновений и без такта
+            -- движения: журнал 01:14:41–43 (перезагрузка уровня) — создано на начальной точке (−5096,−48434) над ямой,
+            -- через 2 с DeathSystem.Kill (причина 2) → перезапуск героев
+            if SIX_PLAYER then pcall(function() pw:SetActorEnableCollision(false); pw.CharacterMovement:SetComponentTickEnabled(false); pw:SetActorHiddenInGame(true) end) end
             log("второй игрок: героя держу на месте (движение выключено), пока игра не отпустит Моно")
             -- v7.66: ГЕРОЙ ВТОРОГО ИГРОКА ПОГИБАЛ В ЯМЕ — ОТСЮДА «ЗВУК СМЕРТИ», ПЕРЕЗАПУСК, ПРОПАЖА ВТОРОГО ИГРОКА И ЗВУКА.
             -- Журнал v7.65 (перехват DeathSystem.Kill): 20:23:19.98 Kill(BP_PlayerPawn_C_2147481759, причина 2) —
@@ -20460,6 +20499,9 @@ function playpalBoundsTick()
           end
           pcall(function() local o = ctx:get(); local ow = o:GetOwner(); if ow then t[#t + 1] = "хозяин " .. ow:GetFullName() end end)
           log("СМЕРТЬ/ПЕРЕЗАПУСК: %s", table.concat(t, " | "))
+          -- v8.10: перезапуск с точки и смерть — настоящей перезагрузкой уровня (RestartLevel), а не мягким
+          -- перезапуском игры: мягкий убирает контроллер второго игрока (журналы 00:16, 01:02) и ставит «места игры»
+          if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") then RLV.want = RLV.want or S.frames end
         end)
       end)
       r[#r + 1] = short .. (okR and " есть" or " нет")

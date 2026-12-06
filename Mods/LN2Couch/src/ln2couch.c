@@ -1115,6 +1115,7 @@ static long long audv_skipped = 0;
    компонентов не ведётся: журнал v7.50 — на чердаке 27 звуков, ни один не совпал с её зоной) */
 static void *volatile audv_ownc[16]; static volatile int audv_nown = 0;   /* звуковые компоненты героя 2 */
 static long long audv_e0 = 0, audv_other = 0, audv_own = 0;
+static void *audv_last[8][4]; static volatile int audv_lastn = 0;   /* последние «чужие» звуки: источник, его зона, активная, героя 2 */
 void *__cdecl aud_pick(void *activeWeak, unsigned char *comp, int site)
 {
     void *A = audv_get(activeWeak);
@@ -1132,6 +1133,7 @@ void *__cdecl aud_pick(void *activeWeak, unsigned char *comp, int site)
     if (E == B) { audv_toB++; return B; }
     for (int i = 0; i < audv_nown; i++) if (audv_ownc[i] == (void *)comp) { audv_own++; return B ? B : A; }
     if (!E) audv_e0++; else audv_other++;
+    { int k = audv_lastn & 7; audv_last[k][0] = comp; audv_last[k][1] = E; audv_last[k][2] = A; audv_last[k][3] = B; audv_lastn++; }
     return A;
 }
 void *__cdecl aud_dev(void *listener)
@@ -1222,6 +1224,10 @@ __declspec(dllexport) int ln2_aud(void *L)
     } else if (n >= 2 && !strcmp(cmd, "o")) {
         if (!b) audv_nown = 0; else if (audv_nown < 16) { audv_ownc[audv_nown] = (void *)(uintptr_t)b; audv_nown++; }
         fprintf(out, "OK o %d own %lld e0 %lld other %lld hits %lld toB %lld\n", audv_nown, audv_own, audv_e0, audv_other, audv_hits, audv_toB);
+    } else if (n >= 1 && !strcmp(cmd, "s")) {
+        fprintf(out, "OK s on %d C %p B %p own %d/%lld e0 %lld other %lld hits %lld toB %lld\n", audv_on, (void *)audv_C, audv_B, audv_nown, audv_own, audv_e0, audv_other, audv_hits, audv_toB);
+        int m = audv_lastn < 8 ? audv_lastn : 8;
+        for (int i = 0; i < m; i++) fprintf(out, "чужой %p зона %p активная %p героя2 %p\n", audv_last[i][0], audv_last[i][1], audv_last[i][2], audv_last[i][3]);
     } else if (n >= 2 && !strcmp(cmd, "skip")) {
         audv_skip = (void *)(uintptr_t)b;
         fprintf(out, "OK skip %llx skipped %lld\n", b, audv_skipped);

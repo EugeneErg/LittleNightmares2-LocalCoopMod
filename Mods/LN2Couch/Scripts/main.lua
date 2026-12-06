@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.51"
+local VERSION = "v7.52"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v7.51"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch18.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch19.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch18.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch19.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -2426,7 +2426,7 @@ function monoHidesLevel(n)
   end)
   return res
 end
--- v7.31: ПОДГРУЗКА ДЛЯ ДВОИХ в самой игре (ln2_stream, ln2couch18.dll): машина частей уровня игры не прячет и не
+-- v7.31: ПОДГРУЗКА ДЛЯ ДВОИХ в самой игре (ln2_stream, ln2couch19.dll): машина частей уровня игры не прячет и не
 -- выгружает части из списка «нужны второму герою» — список = части зон подгрузки, где стоит Шестая/клон (hvwCloneNeeds).
 -- Журнал v7.29: игра выгружала LVL_GC_151_Cabin_Hallway_Front 7 раз за 10 с, мод возвращал после и сдавался на 20 с —
 -- пол под Шестой пропадал. Теперь выгрузки нет вовсе; старое удержание после выгрузки — запасное.
@@ -2434,7 +2434,7 @@ STRN = STRN or { fn = nil, err = false, hooked = false, sig = nil }
 function streamNative(line)
   if not STRN.fn and not STRN.err then
     local fn, e = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch18.dll", "ln2_stream") end
+    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch19.dll", "ln2_stream") end
     if fn then STRN.fn = fn else STRN.err = true; log("подгрузка (игра): библиотека не загружена: %s", tostring(e)) end
   end
   if not STRN.fn then return nil end
@@ -3184,8 +3184,16 @@ function audTick()
   -- 27 звуков прошли учёт — ни один не совпал с её зоной: зона источника у её компонентов не ведётся)
   pcall(function()
     local own = {}
-    for _, x in ipairs(FAO_RAW("AkComponent") or {}) do
-      pcall(function() if valid(x) then local o = x:GetOwner(); if valid(o) and addrOf(o) == addrOf(p2pawn) then own[#own + 1] = x:GetAddress() end end end)
+    -- v7.52: все компоненты класса AkComponent и наследников (FindAllOf — только точный класс; журнал v7.51: нашёлся 1,
+    -- а голос Шестой идёт через PhysicsAudioComponent)
+    pcall(function()
+      local cls = StaticFindObject("/Script/AkAudio.AkComponent")
+      for _, x in ipairs(p2pawn:K2_GetComponentsByClass(cls) or {}) do pcall(function() if valid(x) then own[#own + 1] = x:GetAddress() end end) end
+    end)
+    if #own == 0 then
+      for _, x in ipairs(FAO_RAW("AkComponent") or {}) do
+        pcall(function() if valid(x) then local o = x:GetOwner(); if valid(o) and addrOf(o) == addrOf(p2pawn) then own[#own + 1] = x:GetAddress() end end end)
+      end
     end
     table.sort(own)
     local sig = table.concat((function() local t = {}; for i, a in ipairs(own) do t[i] = string.format("%x", a) end; return t end)(), ",")
@@ -3200,8 +3208,20 @@ function audTick()
   AUD.on = true
   if S.frames - (AUD.statAt or -9999) > 300 and not r then
     AUD.statAt = S.frames
-    local st = AUD.bsent and audCall(string.format("b %x 1", AUD.bsent)) or audCall(string.format("c %x 1", c:GetAddress()))
-    log("звук (разбор): учёт зоны героя 2 — %s", tostring(st))
+    local st = audCall("s 0 0") or "?"
+    -- адреса → имена: звуковые компоненты героев и все AkComponent, звуковые зоны
+    local nm = {}
+    pcall(function()
+      local cls = StaticFindObject("/Script/AkAudio.AkComponent")
+      for _, h in ipairs({ { "Шестая", p2pawn }, { "Моно", S.mono } }) do
+        for _, x in ipairs(h[2]:K2_GetComponentsByClass(cls) or {}) do pcall(function() nm[string.format("%x", x:GetAddress())] = h[1] .. "." .. x:GetFName():ToString() end) end
+      end
+      for _, x in ipairs(FAO_RAW("AkComponent") or {}) do pcall(function() local k = string.format("%x", x:GetAddress()); if not nm[k] then nm[k] = cname(x:GetOwner()) .. "." .. x:GetFName():ToString() end end) end
+      for _, v in ipairs(FAO_RAW("AkAudioVolume") or {}) do pcall(function() nm[string.format("%x", v:GetAddress())] = v:GetFName():ToString() end) end
+    end)
+    st = st:gsub("0x(%x+)", function(h) h = h:lower():gsub("^0+", ""); return nm[h] or ("0x" .. h) end)
+    st = st:gsub("([%x][%x][%x][%x][%x][%x][%x][%x]+)", function(h) local k = h:lower():gsub("^0+", ""); return nm[k] or h end)
+    log("звук (разбор): учёт зоны героя 2 — %s", (st:gsub("\n", " | ")))
   end
   if bn ~= AUD.last then AUD.last = bn; log("звук: зона Шестой — %s%s", bn, r and (" (" .. r .. ")") or "") end
 end
@@ -3537,9 +3557,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch18.dll"
-EXT_DLL = DIR .. "native/ln2couch18.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch18.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch19.dll"
+EXT_DLL = DIR .. "native/ln2couch19.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch19.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -11887,7 +11907,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch18.dll"
+POKE_DLL = DIR .. "native/ln2couch19.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -13925,7 +13945,7 @@ ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была �
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch18.dll", "ln2_order") end
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch19.dll", "ln2_order") end
     if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
   end
   if not ORL.fn then return nil end

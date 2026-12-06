@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.75"
+local VERSION = "v7.76"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8325,24 +8325,49 @@ function hatchPlayersTick()
       log("люк (игроки): %s отпустил «схватить» — спрыгнул, ручка в исходное", h.who)
     end
   else
+    -- v7.76: СИНХРОННО С РУЧКОЙ — как в самой игре: у ИИ одно событие шага точки (JumpToHandle) запускает и анимацию
+    -- героя (ANIM_Six_SixHangFallJump), и ручки (SixGrabs → ANIM_Handle_SixHangFallJump); обе по 2,3 с, дальше — петли
+    -- виса. Поэтому вис начинаем В МОМЕНТ ПРЫЖКА у ручки (прыжок с зажатым «схватить» или «схватить» в первые 0,4 с
+    -- прыжка): тело — на пол места (откуда прыгнул), и обе анимации с нуля в одном такте. Прыжок к ручке — из анимации
+    -- сцены (тот же, что у Шестой в оригинале). v7.74 запускала ручку при хвате, а героя — сразу с петли: рассинхрон
+    local function startHang(h, why)
+      local L, D = {}, {}; pcall(function() o:GetInitiatorVectors(L, D) end)
+      local fz = (type(L.Z) == "number") and L.Z or spot.Z + 62
+      local hy = yaw; pcall(function() hy = h.p:K2_GetActorRotation().Yaw end)
+      if h.hang and h.hi then pcall(function() h.hi:ReleaseGrab(1) end) end
+      hangEnable(false)
+      msLock(h.pc, true)
+      pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
+      pcall(function() h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = fz }, { Pitch = 0, Yaw = hy, Roll = 0 }, false, {}, true) end)
+      pcall(function() h.p.CharacterMovement:SetMovementMode(1, 0) end)
+      local ja = htAnim("jump")
+      local okA = msOverride(h.p, ja, 1, false)
+      pcall(function() hatch:SixGrabs() end)
+      local len = 2.3; pcall(function() len = ja:GetPlayLength() end)
+      HT.sh = { who = h.who, at = S.frames, stage = "jump", len = math.max(10, math.floor(len * 30)) }
+      log("люк (игроки): %s — %s: прыжок к ручке и вис, синхронно с ручкой (%s)", h.who, why, okA and "ok" or "нет анимации")
+    end
     for _, h in ipairs(heroes) do
-      if h.hang and h.hi then
-        pcall(function() h.hi:ReleaseGrab(1) end)
-        hangEnable(false)
-        local L, D = {}, {}; pcall(function() o:GetInitiatorVectors(L, D) end)
-        local fz = (type(L.Z) == "number") and L.Z or spot.Z + 62
-        local hy = yaw; pcall(function() hy = h.p:K2_GetActorRotation().Yaw end)
-        msLock(h.pc, true)
-        pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
-        pcall(function() h.p:K2_SetActorLocationAndRotation({ X = spot.X, Y = spot.Y, Z = fz }, { Pitch = 0, Yaw = hy, Roll = 0 }, false, {}, true) end)
-        pcall(function() h.p.CharacterMovement:SetMovementMode(1, 0) end)
-        local okA = msOverride(h.p, htAnim("hang"), 1, true)
-        pcall(function() hatch:SixGrabs() end)
-        HT.sh = { who = h.who, at = S.frames }
-        log("люк (игроки): %s висит — анимация виса сцены (дёргается) с ручкой (%s); второй — под ним «схватить» за ноги", h.who, okA and "ok" or "нет анимации")
+      local mm = 0; pcall(function() mm = h.p.CharacterMovement.MovementMode end)
+      local z = nil; pcall(function() z = h.p:K2_GetActorLocation().Z end)
+      local js = HT["js" .. h.who]
+      if mm == 3 and HT["mm" .. h.who] == 1 then HT["js" .. h.who] = { f = S.frames, z = z }; js = HT["js" .. h.who] end
+      if mm == 1 then HT["js" .. h.who] = nil; js = nil end
+      HT["mm" .. h.who] = mm
+      local near = dist(h.p) < 120
+      if near and ((h.aEdge and h.g) or (mm == 3 and js and S.frames - js.f <= 12 and (h.gEdge or (h.g and h.aEdge)))) then
+        startHang(h, "прыжок с «схватить»")
+        break
+      elseif h.hang and h.hi then
+        -- запасной путь: успел схватиться за точку виса игры — то же, с начала
+        startHang(h, "схватился за ручку")
         break
       end
     end
+  end
+  if HT.sh and HT.sh.stage == "jump" and S.frames - HT.sh.at >= HT.sh.len then
+    local h = heroOf(HT.sh.who)
+    msOverride(h.p, htAnim("hang"), 1, true); HT.sh.stage = "hang"
   end
   local function hanging(h) return HT.sh ~= nil and HT.sh.who == h.who end
   local function open(hanger, holder, why)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.27"
+local VERSION = "v7.28"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13669,6 +13669,7 @@ end
 -- holder.mOrder → O: дальше латентный ждёт настоящий итог. Приказы ловим в момент выдачи (перехват AISmartPointOrder).
 ORL = ORL or { cur = nil, hooked = false }
 ORL_ARRIVE = 180
+SP_EXIT_ON = false
 SP_EXIT_SPEED = 250        -- v7.27: шаг-выход отдаётся игроку 2, когда Шестая бежит быстрее этого (см/с)
 ORL_ARRIVE_DESPAWN = 450   -- v7.26: точка исчезновения Шестой — её доигрывает ИИ, если игрок 2 подошёл на 4.5 м
 ORL_GIVEUP_S = nil   -- v7.21: не сдаёмся — сюжет у точки не начинается, пока игрок 2 не добежал сам (решение пользователя)
@@ -14146,6 +14147,11 @@ function spChainTick()
       local sn = "?"; pcall(function() sn = step:GetFName():ToString() end)
       if sn ~= SPCAT.stepSaid then SPCAT.stepSaid = sn; local an = "-"; pcall(function() an = step.Animation:GetFName():ToString() end); log("ИИ Шестой: шаг %s точки %s (%s)", sn, tostring(k), an) end
       local isExit, notWhy = spIsExitStep(sp, step, k)
+      -- v7.28: ВЫКЛЮЧЕНО. Журнал v7.27 15:54–15:55: шаг-выход отдан игроку 2, SP_WaitInStairs пропущена, у точки
+      -- исчезновения Шестая исчезла — и больше не появилась: к SP_WaitInStairs её ведёт объект сценария
+      -- BP_TransitionUsingRootMotion4_5, и сценарий подвала ждёт его «OnTransitionToPointSuccess» (дальше — флаги
+      -- SixCalledOut и т.д., от них зависит новая Шестая в коридоре). Этот бег — часть сценария: его делает ИИ.
+      if not SP_EXIT_ON then isExit = false; notWhy = "шаг-выход выключен (бег к следующей точке может ждать сценарий)" end
       if not isExit and SPCAT.exitSaid ~= sn then SPCAT.exitSaid = sn; log("ИИ Шестой: шаг %s — не выход: %s", sn, tostring(notWhy)) end
       -- v7.27: журнал v7.26 15:42:39 — отдана в самом начале шага-выхода, «ещё до знакомства»: шаг ComeOut (15 с) сначала
       -- выход из укрытия и встреча с Моно, потом бег. Отдаём, когда она реально побежала (скорость > SP_EXIT_SPEED)

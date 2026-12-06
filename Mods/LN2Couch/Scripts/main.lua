@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.32"
+local VERSION = "v7.33"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14289,7 +14289,28 @@ end
 function spChainTick()
   if not (SIX_PLAYER and valid(S.six)) or SIXP.on then SPCAT.aiKey = nil; return end
   local sp, act, usep = sixAiPoint()
-  if not sp then SPCAT.aiKey = nil; return end
+  -- v7.33: ПОСЛЕДНИЙ ШАГ ТОЧКИ ДОИГРАН — действие у точки кончилось, дальше её путь ведёт игрок 2. Журнал v7.32
+  -- 16:31:05–20: шаг ComeOut (15 с — выбег к лестнице) идёт под ИИ, в 16:31:20 у ИИ не остаётся ни одного поведения
+  -- умной точки ([ProcessScriptedOrderAction, ProcessScriptedOrdersPattern]) — это и есть «сразу после знакомства»
+  -- (v7.27 отдавала через 14 с от начала ComeOut — тот же миг). Шаг доигран сам (сценарий получил «Finished» точки),
+  -- поэтому сценарий не ломается, как ломала отдача посреди шага в v7.27.
+  if not sp then
+    SPCAT.aiKey = nil
+    local r = ORL.cur
+    if r and r.stage == "ai" and r.lastStepSeen and not r.kind then
+      local ok, w = spFreeTake("последний шаг доигран")
+      if ok then
+        ORL.freed = ORL.freed or {}; if r.oa then ORL.freed[r.oa] = S.frames end
+        local st0 = orlOAlive(r) and orlStatus(r.o) or nil
+        if st0 == 3 then pcall(orlNative, string.format("status %X 4", r.oa)) end
+        local k0 = r.key or (r.sp and select(3, spCat(r.sp)))
+        orlEnd(r, "последний шаг %s доигран — дальше путь у игрока 2 (статус приказа был %s)", tostring(r.lastStepSeen), tostring(st0))
+        log("цепочка точек: %s — действие у точки кончилось: Шестая у игрока 2", tostring(k0))
+        if k0 then pcall(spFollowChain, k0, "последний шаг") end
+      elseif SPCAT.waitSaid ~= w then SPCAT.waitSaid = w; log("цепочка точек: последний шаг доигран, взять пока нельзя: %s", w) end
+    end
+    return
+  end
   local c, why, k = spCat(sp)
   -- шаг-выход сюжетной точки: дальше — путь к следующей точке, его ведёт игрок 2
   if not spFree(c) and usep then
@@ -14297,6 +14318,12 @@ function spChainTick()
     if step then
       local sn = "?"; pcall(function() sn = step:GetFName():ToString() end)
       if sn ~= SPCAT.stepSaid then SPCAT.stepSaid = sn; local an = "-"; pcall(function() an = step.Animation:GetFName():ToString() end); log("ИИ Шестой: шаг %s точки %s (%s)", sn, tostring(k), an) end
+      -- v7.33: последний шаг точки эстафеты — запомнить (когда доиграет — Шестая игроку 2)
+      if ORL.cur and ORL.cur.spa == addrOf(sp) and not ORL.cur.lastStepSeen then
+        local entries = {}; pcall(function() entries = spdbArr(sp.mOrders) end)
+        local ln = nil; pcall(function() ln = entries[#entries].mOrder:GetFName():ToString() end)
+        if ln and ln == sn then ORL.cur.lastStepSeen = sn; ORL.cur.key = k; log("ИИ Шестой: %s — последний шаг точки, когда доиграет — Шестая у игрока 2", sn) end
+      end
       local isExit, notWhy = spIsExitStep(sp, step, k)
       -- v7.28: ВЫКЛЮЧЕНО. Журнал v7.27 15:54–15:55: шаг-выход отдан игроку 2, SP_WaitInStairs пропущена, у точки
       -- исчезновения Шестая исчезла — и больше не появилась: к SP_WaitInStairs её ведёт объект сценария

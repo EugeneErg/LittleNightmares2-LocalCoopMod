@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.00"
+local VERSION = "v8.01"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -20684,10 +20684,19 @@ function sixPlayerTakeCore(c, six)
   -- подключённому игроку; второго игрока подключает мод ещё в меню (EARLY_P2, с v5.92 — для клона: тело и было
   -- клоном). В режиме «Шестая — второй игрок» нужен только контроллер; тело прятали, и у точки сохранения в хижине
   -- оно падало в яму — смерть игрока, перезапуск героев, второй игрок и звук пропадали (v7.65–v7.66)
+  -- v8.01: НЕ УДАЛЯТЬ, А ПРЯТАТЬ. Журнал 00:16:31–00:16:35: «перезапуск с контрольной точки» (BP_RestartFromCheckpoint
+  -- ConfirmKill у Моно) → игра пересоздала героев → у второго игрока движка контроллера больше нет (мост bk22: LocalPlayer
+  -- id=1 есть, PlayerController = nil) → Шестая у ИИ, звука нет, CreatePlayer — nil. Так было после каждого перезапуска,
+  -- когда тело второго игрока удалено (v7.70); с клоном (тело было) второй игрок перезапуск переживал. Тело остаётся:
+  -- спрятано, без столкновений, без движения (не упадёт), стоит у Моно
   if okP and valid(own) and addrOf(own) ~= addrOf(six) then
-    local okD = pcall(function() own:K2_DestroyActor() end)
-    SIXP.own = nil
-    log("Шестая — второй игрок: лишнее тело второго игрока (%s) удалено: %s", cname(own), okD and "ok" or "ошибка")
+    local okH = pcall(function()
+      own:SetActorHiddenInGame(true); own:SetActorEnableCollision(false)
+      own.CharacterMovement:DisableMovement(); own.CharacterMovement:SetComponentTickEnabled(false)
+      if valid(S.mono) then local l = S.mono:K2_GetActorLocation(); own:K2_SetActorLocation({ X = l.X, Y = l.Y, Z = l.Z }, false, {}, true) end
+    end)
+    SIXP.own = own
+    log("Шестая — второй игрок: тело второго игрока (%s) спрятано у Моно (не удаляю — без него перезапуск убирает второго игрока): %s", cname(own), okH and "ok" or "ошибка")
   end
   local w = sixpWire(c, six)
   pcall(avGameFocus, c); pcall(avNativeBind, c, true)

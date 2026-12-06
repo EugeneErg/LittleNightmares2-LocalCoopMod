@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.97"
+local VERSION = "v7.98"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3018,9 +3018,55 @@ function p1PawnWatch()
   local np = nil; pcall(function() np = pc1.Pawn end)
   log("игрок 1 без героя %.1f с — перезапуск игрока игрой (RestartPlayer): %s, герой %s", now - P1W.since, ok and "ok" or "ошибка", valid(np) and cname(np) or "нет")
 end
+-- v7.98 (разбор): «после отрыва рукоятки Шестая ещё какое-то время что-то отрывает». PP_PullObject_Simple в конце хода
+-- зовёт DetachControlledPawn дважды — для GetHeliosPlaypalPawn и для GetHeliosPlayerPawn (байт-код, извлечён мостом n80):
+-- каждому — набор умений отрыва на время (ApplyTimedAbilitySetOverride) и анимацию отрыва по типу героя. Журнал 23:35:03:
+-- на этой рукоятке и «напарник», и «игрок» отвечены Шестой — подозрение: отрыв ей кладётся дважды. Пишем, что на самом деле
+PDIAG = PDIAG or { hooked = false }
+function pullDetachDiagHook()
+  if PDIAG.hooked or not SIX_PLAYER then return end
+  PDIAG.hooked = true
+  local function who(o) if not valid(o) then return "?" end; if addrOf(o) == addrOf(S.six) then return "Шестая" elseif addrOf(o) == addrOf(S.mono) then return "Моно" end; return cname(o) end
+  local ok1 = pcall(function()
+    RegisterHook("/Script/Helios.FlowControlComponent:ApplyTimedAbilitySetOverride", function(ctx, od, t, caller)
+      pcall(function()
+        local cl = caller:get(); local cn = valid(cl) and cname(cl) or "?"
+        if not (cn:find("Pull") or cn:find("Crank") or cn:find("Granny")) then return end
+        local tt = -1; pcall(function() tt = t:get() end)
+        local own = ctx:get():GetOwner()
+        PDIAG.until_ = S.frames + 300
+        log("отрыв (разбор): %s кладёт набор умений на %s на %.2f с (кадр %d)", cn, who(own), tt, S.frames)
+      end)
+    end)
+  end)
+  local ok2 = pcall(function()
+    RegisterHook("/Script/Helios.AnimationOverrideComponent:PlayAnimationSequenceOverride2", function(ctx)
+      if not (PDIAG.until_ and S.frames <= PDIAG.until_) then return end
+      pcall(function() log("отрыв (разбор): подмена анимации у %s (кадр %d)", who(ctx:get():GetOwner()), S.frames) end)
+    end)
+  end)
+  log("отрыв (разбор): перехваты набора умений / анимации — %s / %s", tostring(ok1), tostring(ok2))
+end
 function curtainTick()
   pcall(gameStateLog)
   pcall(p1PawnWatch)
+  pcall(pullDetachDiagHook)
+  -- v7.98 (разбор): переходы хвата Шестой (тянуть/держать) и её состояние анимации — чтобы видеть, сколько она «отрывает»
+  pcall(function()
+    if not (SIX_PLAYER and valid(S.six)) then return end
+    local st = {}
+    for _, n in ipairs({ "PlayerDragInterface", "PlayerEntityGrabInterface", "PlayerPickupInterface" }) do
+      pcall(function() local c = S.six[n]; if valid(c) and (c.mGrabbingState or 0) ~= 0 then st[#st + 1] = n:gsub("Player", ""):gsub("Interface", "") .. "=" .. tostring(c.mGrabbingState) end end)
+    end
+    pcall(function() local a = S.six.mAnimationControlComponent.mCurrentStateName:ToString(); if a ~= "None" then st[#st + 1] = "анимация " .. a end end)
+    pcall(function() st[#st + 1] = "режим " .. tostring(S.six.CharacterMovement.MovementMode) end)
+    local sig = table.concat(st, ", ")
+    if sig ~= PDIAG.sig then
+      local now = 0; pcall(function() now = UEHelpers.GetGameplayStatics():GetTimeSeconds(S.six) end)
+      log("Шестая (разбор состояния): %s (было %.1f с: %s)", sig, now - (PDIAG.sigAt or now), tostring(PDIAG.sig))
+      PDIAG.sig, PDIAG.sigAt = sig, now
+    end
+  end)
   if CURT.fade then
     CURT.fade = CURT.fade - 1 / 15
     if CURT.fade <= 0 then

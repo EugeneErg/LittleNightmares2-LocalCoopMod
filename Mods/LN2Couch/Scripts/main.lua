@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.26"
+local VERSION = "v7.27"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13669,6 +13669,7 @@ end
 -- holder.mOrder → O: дальше латентный ждёт настоящий итог. Приказы ловим в момент выдачи (перехват AISmartPointOrder).
 ORL = ORL or { cur = nil, hooked = false }
 ORL_ARRIVE = 180
+SP_EXIT_SPEED = 250        -- v7.27: шаг-выход отдаётся игроку 2, когда Шестая бежит быстрее этого (см/с)
 ORL_ARRIVE_DESPAWN = 450   -- v7.26: точка исчезновения Шестой — её доигрывает ИИ, если игрок 2 подошёл на 4.5 м
 ORL_GIVEUP_S = nil   -- v7.21: не сдаёмся — сюжет у точки не начинается, пока игрок 2 не добежал сам (решение пользователя)
 -- v7.18: действие у точки кончилось, Шестая уходит от неё — дальше её ведёт игрок 2 (сцена знакомства: дверь топором →
@@ -13850,7 +13851,26 @@ function orlDetach(r)
   return true
 end
 -- у точки (или сдались): ИИ, приказ O заново, латентный — снова на O
+-- v7.27: журнал v7.26 15:43:22 — у точки исчезновения (402 см) Шестая отдана ИИ с новым приказом «иди к точке», ИИ
+-- повёл её от места игрока 2 и застрял в проёме (точка за щелью «только для Моно»). Исчезновение — само действие,
+-- ему не нужно место: выдаём ИИ сам шаг DespawnSelf точки (приказ шага, статус 0) — исчезает там, где она есть.
+function orlDespawnInPlace(r, why)
+  local sp = orlLiveSp(r)
+  if not sp then return false end
+  local dso = nil
+  pcall(function() for _, e in ipairs(spdbArr(sp.mOrders) or {}) do local m = nil; pcall(function() m = e.mOrder end); if valid(m) and cname(m) == "DespawnSelf_C" then dso = m end end end)
+  if not dso then return false end
+  if SIXP.on then sixPlayerRelease("эстафета приказа: " .. why) end
+  local rs = orlNative(string.format("status %X 0", addrOf(dso)))
+  local rq = orlNative(string.format("queue %X %X", addrOf(S.six), addrOf(dso)))
+  log("эстафета приказа: %s — %s: исчезновение на месте (шаг DespawnSelf: %s; %s)", r.name, why, tostring(rs), tostring(rq))
+  -- держим Шестую у ИИ до итога шага (или пока её не уберут)
+  orlUnrootAll(r)
+  r.o, r.oa, r.oi, r.stage, r.aiAt = dso, addrOf(dso), orlIdx(dso), "ai", S.frames
+  return true
+end
 function orlHandToAi(r, why)
+  if r.despawn and orlDespawnInPlace(r, why) then return end
   if SIXP.on then sixPlayerRelease("эстафета приказа: " .. why) end
   local sp = orlLiveSp(r)
   if not sp then orlEnd(r, "%s: точки нет — выдать нечего", why); return end
@@ -14127,6 +14147,14 @@ function spChainTick()
       if sn ~= SPCAT.stepSaid then SPCAT.stepSaid = sn; local an = "-"; pcall(function() an = step.Animation:GetFName():ToString() end); log("ИИ Шестой: шаг %s точки %s (%s)", sn, tostring(k), an) end
       local isExit, notWhy = spIsExitStep(sp, step, k)
       if not isExit and SPCAT.exitSaid ~= sn then SPCAT.exitSaid = sn; log("ИИ Шестой: шаг %s — не выход: %s", sn, tostring(notWhy)) end
+      -- v7.27: журнал v7.26 15:42:39 — отдана в самом начале шага-выхода, «ещё до знакомства»: шаг ComeOut (15 с) сначала
+      -- выход из укрытия и встреча с Моно, потом бег. Отдаём, когда она реально побежала (скорость > SP_EXIT_SPEED)
+      local spd = 0
+      if isExit then pcall(function() local v = S.six:GetVelocity(); spd = math.sqrt(v.X * v.X + v.Y * v.Y) end) end
+      if isExit and spd < SP_EXIT_SPEED then
+        if SPCAT.exitWait ~= sn then SPCAT.exitWait = sn; log("ИИ Шестой: шаг-выход %s — жду, когда побежит (скорость %.0f)", sn, spd) end
+        return
+      end
       if isExit then
         local ok, w = spFreeTake("шаг-выход")
         if ok then

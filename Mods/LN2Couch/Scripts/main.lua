@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.65"
+local VERSION = "v7.66"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19776,6 +19776,22 @@ function p2BrainFix()
             pcall(function() pw.CharacterMovement:DisableMovement() end)
             pcall(function() pw.CharacterMovement.Velocity = { X = 0, Y = 0, Z = 0 } end)
             log("второй игрок: героя держу на месте (движение выключено), пока игра не отпустит Моно")
+            -- v7.66: ГЕРОЙ ВТОРОГО ИГРОКА ПОГИБАЛ В ЯМЕ — ОТСЮДА «ЗВУК СМЕРТИ», ПЕРЕЗАПУСК, ПРОПАЖА ВТОРОГО ИГРОКА И ЗВУКА.
+            -- Журнал v7.65 (перехват DeathSystem.Kill): 20:23:19.98 Kill(BP_PlayerPawn_C_2147481759, причина 2) —
+            -- это герой, которого игра создала второму игроку в 20:23:18.53 (Моно — другой объект); ConfirmKill у
+            -- BP_Pitfall_DeathHandler_C в 20:23:26.16, через 3 с игра перезапустила героев и убрала второго игрока.
+            -- У этой точки сохранения (столовая/гостиная хижины) место появления второго игрока — над ямой. С клоном
+            -- такого не было: его герой и был клоном, мод сразу ставил его к Моно; в режиме «Шестая — второй игрок»
+            -- (v6.96) героя оставляли там, где создан. Теперь: сразу без столкновений и к Моно (невидим, неподвижен)
+            pcall(function() pw:SetActorEnableCollision(false) end)
+            pcall(function()
+              local m0 = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn
+              if valid(m0) and addrOf(m0) ~= key then
+                local ml = m0:K2_GetActorLocation(); local pl = pw:K2_GetActorLocation()
+                pw:K2_SetActorLocation({ X = ml.X, Y = ml.Y, Z = ml.Z }, false, {}, true)
+                log("второй игрок: его героя (до Моно было %.0f см, по высоте %+.0f) — к Моно, без столкновений: на месте появления он падал в яму и погибал", math.sqrt((ml.X - pl.X)^2 + (ml.Y - pl.Y)^2), pl.Z - ml.Z)
+              end
+            end)
             pcall(function() pw:SetActorHiddenInGame(true); EP.hidPawn, EP.hidAt = pw, S.frames; log("второй игрок: героя прячу, пока мод его не возьмёт (не будет второго Моно)") end)
           end
           local mono = nil; pcall(function() mono = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn end)
@@ -19788,7 +19804,9 @@ function p2BrainFix()
             EP.placed[key] = true
             pcall(function() pw:SetActorHiddenInGame(true); pw:SetActorEnableCollision(false) end)
             pcall(function() pw.CharacterMovement:DisableMovement(); pw.CharacterMovement:SetComponentTickEnabled(false) end)
-            log("второй игрок: свой герой не нужен (Шестая — второй игрок) — оставил где создан, спрятан, без столкновений")
+            -- v7.66: и рядом с Моно (не там, где создан — там бывает яма)
+            pcall(function() if valid(mono) then local ml = mono:K2_GetActorLocation(); pw:K2_SetActorLocation({ X = ml.X, Y = ml.Y, Z = ml.Z }, false, {}, true) end end)
+            log("второй игрок: свой герой не нужен (Шестая — второй игрок) — у Моно, спрятан, без столкновений")
           elseif monoFree or S.frames - EP.holdAt > 900 then
             EP.placed[key] = true
             pcall(function()

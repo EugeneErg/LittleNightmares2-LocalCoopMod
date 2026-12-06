@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.40"
+local VERSION = "v7.41"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19620,6 +19620,10 @@ function sixPlayerTakeCore(c, six)
   if valid(cm) then pcall(function() cm:SetComponentTickEnabled(true) end) end
   SIXP.on, SIXP.six, SIXP.pc = true, addrOf(six), c
   log("Шестая — второй игрок: взял (Possess %s, связи %s, набор поверх %s)", okP and "ok" or "ошибка", w, valid(SIXP.set) and SIXP.set:GetFName():ToString() or "-")
+  -- v7.41: зоны, которые ИИ Шестой прошёл, пока доигрывал сцену, сценарий мог ещё не ждать (журнал v7.39: Шестая под ИИ
+  -- вошла в зоны у выхода из комнаты подвала за 1 с до конца шага ComeOut; дверь открылась, только когда их прошёл Моно).
+  -- Через 3 такта после взятия игра заново видит, в каких зонах стоит Шестая: события перекрытия у неё выкл/вкл
+  SIXP.ovResync = S.frames + 3
 end
 function sixPlayerRelease(why)
   if not SIXP.on then return end
@@ -19735,6 +19739,17 @@ function sixPlayerTick()
   -- «иди к точке» в режиме Шестой-игрока выполняет только она сама: не бежит игрок — значит ИИ (у цели / сдались /
   -- в списке), даже если старое правило клона считало «справятся игроки»
   if not runs and not need and ORDR and ORDR.cur and ORDR.cur.cls == "AIScriptedSmartPointOrder" then need = "приказ у точки — доигрывает ИИ" end
+  if SIXP.on and SIXP.ovResync and S.frames >= SIXP.ovResync then
+    local cap = nil; pcall(function() cap = six.CapsuleComponent end)
+    if valid(cap) then
+      if not SIXP.ovOff then
+        pcall(function() cap:SetGenerateOverlapEvents(false) end); SIXP.ovOff = true; SIXP.ovResync = S.frames + 1
+      else
+        pcall(function() cap:SetGenerateOverlapEvents(true) end); SIXP.ovOff = nil; SIXP.ovResync = nil
+        log("Шестая — второй игрок: зоны, где она стоит, игра увидела заново (вход повторён)")
+      end
+    else SIXP.ovResync = nil end
+  end
   if SIXP.on then
     local cur = nil; pcall(function() cur = six.Controller end)
     if need then sixPlayerRelease("сюжету нужна она: " .. tostring(need)); SIXP.waitWhy = need; return end

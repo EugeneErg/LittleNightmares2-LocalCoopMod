@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.74"
+local VERSION = "v7.75"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -7926,7 +7926,7 @@ function monoSupportTick()
     -- v7.67: Шестая (игрок 2) уже в стойке подсадки (sixPlayerSupportTick) — хват Моно это его часть (запрыгнуть),
     -- а не вторая стойка; у люка подсадку ведёт hatchPlayersTick
     if SIXP and (SIXP.support or SIXP.ins) then return end
-    if HT and HT.state then return end
+    if HT and (HT.state or HT.sh) then return end   -- v7.75: кто-то висит на ручке люка — «схватить» только за ноги
     local ml = S.mono:K2_GetActorLocation()
     local best, bd, bl, bdir = nil, 150, nil, nil
     for _, cn in ipairs({ "HoistPlayerInteraction_C" }) do   -- v4.05: особые места — только Шестая под ИИ
@@ -8376,7 +8376,8 @@ function hatchPlayersTick()
   for i, h in ipairs(heroes) do
     local ot = heroes[3 - i]
     -- v7.74: «схватить» нажат или зажат (подошёл с зажатым — тоже за ноги; раньше через 0,4 с вставал в стойку)
-    if hanging(h) and ot.g and dist(ot.p) < 150 then
+    -- v7.75: правило пользователя — пока кто-то висит, «схватить» второго означает только «залезть на ноги» (до 2,5 м)
+    if hanging(h) and ot.g and dist(ot.p) < 250 then
       msLock(ot.pc, true)
       open(h, ot, "за ноги")
       return
@@ -16084,7 +16085,7 @@ function sixPlayerSupportTick()
   local edge = held and not SIXP.supPrev; SIXP.supPrev = held
   if not (edge and SIXP.on and valid(S.six) and valid(S.mono)) then return end
   if MS and MS.state then return end   -- Моно сам в поддержке — курок для его подсадки
-  if HT and HT.state then return end   -- v7.67: у люка подсадку ведёт hatchPlayersTick
+  if HT and (HT.state or HT.sh) then return end   -- v7.67/v7.75: у люка подсадку ведёт hatchPlayersTick; вис — только за ноги
   local busy = false
   pcall(function() if S.six.CharacterMovement.MovementMode ~= 1 then busy = true end end)
   for _, n in ipairs({ "PlayerPickupInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface" }) do

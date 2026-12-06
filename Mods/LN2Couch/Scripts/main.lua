@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.22"
+local VERSION = "v7.23"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13881,22 +13881,31 @@ end
 -- не начинается, пока игрок не добежал (никаких «сдались за 20 с»); нет — точка не Шестой; неизвестная — сюжет.
 -- Таблица — sp_categories.txt (собрана по всем уровням из пака, tools/pak/spcat.py), правки — sp_overrides.txt.
 SPCAT = SPCAT or { t = nil }
+-- v7.23: категория — по ОБЩИМ ПРИЗНАКАМ живой точки (работает и для точек, которых нет в данных: другая версия игры),
+-- поверх — ручные исключения sp_overrides.txt (35 точек, где признаки ошибаются; решены по смыслу сцены).
+-- sp_categories.txt — только данные цепочек (следующая точка). Признаки (проверены на всех 486 точках Шестой):
+-- нет шагов → путь; DespawnSelf / InteractiveState / Item / Puzzle → сюжет; ожидание → декор; AnimState к персонажу или
+-- по умолчанию → декор, особое → сюжет; анимация, которая сама двигает Шестую (RootMotion*) → сюжет, на месте → декор;
+-- точка — сюжет, если хоть один шаг сюжет.
 function spCatLoad()
-  SPCAT.t = {}
+  SPCAT.t, SPCAT.ov, SPCAT.memo = {}, {}, {}
   for _, fn in ipairs({ "sp_categories.txt", "sp_overrides.txt" }) do
     local f = io.open(DIR .. fn, "r")
     if f then
       for line in f:lines() do
         if not line:find("^#") then
           local k, c, why, nx = line:match("^([^\t]+)\t([^\t]+)\t?([^\t]*)\t?([^\t]*)")
-          if k and c then SPCAT.t[k] = { cat = c, why = why, next = (nx ~= "" and nx) or (SPCAT.t[k] and SPCAT.t[k].next) } end
+          if k and c then
+            if fn == "sp_overrides.txt" then SPCAT.ov[k] = { cat = c, why = why }
+            else SPCAT.t[k] = { cat = c, why = why, next = (nx ~= "" and nx) or nil } end
+          end
         end
       end
       f:close()
     end
   end
-  local n = 0; for _ in pairs(SPCAT.t) do n = n + 1 end
-  log("категории умных точек: %d", n)
+  local n, m = 0, 0; for _ in pairs(SPCAT.t) do n = n + 1 end; for _ in pairs(SPCAT.ov) do m = m + 1 end
+  log("умные точки: данные цепочек %d, исключений %d", n, m)
 end
 -- «уровень:точка» по живой точке (компонент SmartPoint)
 function spKey(sp)
@@ -13906,12 +13915,76 @@ function spKey(sp)
   if not (lvl and act) then return nil, fn end
   return lvl .. ":" .. act, fn
 end
+-- имена значений перечисления EMovementRestriction (по отражению; запасной порядок — из заметок: 1 нет движения, 3 только из анимации)
+function spMoveNames()
+  if SPCAT.mr then return SPCAT.mr end
+  local mr = {}
+  pcall(function()
+    local en = StaticFindObject("/Script/Helios.EMovementRestriction")
+    if valid(en) then en:ForEachName(function(n, v) mr[tonumber(v) or v] = tostring(n:ToString()):gsub("^.*::", "") end) end
+  end)
+  if not next(mr) then mr = { [0] = "PhysicalMovement", [1] = "NoMovement", [2] = "RootMotionWithPhysics", [3] = "RootMotionOnly" } end
+  SPCAT.mr = mr
+  return mr
+end
+function spStepGeneral(m)
+  local c = cname(m)
+  if c == "DespawnSelf_C" or c == "AIScriptedInteractiveStateOrder" or c == "AIScriptedItemOrder" or c == "AIScriptedPuzzleOrder" then return "сюжет", c end
+  if c == "AIScriptedWaitOrder" then return "декор", "ожидание" end
+  if c == "AIScriptedAnimStateOrder" then
+    local tp, ta = 0, nil
+    pcall(function() tp = tonumber(m.TowardsPawnType) or 0 end); pcall(function() ta = m.towardsActor end)
+    if tp ~= 0 or valid(ta) then return "декор", "жест к персонажу" end
+    local st = "?"; pcall(function() st = spdbStr(m.AnimationState) end)
+    if not st:find("[%w_]+=[%w_]") or st:find("=None") then return "декор", "состояние по умолчанию" end
+    return "сюжет", "особое состояние " .. st
+  end
+  if c == "AIScriptedAnimOrder" then
+    local rm = nil; pcall(function() rm = m.RootMotion end)
+    local nm = spMoveNames()[tonumber(rm) or -1] or tostring(rm)
+    -- v7.23: двигает ли анимация САМА — нужны оба условия: приказ разрешает движение из анимации и у самой анимации
+    -- включено корневое движение (bEnableRootMotion). Только по приказу — 35 ошибок из 486, с флагом анимации — 21.
+    if tostring(nm):find("RootMotion") then
+      local own = false
+      for _, a in ipairs({ (function() local x = nil; pcall(function() x = m.Animation end); return x end)(),
+                           (function() local x = nil; pcall(function() x = m.Transitions.EnterAnimation end); return x end)(),
+                           (function() local x = nil; pcall(function() x = m.Transitions.ExitAnimation end); return x end)() }) do
+        if valid(a) then local r = false; pcall(function() r = a.bEnableRootMotion end); if r == true then own = true end end
+      end
+      if own then return "сюжет", "анимация сама двигает" end
+      return "декор", "на месте (движение разрешено, но у анимации его нет)"
+    end
+    return "декор", "на месте"
+  end
+  return "сюжет", "класс " .. c
+end
+function spGeneral(sp)
+  local entries = {}; pcall(function() entries = spdbArr(sp.mOrders) end)
+  if #entries == 0 then return "путь", "шагов нет" end
+  local cat, why = "декор", {}
+  for _, e in ipairs(entries) do
+    local m = nil; pcall(function() m = e.mOrder end)
+    if valid(m) then
+      local c, w = spStepGeneral(m)
+      why[#why + 1] = w
+      if c == "сюжет" then cat = "сюжет" end
+    end
+  end
+  return cat, table.concat(why, ", ")
+end
 function spCat(sp)
   if not SPCAT.t then spCatLoad() end
   local k = spKey(sp)
-  local e = k and SPCAT.t[k]
-  if not e then return "сюжет", "нет в таблице (" .. tostring(k) .. ")", k end
-  return e.cat, e.why, k, e.next
+  local data = k and SPCAT.t[k]
+  local ov = k and SPCAT.ov[k]
+  if ov then return ov.cat, "исключение: " .. ov.why, k, data and data.next end
+  local memo = k and SPCAT.memo[k]
+  if not memo then
+    local c, w = spGeneral(sp)
+    memo = { c, "признаки: " .. w }
+    if k then SPCAT.memo[k] = memo end
+  end
+  return memo[1], memo[2], k, data and data.next
 end
 function spFree(c) return c == "декор" or c == "путь" end
 -- точка по пути актёра (из таблицы): актёр SP_* → его компонент

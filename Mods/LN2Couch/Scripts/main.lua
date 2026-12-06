@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.13"
+local VERSION = "v8.14"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17662,6 +17662,16 @@ end
 function ensureMonoListener(why)
   if not valid(S.pc1) then return end
   if monoHasListener() then return end
+  -- v8.14: ПРИЧИНА «у Моно нет звука» в режиме «Шестая — второй игрок» (журнал v8.13 01:32:04): Wwise отдаёт
+  -- единственного слушателя по умолчанию камере ПОСЛЕДНЕГО созданного игрока — второго (DefaultListener на
+  -- CameraManager игрока с ControllerId 1). При клоне это правил p1Listener («герой игрока 2 взят», v6.00) в пути
+  -- взятия тела клона; у Шестой-игрока этого пути нет. Вспомогательная камера слушателя не получает («слушатели на ней:
+  -- НЕТ»). Поэтому сначала — тот же p1Listener (RegisterDefaultListener на камеру игрока 1), не чаще раза в 5 с
+  if S.frames - (LSN.p1At or -1000) > 150 then
+    LSN.p1At = S.frames
+    pcall(p1Listener, "у Моно нет слушателя: " .. tostring(why))
+    if monoHasListener() then return end
+  end
   if helperAlive() then return end   -- камера есть (слушателя на ней нет) — вторую не плодим
   local cm = nil; pcall(function() cm = S.pc1.PlayerCameraManager end)
   if not valid(cm) then return end
@@ -20842,6 +20852,7 @@ function sixPlayerTakeCore(c, six)
   pcall(function() c:UnPossess() end)
   local okP = pcall(function() c:Possess(six) end)
   pcall(function() c:SetActorTickEnabled(true) end); EP.tickOff = nil
+  pcall(p1Listener, "Шестая взята вторым игроком")   -- v8.14: как при клоне («герой игрока 2 взят»)
   -- v7.70: ЛИШНЕЕ ТЕЛО ВТОРОГО ИГРОКА — УДАЛИТЬ. Его создаёт движок (GameModeBase.SpawnDefaultPawnFor) каждому
   -- подключённому игроку; второго игрока подключает мод ещё в меню (EARLY_P2, с v5.92 — для клона: тело и было
   -- клоном). В режиме «Шестая — второй игрок» нужен только контроллер; тело прятали, и у точки сохранения в хижине

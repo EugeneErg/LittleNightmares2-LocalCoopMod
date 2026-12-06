@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.68"
+local VERSION = "v7.69"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8224,7 +8224,14 @@ function htHangPoint()
   local hc, loc, ext = nil, nil, nil
   pcall(function() hc = hatch.SKM_HangingHandle end)
   pcall(function() loc = hc:K2_GetComponentLocation() end)
-  pcall(function() local b = hc.Bounds; ext = { o = b.Origin, e = b.BoxExtent } end)
+  -- v7.69: поле Bounds в UE4SS не отражено (TrivialObject) — границы через KismetSystemLibrary.GetComponentBounds
+  pcall(function()
+    local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    local o2, e2, r2 = {}, {}, {}
+    ksl:GetComponentBounds(hc, o2, e2, r2)
+    if type(o2.Z) == "number" and type(e2.Z) == "number" then ext = { o = { X = o2.X, Y = o2.Y, Z = o2.Z }, e = { X = e2.X, Y = e2.Y, Z = e2.Z } } end
+  end)
+  if type(loc and loc.Z) ~= "number" then return nil end
   local spot, yaw = nil, 0
   pcall(function() spot = HT.sp:K2_GetComponentLocation(); yaw = HT.sp:K2_GetComponentRotation().Yaw end)
   if not (loc and spot) then return nil end
@@ -20638,7 +20645,10 @@ function earlyTick()
       local ready = AV and AV.state == "on" and valid(AV.pawn) and addrOf(AV.pawn) == addrOf(p)
       if ready then EP.readyAt = EP.readyAt or S.frames else EP.readyAt = nil end
       local late = S.frames - (EP.hidAt or S.frames) > 1800
-      if (EP.readyAt and S.frames - EP.readyAt >= 6) or late then
+      -- v7.69: в режиме «Шестая — второй игрок» свой герой второго игрока не нужен никогда — не показывать (журнал
+      -- 20:48:35: «героя показал (60 с прошло)» — второй невидимый Моно у места Моно становился видимым)
+      if SIX_PLAYER then EP.hidPawn, EP.readyAt = nil, nil
+      elseif (EP.readyAt and S.frames - EP.readyAt >= 6) or late then
         pcall(function() p:SetActorHiddenInGame(false) end)
         log("второй игрок: героя показал (%s)", late and "60 с прошло" or "он клон Шестой и на месте")
         EP.hidPawn, EP.readyAt = nil, nil

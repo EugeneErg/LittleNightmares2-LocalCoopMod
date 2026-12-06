@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.04"
+local VERSION = "v7.05"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18515,9 +18515,14 @@ function sixPlayerTick()
   local need = nil; pcall(function() need = sixNeeded() end)
   -- из причин «нужна» — только сюжетные (приказ сценария, особая подсадка, сцена у точки); остальные — про клона
   if need and not (need:find("^приказ") or need:find("^особая подсадка") or need:find("^сцена у точки")) then need = nil end
+  -- v7.05: решение «бежит игрок 2» — по самому приказу (ORDR.cur), а не по причине «нужна»: журнал 11:41 —
+  -- SP_SixPeekCorner считался «справятся игроки» (sixNeeded молчит), а держал её sixBusyNow («приказ …»)
   local runs = false
-  if need and need:find("^приказ") then local ok, r = pcall(ordPlayerRuns); runs = ok and r == true end
-  if runs then need = nil end
+  if ORDR and ORDR.cur then local ok, r = pcall(ordPlayerRuns); runs = ok and r == true end
+  if runs and need and need:find("^приказ") then need = nil end
+  -- «иди к точке» в режиме Шестой-игрока выполняет только она сама: не бежит игрок — значит ИИ (у цели / сдались /
+  -- в списке), даже если старое правило клона считало «справятся игроки»
+  if not runs and not need and ORDR and ORDR.cur and ORDR.cur.cls == "AIScriptedSmartPointOrder" then need = "приказ у точки — доигрывает ИИ" end
   if SIXP.on then
     local cur = nil; pcall(function() cur = six.Controller end)
     if need then sixPlayerRelease("сюжету нужна она: " .. tostring(need)); SIXP.waitWhy = need; return end

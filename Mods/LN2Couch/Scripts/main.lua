@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.98"
+local VERSION = "v7.99"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3047,10 +3047,53 @@ function pullDetachDiagHook()
   end)
   log("отрыв (разбор): перехваты набора умений / анимации — %s / %s", tostring(ok1), tostring(ok2))
 end
+-- v7.99: ОТРЫВ У ШЕСТОЙ-ИГРОКА — КАК У МОНО. Разбор v7.98 (23:44:09): BP_GrannyPullCrank положил Шестой набор умений
+-- отрыва на 17,21 с и анимацию — по её типу (EPawnType 2) из PawnDetachAnimsDefault: ANIM_Six_GrannyArm_CoopPull
+-- (17,2 с — долгая сцена ИИ-Шестой «тянем вместе»), а Моно (тип 1) — ANIM_Player_GrannyArm_CoopPull (7,0 с). Отрыв дан
+-- один раз (не дважды — подозрение v7.98 неверно). Мост bk8: значения TMap этих полей пишутся (ForEach → val:set).
+-- Пока Шестую ведёт игрок 2 и она тянет предмет с такими картами, у предмета её строка = строка Моно; вернуть, когда
+-- она отпустила и прошло 1 с (анимация уже выбрана)
+PDA = PDA or { saved = nil }
+function sixPullDetachTick()
+  local held = nil
+  if SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
+    pcall(function() local di = S.six.PlayerDragInterface; if (di.mGrabbingState or 0) > 0 then local h = di.mGrabbedGrabHelper; if valid(h) then held = h:GetOwner() end end end)
+  end
+  if valid(held) then
+    PDA.relAt = nil
+    if PDA.saved and addrOf(PDA.saved.obj) == addrOf(held) then return end
+    if PDA.none == addrOf(held) then return end
+    local saved = { obj = held, maps = {} }
+    for _, mn in ipairs({ "PawnDetachAnimsOverride", "PawnDetachAnimsDefault" }) do
+      pcall(function()
+        local m = held[mn]
+        local boy, sixOrig = nil, nil
+        m:ForEach(function(k, val) local kk = k:get(); if kk == 1 then boy = val:get() elseif kk == 2 then sixOrig = val:get() end end)
+        if valid(boy) and valid(sixOrig) and addrOf(boy) ~= addrOf(sixOrig) then
+          m:ForEach(function(k, val) if k:get() == 2 then val:set(boy) end end)
+          saved.maps[#saved.maps + 1] = { mn = mn, orig = sixOrig }
+          log("отрыв: %s — Шестая-игрок тянет, её отрыв как у Моно (%s: %s → %s)", cname(held), mn, sixOrig:GetFName():ToString(), boy:GetFName():ToString())
+        end
+      end)
+    end
+    if #saved.maps > 0 then PDA.saved = saved else PDA.none = addrOf(held) end
+    return
+  end
+  if not PDA.saved then return end
+  PDA.relAt = PDA.relAt or S.frames
+  if S.frames - PDA.relAt < 30 and valid(PDA.saved.obj) then return end
+  local sv = PDA.saved; PDA.saved, PDA.relAt = nil, nil
+  if not valid(sv.obj) then return end
+  for _, e in ipairs(sv.maps) do
+    pcall(function() sv.obj[e.mn]:ForEach(function(k, val) if k:get() == 2 then val:set(e.orig) end end) end)
+  end
+  log("отрыв: %s — строку Шестой в картах отрыва вернул", cname(sv.obj))
+end
 function curtainTick()
   pcall(gameStateLog)
   pcall(p1PawnWatch)
   pcall(pullDetachDiagHook)
+  pcall(sixPullDetachTick)
   -- v7.98 (разбор): переходы хвата Шестой (тянуть/держать) и её состояние анимации — чтобы видеть, сколько она «отрывает»
   pcall(function()
     if not (SIX_PLAYER and valid(S.six)) then return end

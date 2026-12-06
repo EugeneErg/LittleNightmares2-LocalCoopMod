@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.55"
+local VERSION = "v7.56"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -7859,6 +7859,8 @@ end
 -- настоящая Шестая: клону на время подбегания и броска выключаем ввод (как
 -- стик в режиме, где игрок 2 вёл Шестую), потом возвращаем
 local function msPartner()
+  -- v7.56: Шестая игрока 2 — напарник со своим контроллером (подсадка/поддержка, как у клона)
+  if SIXP and SIXP.on and valid(S.six) then return S.six, SIXP.pc end
   if AV and AV.state == "on" and valid(AV.pawn) then
     if AV.sixOut then return nil, nil end   -- Шестая на сцене под ИИ — не сейчас
     return AV.pawn, AV.pc
@@ -8461,8 +8463,10 @@ local function dragOwner(hero)
   return valid(o) and o or nil
 end
 function dragDynTick()
-  if not (valid(S.mono) and valid(AV.pawn)) then return end
-  local om, oc = dragOwner(S.mono), dragOwner(AV.pawn)
+  -- v7.56: герой игрока 2 — клон или Шестая игрока 2 (P2PAWN), а не только клон
+  local p2 = P2PAWN()
+  if not (valid(S.mono) and valid(p2)) then return end
+  local om, oc = dragOwner(S.mono), dragOwner(p2)
   -- (ipairs({ om, oc }) обрывался на пустом om: если Моно не тянет, ящик
   -- клона не проверялся вовсе — v3.64/v3.65 так и не сработали)
   local list = {}
@@ -21406,6 +21410,18 @@ local function Tick()
       -- игры «напарник», и в одиночку он тащил ящик с силой Шестой (0.2)
       if S.frames % 5 == 0 then pcall(dragDynTick); DRAGM.on = true end
       if S.frames % 10 == 0 then pcall(dragRecon) end
+    elseif SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
+      -- v7.56: ШЕСТАЯ ИГРОКА 2 — те же системы «на двоих», что у клона: подсадка/поддержка Моно, ловля, тяжёлые ящики
+      -- только вдвоём. Раньше этот режим попадал в ветку «до клона» (P2early), где только экран: Шестая одна тянула
+      -- чемодан, подсадки не было. Экран — как там
+      SPT("такт: экран (Шестая игрока 2)")
+      pcall(splitTick)
+      if S.frames % 10 == 0 then local p = false; pcall(function() p = UEHelpers.GetGameplayStatics():IsGamePaused(S.pc1) end); S.paused = p end
+      if not S.paused then
+        local okm, em = pcall(monoSupportTick); if not okm and not S.msErr then S.msErr = true; log("Моно в поддержке: ошибка %s", tostring(em)) end
+        local okc, ec = pcall(monoCatchTick); if not okc and not S.mcErr then S.mcErr = true; log("Моно ловит: ошибка %s", tostring(ec)) end
+      end
+      if S.frames % 5 == 0 then pcall(dragDynTick); DRAGM.on = true end
     elseif P2early() then
       -- v6.62: кооператив включён, клон ещё не встал (Шестая спит) — экран уже делится, второй вид на Шестой
       SPT("такт: экран (до клона)")

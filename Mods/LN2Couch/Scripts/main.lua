@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.86"
+local VERSION = "v7.87"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8428,7 +8428,9 @@ function hatchPlayersTick()
         -- запас 50 см
         local hz = HT.hpZ or (HT.L.Z + 150)
         pcall(function() hz = HT.hp:K2_GetActorLocation().Z end)
-        local rise = math.max(150, hz - 100 - cl.Z + 50)
+        -- v7.87: журнал 22:44 — точка виса на 269 см выше центра, бросок 219 см — не хватались. Бросаем так, чтобы
+        -- центр героя прошёл саму точку (+20 см): руки гарантированно у ручки
+        local rise = math.max(150, hz - cl.Z + 20)
         local vz = math.sqrt(2 * 980 * rise)
         local tap = vz / 980
         local tx, ty = HT.L.X + HT.D.X * 25, HT.L.Y + HT.D.Y * 25

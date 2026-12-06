@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.94"
+local VERSION = "v7.95"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -20910,8 +20910,23 @@ pcall(function()
       tmpl.SkeletalMesh = look.mesh
       log("второй игрок: игра создаёт ему героя — сетка Шестой с рождения")
     end)
-  end, function()
+  end, function(ctx, ctl)
     pcall(function() if EP.tmpl and EP.old ~= nil then EP.tmpl.SkeletalMesh = EP.old; EP.tmpl, EP.old = nil, nil end end)
+    -- v7.95: Моно — под сторожа пола СРАЗУ, в том же кадре, где игра его создала (ещё без контроллера). Журналы
+    -- 23:03/23:08/23:14/23:21 (точка «Чердак»): у игрока 1 героя нет уже через 0,1 с после SpawnDefaultPawnFor, а герой
+    -- игрока 2 (его мод держит с рождения) жив. Следующий такт мода — через ~1 с (рывок загрузки): за это время Моно падал
+    -- без пола и пропадал за границей мира (без DeathSystem.Kill — как в v6.75). Сторож отключает ему тяжесть и такт движения
+    pcall(function()
+      local id = 0; pcall(function() id = ctl:get().Player.ControllerId or 0 end)
+      if id ~= 0 then return end
+      local np = nil
+      for _, a in ipairs(FindAllOf("BP_PlayerPawn_C") or {}) do
+        pcall(function() if valid(a) and not valid(a.Controller) and a ~= EP.hidPawn then np = a end end)
+      end
+      if not valid(np) then log("появление: после SpawnDefaultPawnFor игрока 1 — нового Моно без контроллера не вижу"); return end
+      heroSpawnGuard(HSG.mono, np, "Моно")
+      log("появление: Моно (%s) взят сторожем пола сразу при создании", np:GetFName():ToString())
+    end)
   end)
 end)
 function posTick()

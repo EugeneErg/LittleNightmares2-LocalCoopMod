@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.95"
+local VERSION = "v7.96"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2982,6 +2982,22 @@ pcall(preSpawnHook)
 -- (состояние 6) у игрока 1 нет пешки 6 с подряд (перезапуск после смерти идёт быстрее) → RestartPlayer
 P1W = P1W or {}
 function p1PawnWatch()
+  if P1W.cdoCM and S.frames - (P1W.cdoAt or 0) >= 2 then
+    local cm = P1W.cdoCM; P1W.cdoCM = nil
+    pcall(function() cm.GravityScale = P1W.cdoG or 1.0 end)
+    local t = {}
+    for _, a in ipairs(FindAllOf("BP_PlayerPawn_C") or {}) do
+      pcall(function()
+        if not valid(a) then return end
+        local id = -1; pcall(function() id = a.Controller.Player.ControllerId end)
+        local l = a:K2_GetActorLocation(); local g = -1; pcall(function() g = a.CharacterMovement.GravityScale end)
+        t[#t + 1] = string.format("%s игрок %d (%.0f,%.0f,%.0f) тяжесть %.1f", a:GetFName():ToString(), id + 1, l.X, l.Y, l.Z, g)
+        if id == 0 or id == -1 then heroSpawnGuard(HSG.mono, a, "Моно")
+        elseif g == 0 then a.CharacterMovement.GravityScale = P1W.cdoG or 1.0 end
+      end)
+    end
+    log("появление (разбор): тяжесть образца героя вернул (%s); герои: %s", tostring(P1W.cdoG), #t > 0 and table.concat(t, "; ") or "нет ни одного")
+  end
   if CURT.gstate ~= 6 then P1W.since = nil; return end
   if S.frames % 10 ~= 3 then return end
   local pc1 = nil
@@ -20897,6 +20913,14 @@ pcall(function()
       if not EARLY_P2 then return end
       local id = 0; pcall(function() id = ctl:get().Player.ControllerId or 0 end)
       if id == 0 then pcall(preSpawnCurrent, "появление Моно (SpawnDefaultPawnFor)") end   -- v6.60
+      -- v7.96: тяжесть 0 в образце класса героя на время создания: новый Моно не может упасть, пока мод его не увидел
+      -- (такт мода после создания — через 0,1–1 с, рывок загрузки). Вернёт p1PawnWatch через 2 такта
+      if id == 0 then
+        pcall(function()
+          local cm = StaticFindObject("/Game/Characters/Player/BP_PlayerPawn.BP_PlayerPawn_C"):GetCDO().CharacterMovement
+          if valid(cm) and not P1W.cdoCM then P1W.cdoG = cm.GravityScale; cm.GravityScale = 0; P1W.cdoCM = cm; P1W.cdoAt = S.frames end
+        end)
+      end
       if id ~= P2_PAD then return end
       -- v5.98: такт контроллера игрока 2 — выключен, пока мод не возьмёт его героя
       pcall(function() UEHelpers.GetGameMapsSettings().bUseSplitscreen = false end)
@@ -20912,21 +20936,7 @@ pcall(function()
     end)
   end, function(ctx, ctl)
     pcall(function() if EP.tmpl and EP.old ~= nil then EP.tmpl.SkeletalMesh = EP.old; EP.tmpl, EP.old = nil, nil end end)
-    -- v7.95: Моно — под сторожа пола СРАЗУ, в том же кадре, где игра его создала (ещё без контроллера). Журналы
-    -- 23:03/23:08/23:14/23:21 (точка «Чердак»): у игрока 1 героя нет уже через 0,1 с после SpawnDefaultPawnFor, а герой
-    -- игрока 2 (его мод держит с рождения) жив. Следующий такт мода — через ~1 с (рывок загрузки): за это время Моно падал
-    -- без пола и пропадал за границей мира (без DeathSystem.Kill — как в v6.75). Сторож отключает ему тяжесть и такт движения
-    pcall(function()
-      local id = 0; pcall(function() id = ctl:get().Player.ControllerId or 0 end)
-      if id ~= 0 then return end
-      local np = nil
-      for _, a in ipairs(FindAllOf("BP_PlayerPawn_C") or {}) do
-        pcall(function() if valid(a) and not valid(a.Controller) and a ~= EP.hidPawn then np = a end end)
-      end
-      if not valid(np) then log("появление: после SpawnDefaultPawnFor игрока 1 — нового Моно без контроллера не вижу"); return end
-      heroSpawnGuard(HSG.mono, np, "Моно")
-      log("появление: Моно (%s) взят сторожем пола сразу при создании", np:GetFName():ToString())
-    end)
+    -- (v7.95 пробовал здесь взять Моно сторожем — журнал 23:26: «после вызова» у SpawnDefaultPawnFor не пришло ни разу)
   end)
 end)
 function posTick()

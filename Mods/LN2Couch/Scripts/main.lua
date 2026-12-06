@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.02"
+local VERSION = "v7.03"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13499,6 +13499,73 @@ function orderNeedsSix(cls, full)
   for _, w in ipairs(NEED_EXCEPT) do if full and full:find(w) then return false end end
   return true
 end
+-- v7.03: РАЗВЕДКА ПРИКАЗОВ (план «игрок 2 бежит к цели приказа сам, ИИ доигрывает последний шаг»).
+-- Для каждого нового приказа Шестой: класс, все поля (recon_orders3.txt) и кандидаты в цель — поля-объекты, у которых
+-- есть место в мире (актёр или компонент), с расстоянием до Шестой. Когда приказ кончился — где Шестая относительно
+-- каждого кандидата (кто цель — тот, у кого она оказалась). Только чтение; каждый подобъект — после valid()
+ORDR = ORDR or { n = 0 }
+function ordrLoc(v)
+  if not valid(v) then return nil end
+  local l = nil
+  pcall(function() local x = v:K2_GetActorLocation(); if x and x.X then l = { x = x.X, y = x.Y, z = x.Z } end end)
+  if not l then pcall(function() local x = v:K2_GetComponentLocation(); if x and x.X then l = { x = x.X, y = x.Y, z = x.Z } end end) end
+  return l
+end
+function ordrStart(o, cls)
+  ORDR.n = ORDR.n + 1
+  local sl = ordrLoc(S.six)
+  local cands, f = {}, io.open(DIR .. "recon_orders3.txt", ORDR.n == 1 and "w" or "a")
+  if f then f:write(string.format("== приказ %d: %s  %s\n", ORDR.n, cls, (pcall(function() return o:GetFullName() end)) and o:GetFullName() or "?")) end
+  local c = nil; pcall(function() c = o:GetClass() end)
+  local depth = 0
+  while valid(c) and depth < 6 do
+    local cn = "?"; pcall(function() cn = c:GetFName():ToString() end)
+    if cn == "Object" then break end
+    if f then f:write("  [" .. cn .. "]\n") end
+    pcall(function() c:ForEachProperty(function(pr)
+      local pn = pr:GetFName():ToString(); local pt = "?"; pcall(function() pt = pr:GetClass():GetFName():ToString() end)
+      local vs = ""
+      pcall(function()
+        local v = o[pn]
+        if type(v) == "userdata" then
+          if pt == "ObjectProperty" or pt == "WeakObjectProperty" or pt == "SoftObjectProperty" then
+            if valid(v) then
+              vs = v:GetFullName()
+              local l = ordrLoc(v)
+              if l then
+                local d = sl and math.sqrt((l.x - sl.x)^2 + (l.y - sl.y)^2 + (l.z - sl.z)^2) or -1
+                vs = vs .. string.format("  @(%.0f,%.0f,%.0f) до Шестой %.0f см", l.x, l.y, l.z, d)
+                cands[#cands + 1] = { name = pn, obj = v, loc = l, d = d }
+              end
+            else vs = "nil" end
+          else
+            local parts = {}
+            for _, k in ipairs({ "X", "Y", "Z" }) do local ok2, x = pcall(function() return v[k] end); if ok2 and type(x) == "number" then parts[#parts + 1] = k .. "=" .. string.format("%.1f", x) end end
+            vs = #parts > 0 and table.concat(parts, " ") or "(структура)"
+          end
+        else vs = tostring(v) end
+      end)
+      if f then f:write(string.format("    %-36s %-18s %s\n", pn, pt, vs)) end
+    end) end)
+    local ok, sup = pcall(function() return c:GetSuperStruct() end); c = ok and sup or nil; depth = depth + 1
+  end
+  if f then f:close() end
+  local t = {}
+  for _, k in ipairs(cands) do t[#t + 1] = string.format("%s %.0f см", k.name, k.d) end
+  ORDR.cur = { n = ORDR.n, cls = cls, cands = cands, at = S.frames }
+  log("приказы (разведка) %d: %s — цели-кандидаты: %s", ORDR.n, cls, #t > 0 and table.concat(t, ", ") or "нет")
+end
+function ordrEnd()
+  local r = ORDR.cur; ORDR.cur = nil
+  if not r then return end
+  local sl = ordrLoc(S.six)
+  local t = {}
+  for _, k in ipairs(r.cands) do
+    local l = ordrLoc(k.obj) or k.loc
+    if sl and l then t[#t + 1] = string.format("%s %.0f см (было %.0f)", k.name, math.sqrt((l.x - sl.x)^2 + (l.y - sl.y)^2 + (l.z - sl.z)^2), k.d) end
+  end
+  log("приказы (разведка) %d кончился через %.1f с: %s — Шестая от кандидатов: %s", r.n, (S.frames - r.at) / 30, r.cls, #t > 0 and table.concat(t, ", ") or "-")
+end
 function sixNeeded()
   local why = nil
   if not STAGE.patDumped then
@@ -13524,7 +13591,7 @@ function sixNeeded()
     cls = cname(o)
     pcall(function() full = o:GetFullName() end)
     local key = tostring(addrOf(o))
-    if STAGE.curOrd ~= key then STAGE.curOrd = key; log("ШЕСТАЯ-ПРИКАЗ: %s — %s%s", cls, tostring(full), orderNeedsSix(cls, full) and " — НУЖНА ОНА" or " — справятся игроки") end
+    if STAGE.curOrd ~= key then STAGE.curOrd = key; log("ШЕСТАЯ-ПРИКАЗ: %s — %s%s", cls, tostring(full), orderNeedsSix(cls, full) and " — НУЖНА ОНА" or " — справятся игроки"); pcall(ordrEnd); pcall(ordrStart, o, cls) end
     -- приказ, созданный на ходу (реакция), — выполняет прямо за кулисами, не отцепляясь
     -- v3.30: приказы «идти» (в умную точку, в место) она выполняет сама,
     -- невидимо и отцепившись — даже созданные на ходу: сцена с хулиганами
@@ -13578,7 +13645,7 @@ function sixNeeded()
     -- v4.17: приказ от особого места подсадки (его умная точка) — только ИИ, на сцене
     if not why and orderFromSpecial(o, full) then why = "особая подсадка: приказ места (" .. cls .. ")" end
   else
-    if STAGE.curOrd then STAGE.curOrd = nil; log("ШЕСТАЯ-ПРИКАЗ: нет") end
+    if STAGE.curOrd then STAGE.curOrd = nil; log("ШЕСТАЯ-ПРИКАЗ: нет"); pcall(ordrEnd) end
     -- v3.35: приказ «в точку» кончился — 3 с не возвращаем её к клону: сцена
     -- может начаться следом (v3.34: встала в SP_SixGetsTaken, приказ
     -- кончился, мод тут же вернул её к клону, и ролик начался без неё)

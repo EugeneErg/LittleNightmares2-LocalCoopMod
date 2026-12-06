@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v7.28"
+local VERSION = "v7.29"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2833,6 +2833,17 @@ function preSpawnHook()
       PRESP.spawnAI = (PRESP.spawnAI or 0) + 1
       log("появление: спаунер Шестой %s создаёт её", sp:GetFName():ToString())
       preSpawnCurrent("перед созданием Шестой")
+      -- v7.29: посреди уровня, Шестая у игрока 2 — новая появится на её месте (без переноса)
+      if COOP_NO_TELEPORT and SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
+        pcall(function()
+          local l = S.six:K2_GetActorLocation(); local r = S.six:K2_GetActorRotation()
+          local sl = sp:K2_GetActorLocation()
+          local d = math.sqrt((l.X - sl.X)^2 + (l.Y - sl.Y)^2 + (l.Z - sl.Z)^2)
+          pcall(function() sp.RootComponent:SetMobility(2) end)
+          sp:K2_TeleportTo({ X = l.X, Y = l.Y, Z = l.Z }, { Pitch = 0, Yaw = r.Yaw, Roll = 0 })
+          log("появление: кооператив — спаунер %s перенесён на место Шестой игрока 2 (было %.0f см): без переноса героя", sp:GetFName():ToString(), d)
+        end)
+      end
     end)
   end)
   r[#r + 1] = "SpawnAI " .. (ok2 and "есть" or tostring(e2):sub(1, 80))
@@ -13670,6 +13681,11 @@ end
 ORL = ORL or { cur = nil, hooked = false }
 ORL_ARRIVE = 180
 SP_EXIT_ON = false
+-- v7.29: «Телепортация в кооперативе не нужна» (пользователь). Исчезновение + новая Шестая от спаунера в другом месте —
+-- приём игры для ИИ, который не может идти за Моно (щели «только для Моно»). В кооперативе: точки исчезновения — не
+-- сюжет; спаунер создаёт новую Шестую там, где сейчас Шестая игрока 2 (события спаунера для сценария остаются);
+-- щели BP_SqueezeGap* пропускают и Шестую.
+COOP_NO_TELEPORT = true
 SP_EXIT_SPEED = 250        -- v7.27: шаг-выход отдаётся игроку 2, когда Шестая бежит быстрее этого (см/с)
 ORL_ARRIVE_DESPAWN = 450   -- v7.26: точка исчезновения Шестой — её доигрывает ИИ, если игрок 2 подошёл на 4.5 м
 ORL_GIVEUP_S = nil   -- v7.21: не сдаёмся — сюжет у точки не начинается, пока игрок 2 не добежал сам (решение пользователя)
@@ -13951,6 +13967,7 @@ function spMoveNames()
 end
 function spStepGeneral(m)
   local c = cname(m)
+  if c == "DespawnSelf_C" and COOP_NO_TELEPORT and SIX_PLAYER then return "декор", "исчезновение (в кооперативе не нужно: игрок 2 идёт сам)" end
   if c == "DespawnSelf_C" or c == "AIScriptedInteractiveStateOrder" or c == "AIScriptedItemOrder" or c == "AIScriptedPuzzleOrder" then return "сюжет", c end
   if c == "AIScriptedWaitOrder" then return "декор", "ожидание" end
   if c == "AIScriptedAnimStateOrder" then
@@ -14134,6 +14151,31 @@ function sixPlayerCall(second)
   if valid(anim) and valid(ai) then okA, eA = pcall(function() ai:PlaySlotAnimationAsDynamicMontage(anim, FName("DefaultSlot"), 0.2, 0.25, 1.0, 1, -1.0, 0.0) end) end
   -- голос уже дал sixCall
   log("Шестая-игрок: зов — жеста от sixCall нет, играю %s слотом (%s)%s", nm, side, okA and "" or (" — анимация: " .. tostring(eA)))
+end
+-- v7.29: щели «только для Моно» (BP_SqueezeGap*, поле PawnTypes; знакомство: BP_SqueezeGap3 PawnTypes=2) — в кооперативе
+-- пропускают и Шестую (бит 4 — Шестая, как в фильтрах умных точек)
+SQG = SQG or { seen = {} }
+function squeezeGapTick()
+  if not (COOP_NO_TELEPORT and SIX_PLAYER and S.coop) then return end
+  for _, cn in ipairs({ "BP_SqueezeGap_C", "BP_SqueezeGap_Vent_C", "BP_SqueezeGap_PlayerLosesBullyHead_C" }) do
+    for _, g in ipairs(FindAllOf(cn) or {}) do
+      if valid(g) then
+        local a = addrOf(g)
+        if not SQG.seen[a] then
+          local pt = nil; pcall(function() pt = g.PawnTypes end)
+          pt = tonumber(pt)
+          if pt then
+            if (pt & 4) == 0 then
+              local okW = pcall(function() g.PawnTypes = pt | 4 end)
+              local now = nil; pcall(function() now = g.PawnTypes end)
+              log("щель %s: кто пролезает %d → %s (Шестая тоже)%s", g:GetFName():ToString(), pt, tostring(now), okW and "" or " — не записалось")
+            end
+            SQG.seen[a] = true
+          end
+        end
+      end
+    end
+  end
 end
 function spChainTick()
   if not (SIX_PLAYER and valid(S.six)) or SIXP.on then SPCAT.aiKey = nil; return end
@@ -19363,6 +19405,7 @@ function sixPlayerTick()
   if not SIXP.born[addrOf(six)] then SIXP.born[addrOf(six)] = S.frames end
   pcall(orlHook)
   if not ORL.cur and ORDR and ORDR.cur and valid(ORDR.cur.o) then pcall(orlAdopt, ORDR.cur.o, "ИИ уже исполняет") end
+  if S.frames % 150 == 40 then local okQ, eQ = pcall(squeezeGapTick); if not okQ then log("щели: ошибка %s", tostring(eQ)) end end
   if S.frames % 10 == 3 then local okC, eC = pcall(spChainTick); if not okC then log("цепочка точек: ошибка %s", tostring(eC)) end end
   if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); local rr = ORL.cur; if rr then pcall(orlUnrootAll, rr) end; ORL.cur = nil end end
   pcall(orlWatch)

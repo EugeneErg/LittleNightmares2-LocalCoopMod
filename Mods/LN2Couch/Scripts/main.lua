@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.76"
+local VERSION = "v8.77"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14327,9 +14327,23 @@ function enemyPreferNearTick()
                   for _, pat in ipairs(FindAllOf(cn) or {}) do
                     pcall(function()
                       if not valid(pat) then return end
-                      local ow = pat:GetOuter(); if not valid(ow) or addrOf(ow) ~= addrOf(ctl) then return end
+                      -- v8.77: владелец — по цепочке внешних до 3 уровней (v8.76 сравнивал только прямого — ни разу не совпало)
+                      local mine, chain = false, {}
+                      local ow = pat
+                      for _ = 1, 3 do
+                        local nx = nil; pcall(function() nx = ow:GetOuter() end)
+                        if not valid(nx) then break end
+                        ow = nx; chain[#chain + 1] = cname(ow)
+                        if addrOf(ow) == addrOf(ctl) or addrOf(ow) == addrOf(en) then mine = true; break end
+                      end
                       local q = peekRun({ { pat:GetAddress() + 0x3D8, 4 }, { pat:GetAddress() + 0x32C, 1 } })
                       if not q or q[1] == "ERR" then return end
+                      PREFN.diag = PREFN.diag or {}
+                      local dk = k .. cn
+                      if not PREFN.diag[dk] then PREFN.diag[dk] = true
+                        log("враг %s (разбор): шаблон %s — владельцы [%s] %s, цель шаблона #%d (Моно #%d, Шестая #%d), конец запрошен %d",
+                          cname(en), cn, table.concat(chain, " < "), mine and "его" or "чужой", PK_i32(q[1], 0), rm.i, rs.i, PK_hx2bytes(q[2], 0)) end
+                      if not mine then return end
                       if PK_i32(q[1], 0) == farI and PK_hx2bytes(q[2], 0) == 0 then
                         pat:Terminate(false)
                         PREFN.tmAt = PREFN.tmAt or {}; PREFN.tmAt[k] = S.frames

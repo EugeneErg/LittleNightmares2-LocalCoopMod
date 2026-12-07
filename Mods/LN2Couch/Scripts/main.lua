@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.92"
+local VERSION = "v8.94"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8971,7 +8971,34 @@ function catchTickFor(MC, C, J, p1, pc, CN, JN)
     log(CN .. " в позе ловца (%s: %s)", animName(a), ok and "ok" or "ошибка")
   end
   if MC.state == "ready" then
-    -- Шестая в прыжке долетела до места пойманного
+    -- v8.93: ПРЫЖОК К ЛОВЦУ — для любого прыгающего героя (было только в старом режиме «водитель», v2.08). Журнал v8.92
+    -- 23:24:45: Шестая прыгнула к Моно-ловцу с отрывом 409/303 и не долетела (яма), а игра в таких местах удлиняет прыжок
+    -- игрока (у Моно отрыв ~580; зона BP_PreciseJumpAlignmentBoostVolume). В миг отрыва (режим 1 → 3, вверх > 100), если
+    -- прыгает в сторону ловца (угол до 45°) с 1,5–9 м — полёт до места пойманного (баллистика от его вертикальной скорости)
+    pcall(function()
+      local jm = 0; pcall(function() jm = J.CharacterMovement.MovementMode end)
+      local prev = MC.jmPrev; MC.jmPrev = jm
+      if not (jm == 3 and prev and prev ~= 3) then return end
+      local v = J:GetVelocity()
+      if v.Z < 100 then return end
+      local hv = math.sqrt(v.X * v.X + v.Y * v.Y); if hv < 50 then return end
+      local fx, fy = v.X / hv, v.Y / hv
+      local p = J:K2_GetActorLocation()
+      local tl = { X = MC.loc.X + MC.dir.X * 70, Y = MC.loc.Y + MC.dir.Y * 70, Z = MC.loc.Z - 40 }
+      local dx, dy, dz = tl.X - p.X, tl.Y - p.Y, tl.Z - p.Z
+      local hd = math.sqrt(dx * dx + dy * dy)
+      if hd < 150 or hd > 900 then return end
+      if (dx * fx + dy * fy) / hd < math.cos(math.rad(45)) then return end
+      local g = 980; pcall(function() g = math.abs(J.CharacterMovement:GetGravityZ()) end)
+      local vz0 = math.max(v.Z, 330)
+      local disc = vz0 * vz0 - 2 * g * dz
+      if disc < 0 then return end
+      local tf = (vz0 + math.sqrt(disc)) / g
+      local vh = hd / tf
+      J:LaunchCharacter({ X = dx / hd * vh, Y = dy / hd * vh, Z = vz0 }, true, true)
+      log("  прыжок к ловцу (%s): %.0f см, по высоте %+.0f — %.0f см/с по земле (было %.0f), %.0f вверх (%.2f с)", JN, hd, dz, vh, hv, vz0, tf)
+    end)
+    -- прыгающий в прыжке долетел до места пойманного
     local xl = J:K2_GetActorLocation()
     local mm = 0; pcall(function() mm = J.CharacterMovement.MovementMode end)
     -- v2.08: место пойманного — перед Моно (GetInteractorVectors давало точку за 10 м)
@@ -9106,6 +9133,35 @@ end
 -- места. Шестая-игрок ловила через своего ИИ (v7.57, «поддержка»): ИИ шёл к месту игры, а место выключено сценарием моста
 -- (журнал v8.89/v8.90) — ни позы, ни ловли, Шестая убегала. Теперь Шестая ловит той же функцией, что Моно: курок игрока 2
 SCATCH = SCATCH or { state = nil }
+-- v8.94: ШЕСТАЯ-ИГРОК НЕ ДОЛЖНА «СПАСАТЬСЯ» ИЗ ЯМЫ. Журнал v8.92 23:24:45–47: Шестая сорвалась в яму у моста, и игра
+-- в полёте перенесла её наверх (за 0,4 с «пролёт» 771 см при отрыве 409 см/с — перенос). Сценарий моста
+-- (LVL_1_100_TutorialJumpLong, HackTeleportTarget/GetHeliosPlaypalPawn) спасает напарника-ИИ, а Моно в той же яме гибнет
+-- (23:19:11: DeathSystem.Kill, причина 2, BP_Pitfall_DeathHandler). Пределы падения у обоих одинаковые (мост fh2).
+-- Равноправие: если Шестая игрока 2 падала (вниз быстрее 400 см/с) и за такт оказалась выше на 1 м и дальше 3 м — это
+-- спасение напарника; вместо него — урон «падение», как от смертельного падения (у неё есть обработчик «падение»), и путь
+-- смерти мода. Не во время ловли (мод сам ставит пойманного)
+SFR = SFR or {}
+function sixFallRescueTick()
+  if not (SIXP and SIXP.on and SIX_PLAYER) then SFR.p = nil; return end
+  local six = S.six; if not valid(six) then SFR.p = nil; return end
+  if (MC and MC.state) or (SCATCH and SCATCH.state) or S.msLift or (HT and (HT.state or HT.sh)) then SFR.p = nil; return end
+  local p = six:K2_GetActorLocation()
+  local v = six:GetVelocity()
+  local prev = SFR.p
+  SFR.p = { X = p.X, Y = p.Y, Z = p.Z, vz = v.Z, f = S.frames }
+  if not prev or S.frames - prev.f > 2 then return end
+  if prev.vz > -400 then return end
+  local dh = math.sqrt((p.X - prev.X) ^ 2 + (p.Y - prev.Y) ^ 2)
+  local up = p.Z - prev.Z
+  if up < 100 or (dh < 300 and up < 300) then return end
+  local hd = nil; pcall(function() hd = six.mHealthDamageComponent end)
+  local alive = false; pcall(function() alive = hd:IsAlive() and not hd.mImmuneToDamage end)
+  log("смерть: Шестая падала (%.0f см/с) и перенесена на %.0f см (вверх %+.0f) — спасение напарника игрой; Моно здесь гибнет — урон «падение»%s", prev.vz, dh, up, alive and "" or " (не жива/неуязвима — пропуск)")
+  if not alive then return end
+  local lib = StaticFindObject("/Script/Helios.Default__WorldEventsLibrary")
+  local ok, err = pcall(function() lib:SendDamageEvent(six, six, 1, 2, 100, { X = prev.X, Y = prev.Y, Z = prev.Z }, { X = 0, Y = 0, Z = -1 }) end)
+  if not ok then log("смерть: урон «падение» Шестой — ошибка %s", tostring(err)) end
+end
 function monoCatchTick()
   if not (valid(S.mono) and valid(S.six)) then return end
   local p1 = (PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger")
@@ -24333,6 +24389,7 @@ local function Tick()
       if not S.paused then
         local okm, em = pcall(monoSupportTick); if not okm and not S.msErr then S.msErr = true; log("Моно в поддержке: ошибка %s", tostring(em)) end
         local okc, ec = pcall(monoCatchTick); if not okc and not S.mcErr then S.mcErr = true; log("Моно ловит: ошибка %s", tostring(ec)) end
+        local okr, er = pcall(sixFallRescueTick); if not okr and not S.sfrErr then S.sfrErr = true; log("смерть (спасение из ямы): ошибка %s", tostring(er)) end
       end
       if S.frames % 5 == 0 then pcall(dragDynTick); DRAGM.on = true end
       pcall(sixPlayerCrankDiag)

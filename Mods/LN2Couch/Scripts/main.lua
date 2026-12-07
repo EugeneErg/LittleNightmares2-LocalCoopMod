@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.47"
+local VERSION = "v8.48"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21618,7 +21618,9 @@ function sixPlayerTick()
     -- v7.62: игра убрала второго игрока при перезапуске героев (журнал v7.61 20:00:00) — подключаем заново, не чаще
     -- раза в 10 с, когда Моно на земле и в мире не меню
     SIXP.noPcSince = SIXP.noPcSince or S.frames
-    if S.frames - SIXP.noPcSince > 90 and S.frames - (SIXP.pcMadeAt or -1000) > 300 then
+    -- v8.48: после смерти Шестая 16 с была у ИИ (журнал 05:41:31 смерть → 05:41:47 снова у игрока 2): ждали 3 с без
+    -- второго игрока и не чаще раза в 10 с. Теперь 1 с и раз в 4 с
+    if S.frames - SIXP.noPcSince > 30 and S.frames - (SIXP.pcMadeAt or -1000) > 120 then
       local grounded = false; pcall(function() grounded = S.mono.CharacterMovement.MovementMode == 1 end)
       if grounded then
         SIXP.pcMadeAt = S.frames

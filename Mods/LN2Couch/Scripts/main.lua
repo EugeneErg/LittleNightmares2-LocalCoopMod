@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.66"
+local VERSION = "v8.67"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14123,7 +14123,7 @@ function traceInit()
     { "AimAtActor", "/Script/Helios.FirearmComponent:AimAtActor" },
     { "Shoot", "/Script/Helios.FirearmComponent:Shoot" },
     { "ShootAutoHit", "/Script/Helios.FirearmComponent:ShootAutoHit" },
-    { "PlayerPawn", "/Script/Helios.OverseerBlueprintLibrary:GetHeliosPlayerPawn" },
+    -- v8.67: «кто игрок» убран из следа — 52 тыс. строк за 2 минуты (запись в файл на каждый новый вызов)
   }
   local lines, miss = {}, {}
   for _, e in ipairs(list) do

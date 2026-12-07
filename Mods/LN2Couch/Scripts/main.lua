@@ -23236,8 +23236,48 @@ function streamMgrRecon()
   log("подгрузка: разведка классов записана в stream_log.txt (%d строк)", #out)
 end
 
+-- v8.55: ГЕРОИ, КОТОРЫХ ИГРА УЖЕ УДАЛИЛА. S.mono/S.six/S.ai/S.pc1 обновляются раз в несколько тактов, а при смерти и
+-- возрождении игра удаляет героев (и дважды пересоздаёт) — между обновлениями мод звал методы удалённых: фаталы
+-- UE4SS ProcessEvent+0x45 (05:37:38, 05:45:08, 06:06:19, 06:09:48). Каждый такт — проверка по таблице объектов
+-- движка (адрес + индекс, без чтения самого объекта через IsValid); удалённый — забываем сразу
+HEROREF = HEROREF or {}
+function heroRefsTick()
+  if not (WHO and WHO.uoaAddr) then return end
+  local keys, refs = {}, {}
+  for _, k in ipairs({ "mono", "six", "ai", "pc1" }) do
+    local o = S[k]
+    if o ~= nil then
+      local r = HEROREF[k]
+      if not r or r.o ~= o then r = refOf(o); HEROREF[k] = r end
+      if r and r.i and r.i >= 0 then keys[#keys + 1] = k; refs[#refs + 1] = r
+      else S[k] = nil; HEROREF[k] = nil end
+    else HEROREF[k] = nil end
+  end
+  if #refs == 0 then return end
+  local q = peekRun({ { WHO.uoaAddr + 0x10, 8 }, { WHO.uoaAddr + 0x24, 4 } })
+  if not q or q[1] == "ERR" or q[2] == "ERR" then return end
+  local chunks, num = PK_u64(q[1], 0), PK_i32(q[2], 0)
+  local req = {}
+  for _, r in ipairs(refs) do req[#req + 1] = { chunks + (r.i // 65536) * 8, 8 } end
+  local c = peekRun(req); if not c then return end
+  local req2 = {}
+  for n, r in ipairs(refs) do
+    local ch = (c[n] and c[n] ~= "ERR") and PK_u64(c[n], 0) or 0
+    req2[#req2 + 1] = { ch ~= 0 and (ch + (r.i % 65536) * 0x18) or 0, 12 }
+  end
+  local it = peekRun(req2) or {}
+  for n, r in ipairs(refs) do
+    local ok = r.i < num and it[n] and it[n] ~= "ERR" and PK_u64(it[n], 0) == r.a and (PK_u32(it[n], 8) & 0x30000000) == 0
+    if not ok then
+      local k = keys[n]
+      S[k] = nil; HEROREF[k] = nil
+      if k == "six" then S.sixHD = nil elseif k == "mono" then S.monoHD = nil end
+    end
+  end
+end
 local function Tick()
   S.frames = S.frames + 1
+  pcall(heroRefsTick)
   if S.frames % 15 == 0 then local okB, eB = pcall(bridgeTick); if not okB then log("мост: ошибка %s", tostring(eB)) end end
   -- v7.21: база точек теперь из пака (docs/smartpoints, sp_categories.txt) — сбор в игре выключен (SPDB_ON)
   if SPDB_ON and S.frames % 10 == 5 then local okD, eD = pcall(spdbTick); if not okD then log("база умных точек: ошибка %s", tostring(eD)) end end

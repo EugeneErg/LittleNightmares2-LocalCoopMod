@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.35"
+local VERSION = "v8.36"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21819,7 +21819,14 @@ function chalkSixTick()
   for _, r in pairs(CHALK.recs) do if r.bind and r.playedTo ~= sw:GetAddress() then need = true; break end end
   if need then pcall(chalkPlayAll, sw, "Шестая появилась / новые записи") end
 end
+-- v8.36: ПЕРЕХВАТЫ ПОДПИСОК НА ДОСКУ ВЫКЛЮЧЕНЫ — ФАТАЛ. 04:38:33 (crash93.dmp): UE4SS.dll+0x223AAD, чтение
+-- 0x0000000A0000005A — это FWeakObjectPtr делегата (индекс 0x5A, серия 0xA), прочитанный UE4SS как указатель на объект:
+-- при перехвате UE4SS сам строит Lua-значения всех параметров, в том числе делегата Callback. Падение сразу после
+-- «кооператив включён» при загрузке точки — когда предметы массово подписываются (BindOnValueChanged). Зеркало и так
+-- было только разбором (v8.24). Правило: не перехватывать функции с параметром-делегатом (KNOWLEDGE.md)
+CHALK_HOOKS = false
 function chalkHooksInit()
+  if not CHALK_HOOKS then return end
   if CHALK.hooked then return end
   CHALK.hooked = true
   local r = {}

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.43"
+local VERSION = "v8.44"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -6877,7 +6877,7 @@ local function hpWatch(h, who)
     -- (мост bk70: LocalPlayer id 1 без контроллера). CreatePlayer для геймпада 1 после этого даёт nil — Шестая осталась у ИИ
     -- до конца. Теперь гибель любого героя по здоровью в кооперативе — тот же путь, что Kill
     if prev.al and not al and who == "Шестая" and SIXP and SIXP.on and P2DEATH and not P2DEATH.at then
-      P2DEATH.at = S.frames
+      P2DEATH.at = S.frames; P2DEATH.mono = addrOf(S.mono); P2DEATH.respawns = PRESPN or 0
       log("смерть: погибла Шестая игрока 2 (урон) — возрождение у точки через 2.5 с")
     end
     if prev.al and not al and S.coop and not S.deathTDAt then
@@ -14209,6 +14209,14 @@ function p2DeathTick()
   local pc = nil
   pcall(function() for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do if valid(c) and c.Player.ControllerId == 0 then pc = c end end end)
   if not valid(pc) then log("смерть: контроллера игрока 1 нет — не возрождаю"); return end
+  -- v8.44: игра могла уже сама возродить героев (смертная Шестая, v8.41: её убил удар охотника со сценарием смерти
+  -- BP_Hunter_CloseKill_DeathHandler — игра перезапустила точку в 05:21:26). Второй RespawnPlayer поверх только что
+  -- созданных героев (05:21:28.87) — фатал 05:21:29 (исполнение по адресу 0x3DCCCCCD: вызов у разобранного объекта).
+  -- Возрождаем, только если с момента гибели не было ни одного возрождения и Моно тот же
+  local curMono = nil; pcall(function() curMono = addrOf(pc.Pawn) end)
+  if (PRESPN or 0) ~= (P2DEATH.respawns or 0) or (P2DEATH.mono and curMono ~= P2DEATH.mono) then
+    log("смерть: игра уже возродила героев сама — не возрождаю второй раз"); return
+  end
   local ok, err = pcall(function() StaticFindObject("/Script/Helios.Default__SpawningSystemsLibrary"):RespawnPlayer(pc) end)
   log("смерть: Шестая игрока 2 погибла — возрождение у точки: %s", ok and "запущено" or ("ошибка " .. tostring(err)))
 end
@@ -14294,6 +14302,7 @@ function deathHooksInit()
   -- v5.79: «начать с контрольной точки» (не смерть и не мод) — места как после загрузки
   pcall(function()
     RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
+      PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
       pcall(function()
         local recentKill = S.killAt and S.frames - S.killAt < 900
         if COOPCFG and COOPCFG.coop and not S.modRespawn and not recentKill then
@@ -14323,7 +14332,7 @@ function deathHooksInit()
         -- v8.27: Шестая игрока 2 «бессмертна» (неуязвима, без обработчиков смерти): Kill по ней игра делает, но
         -- никто не умирает и возрождения нет (журнал 03:15:32 — мясник ударил, Шестая стала ИИ и вернулась).
         -- Смерть героя 2 = смерть героя: через 2.5 с (анимация) — возрождение у точки, как после смерти Моно
-        if p2hero then P2DEATH.at = S.frames; log("смерть: погибла Шестая игрока 2 — возрождение у точки через 2.5 с") end
+        if p2hero then P2DEATH.at = S.frames; P2DEATH.mono = addrOf(S.mono); P2DEATH.respawns = PRESPN or 0; log("смерть: погибла Шестая игрока 2 — возрождение у точки через 2.5 с") end
         -- v5.72: смерть героя — следующее появление на местах игры
         if S.coop and ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero or (AV and valid(AV.pawn) and addrOf(p) == addrOf(AV.pawn))) then
           POS.armed = false; POS_LOAD = nil

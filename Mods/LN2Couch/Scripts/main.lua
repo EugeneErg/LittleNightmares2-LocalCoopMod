@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.39"
+local VERSION = "v8.40"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2577,7 +2577,7 @@ function forgetLevelRefs(why)
   if ORDR then ORDR.cur = nil end
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
-  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENSEE then ENSEE.orig = {} end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
+  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENSEE then ENSEE.orig = {}; ENSEE.ta = {} end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
   if P2TRAIT then P2TRAIT.a, P2TRAIT.pp, P2TRAIT.list = nil, nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
@@ -13866,6 +13866,30 @@ function enemySeeSixTick()
     end)
   end
   pcall(enemyIgnoreSixTick, want)
+  -- v8.40: ЦЕЛЬ — ТОЖЕ ПО ТИПУ. Кроме восприятия, у врага есть UTargetAnalyzer: mTargetablePawns — маска 1<<EPawnType
+  -- «по кому можно бить/стрелять» (exe+0x110AC70: bt [анализатор+0x7C], тип героя). В паке: охотник в сарае
+  -- (BP_HunterAIController_Shed) −8185 — Шестая цель; охотник со стрельбой (BP_HunterAIController) −5 = все, КРОМЕ
+  -- Шестой (бит 4). Видел, но целью не делал — «проходит мимо». Пока Шестая у игрока 2: у целей врагов, где Boy (2)
+  -- можно, а Six (4) нельзя, — можно; отдали ИИ — прежняя маска
+  for _, ta in ipairs(FindAllOf("TargetAnalyzer") or {}) do
+    pcall(function()
+      if not valid(ta) then return end
+      local k = addrOf(ta)
+      local m = ta.mTargetablePawns
+      if type(m) ~= "number" then return end
+      ENSEE.ta = ENSEE.ta or {}
+      if want then
+        if not ENSEE.ta[k] and (m & 2) ~= 0 and (m & 4) == 0 then
+          ENSEE.ta[k] = m
+          ta.mTargetablePawns = m | 4
+          local own = "?"; pcall(function() own = cname(ta.mPawnSelf) end)
+          log("враги: %s теперь может целиться и в Шестую (цели %d → %d)", own, m, m | 4)
+        end
+      elseif ENSEE.ta[k] then
+        ta.mTargetablePawns = ENSEE.ta[k]; ENSEE.ta[k] = nil
+      end
+    end)
+  end
 end
 -- v8.29: ВРАГ ВСЁ РАВНО НЕ ЗАМЕЧАЕТ ШЕСТУЮ (маска уже снята). Пробы bk60–bk63: у охотника (Wilderness) зрение
 -- UVisualSensor.mActorsToIgnore = [BP_SixPawn] — игра сама велит врагу не видеть Шестую-компаньона. Нативный список

@@ -7,7 +7,7 @@ UE4SS Lua mod + native helper DLL. Player 2 controls Six on a second gamepad. Wo
 ```
 Mods/LN2Couch/                  ← эту папку целиком копировать в игру
 ├─ Scripts/main.lua             сам мод (Lua, UE4SS)
-├─ native/ln2couch33.dll        родная библиотека (собрана из src/ln2couch.c)
+├─ native/ln2couch34.dll        родная библиотека (собрана из src/ln2couch.c)
 ├─ sp_categories.txt            таблица точек появления Шестой (данные)
 ├─ sp_overrides.txt             ручные исключения к ней
 ├─ enabled.txt                  метка UE4SS «мод включён»
@@ -25,13 +25,13 @@ tools/                          скрипты анализа exe и паков
 
 1. Установить [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) в `…\Little Nightmares II Enhanced\Helios\Binaries\Win64\`.
 2. Скопировать `Mods/LN2Couch` в `…\Helios\Binaries\Win64\ue4ss\Mods\LN2Couch\`
-   (итог: `…\ue4ss\Mods\LN2Couch\Scripts\main.lua` и `…\ue4ss\Mods\LN2Couch\native\ln2couch33.dll`).
+   (итог: `…\ue4ss\Mods\LN2Couch\Scripts\main.lua` и `…\ue4ss\Mods\LN2Couch\native\ln2couch34.dll`).
 3. Подключить два геймпада, запустить игру.
 
 ## Сборка DLL / Build
 
 ```
-x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch33.dll ln2couch.c -Wl,--kill-at
+x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch34.dll ln2couch.c -Wl,--kill-at
 ```
 Готовая DLL уже лежит в `Mods/LN2Couch/native/`.
 

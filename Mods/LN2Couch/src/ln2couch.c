@@ -1791,3 +1791,43 @@ __declspec(dllexport) int ln2_autohit(void *L)
     fprintf(out, "OK поставлено\n"); fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_chalk_target */
+/*
+ * v8.72: what the enemy's PATTERNS see as their target. The close-kill pattern (CloseKillWhenTargetInRange.OnEvaluate)
+ * asks CurrentTarget (exe+0x1164150), which reads the brain's chalkboard: /AI/Has Target (0x145148a10), /AI/Actor
+ * Target (0x145148a40), /AI/Target Distance (0x145148ad0); kill if Has && alive && Distance < 350. The analyzer's own
+ * target (+0x98) may differ from it. This reads those three values with the game's own readers (exe+0x10E3650 bool,
+ * +0x10E39A0 object, +0x10E32C0 float); chalkboard = *(brain + 0x28). Read-only, game thread.
+ *   request native/ct_req.txt "<brain hex> <brain idx>"   response native/ct_out.txt one line
+ */
+typedef void *(*ChRd)(void *chalk, void *out, void *key);
+__declspec(dllexport) int ln2_chalk_target(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/ct_out.txt", "w"); if (!out) return 0;
+    FILE *rq = fopen("ue4ss/Mods/LN2Couch/native/ct_req.txt", "r"); if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned long long b_ = 0; int bi = -1; int n = fscanf(rq, "%llx %d", &b_, &bi); fclose(rq);
+    if (n != 2) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    static const unsigned char S1[16] = {0x48,0x8b,0xc4,0x48,0x89,0x58,0x08,0x48,0x89,0x68,0x18,0x48,0x89,0x70,0x20,0x57};
+    static const unsigned char S2[16] = {0x48,0x8b,0xc4,0x48,0x89,0x58,0x08,0x48,0x89,0x68,0x10,0x48,0x89,0x70,0x20,0x57};
+    static const unsigned char S3[16] = {0x48,0x8b,0xc4,0x48,0x89,0x58,0x18,0x48,0x89,0x68,0x20,0x56,0x48,0x81,0xec,0xe0};
+    if (memcmp(base + 0x10E3650, S1, 16) || memcmp(base + 0x10E39A0, S2, 16) || memcmp(base + 0x10E32C0, S3, 16)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0; }
+    void *brain = (void *)(uintptr_t)b_;
+    if (!g_uoaOk || !uoAlive(brain, bi)) { fprintf(out, "ERR мозг не жив\n"); fclose(out); return 0; }
+    void *chalk = rdp(brain, 0x28);
+    if (!chalk || !readable(chalk, 0x200)) { fprintf(out, "ERR нет доски\n"); fclose(out); return 0; }
+    unsigned char bo[64] = {0}, oo[0x100] = {0}, fo[64] = {0};
+    ((ChRd)(base + 0x10E3650))(chalk, bo, base + 0x5148a10);
+    ((ChRd)(base + 0x10E39A0))(chalk, oo, base + 0x5148a40);
+    ((ChRd)(base + 0x10E32C0))(chalk, fo, base + 0x5148ad0);
+    void *obj = oo[0x20] ? *(void **)oo : 0;
+    char nb[96];
+    fprintf(out, "есть цель %s | цель %s | расстояние %s%.0f\n",
+            bo[1] ? (bo[0] ? "да" : "нет") : "?",
+            !oo[0x20] ? "?" : (!obj ? "нет" : (obj == g_mono ? "Моно" : (obj == g_clone ? "Шестая" : nameStr(nameOf(obj), nb, sizeof nb)))),
+            fo[4] ? "" : "?", fo[4] ? *(float *)fo : 0.0f);
+    fclose(out);
+    return 0;
+}

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.48"
+local VERSION = "v8.49"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1747,6 +1747,28 @@ function PK_u32(h, off) local v = 0; for k = 3, 0, -1 do v = v * 256 + PK_hx2byt
 function PK_i32(h, off) local v = PK_u32(h, off); if v >= 2147483648 then v = v - 4294967296 end; return v end
 function PK_u64(h, off) local v = 0; for k = 7, 0, -1 do v = v * 256 + PK_hx2bytes(h, off + k) end; return v end
 function PK_f32(h, off) return string.unpack("<f", string.pack("<I4", PK_u32(h, off))) end
+-- v8.49: ССЫЛКА НА ОБЪЕКТ, КОТОРУЮ МОЖНО ПРОВЕРИТЬ, НЕ ТРОГАЯ ОБЪЕКТ. valid() у удалённого объекта сам читает его память
+-- (индекс) — фаталы 05:37:38 и 05:45:08 (UE4SS.dll+0x3E8195, чтение 0x1E31A0A18 оба раза — индекс из мусора). Для
+-- ссылок, которые мод хранит между тактами: адрес + индекс в момент взятия; живость — по таблице объектов движка
+-- (GUObjectArray, адрес из журнала UE4SS): там тот же адрес и нет флагов «недостижим/удаляется»
+function refOf(o)
+  local ok, r = pcall(function() local a = o:GetAddress(); local q = peekRun({ { a + 0xC, 4 } }); return { o = o, a = a, i = PK_i32(q[1], 0) } end)
+  return ok and r or nil
+end
+function refAlive(r)
+  if not (r and r.a and r.i and r.i >= 0 and WHO and WHO.uoaAddr) then return false end
+  local ok, res = pcall(function()
+    local q = peekRun({ { WHO.uoaAddr + 0x10, 8 }, { WHO.uoaAddr + 0x24, 4 } })
+    if not q or q[1] == "ERR" or q[2] == "ERR" then return false end
+    local chunks, num = PK_u64(q[1], 0), PK_i32(q[2], 0)
+    if r.i >= num or chunks == 0 then return false end
+    local c = peekRun({ { chunks + (r.i // 65536) * 8, 8 } }); if not c or c[1] == "ERR" then return false end
+    local chunk = PK_u64(c[1], 0); if chunk == 0 then return false end
+    local it = peekRun({ { chunk + (r.i % 65536) * 0x18, 12 } }); if not it or it[1] == "ERR" then return false end
+    return PK_u64(it[1], 0) == r.a and (PK_u32(it[1], 8) & 0x30000000) == 0
+  end)
+  return ok and res == true
+end
 function camPeekNames()
   PK.idx, PK.poi = {}, {}
   local reqs, list = {}, {}
@@ -6866,8 +6888,11 @@ end
 -- v2.30 (разбор): здоровье обоих — кто и когда получает урон (шкафчик упал
 -- на Шестую, а она жива: урон не дошёл или дошёл, но смерти от удара у неё нет)
 local function hpWatch(h, who)
-  local hd = (h == S.six) and S.sixHD or S.monoHD
-  if not valid(hd) then hd = dcomp(h, "HealthAndDamageComponent"); if h == S.six then S.sixHD = hd else S.monoHD = hd end end
+  -- v8.49: здоровье — по самому герою (h), а не по сохранённому компоненту: (h == S.six) сравнивал две разные Lua-обёртки
+  -- и для Шестой брал компонент Моно (журнал 05:45:03: «Шестая — здоровье 10 → -140» вместе с Моно — ложная смерть
+  -- Шестой → лишнее возрождение), а сохранённый компонент прежнего героя проверялся valid() после его удаления
+  local hd = nil; pcall(function() hd = h.mHealthDamageComponent end)
+  if not valid(hd) then hd = dcomp(h, "HealthAndDamageComponent") end
   if not valid(hd) then return end
   local hp, al = -1, true
   pcall(function() hp = hd:RemainingHealth() end); pcall(function() al = hd:IsAlive() end)
@@ -13944,7 +13969,7 @@ function enemyRetargetTick()
   if S.frames % 6 ~= 2 then return end
   for k, b in pairs(ENRT.back) do
     if S.frames >= b.at then
-      pcall(function() if valid(b.ta) then b.ta.mTargetablePawns = b.m end end)
+      pcall(function() if refAlive(b.ta) then b.ta.o.mTargetablePawns = b.m end end)
       ENRT.back[k] = nil
     end
   end
@@ -14032,13 +14057,13 @@ function p2MortalTick()
       if not (valid(hd) and valid(mh)) then return end
       local want = mh.mImmuneToDamage
       if hd.mImmuneToDamage ~= want then
-        if P2MORT.a ~= addrOf(six) then P2MORT.a, P2MORT.hd, P2MORT.orig = addrOf(six), hd, hd.mImmuneToDamage end
+        if P2MORT.a ~= addrOf(six) then P2MORT.a, P2MORT.hd, P2MORT.orig = addrOf(six), refOf(hd), hd.mImmuneToDamage end
         hd.mImmuneToDamage = want
         log("смерть: Шестая игрока 2 — неуязвимость %s (как у Моно)", tostring(want))
       end
     end)
   elseif P2MORT.a then
-    pcall(function() if valid(P2MORT.hd) then P2MORT.hd.mImmuneToDamage = P2MORT.orig end end)
+    pcall(function() if refAlive(P2MORT.hd) then P2MORT.hd.o.mImmuneToDamage = P2MORT.orig end end)
     P2MORT.a, P2MORT.hd, P2MORT.orig = nil, nil, nil
   end
 end
@@ -14113,13 +14138,13 @@ function p2RepulsionTick()
       local rc, mr = six.CharacterRepulsion, S.mono.CharacterRepulsion
       local want = mr.mRepulsionPriority
       if type(want) == "number" and rc.mRepulsionPriority ~= want then
-        if P2REP.a ~= addrOf(six) then P2REP.a, P2REP.orig, P2REP.rc = addrOf(six), rc.mRepulsionPriority, rc end
+        if P2REP.a ~= addrOf(six) then P2REP.a, P2REP.orig, P2REP.rc = addrOf(six), rc.mRepulsionPriority, refOf(rc) end
         rc.mRepulsionPriority = want
         log("толкание: приоритет Шестой %s → %s (как у Моно) — толкают друг друга одинаково", tostring(P2REP.orig), tostring(want))
       end
     end)
   elseif P2REP.a then
-    pcall(function() if valid(P2REP.rc) then P2REP.rc.mRepulsionPriority = P2REP.orig end end)
+    pcall(function() if refAlive(P2REP.rc) then P2REP.rc.o.mRepulsionPriority = P2REP.orig end end)
     P2REP.a, P2REP.orig, P2REP.rc = nil, nil, nil
   end
 end
@@ -14142,7 +14167,7 @@ function enemyIgnoreSixTick(want)
               local x = e:get()
               if valid(x) and addrOf(x) == sa then
                 e:set(ps)
-                ENIGN.rec[addrOf(sn) .. ":" .. j] = { s = sn, j = j, six = sa, own = addrOf(ps) }
+                ENIGN.rec[addrOf(sn) .. ":" .. j] = { s = refOf(sn), j = j, six = sa, own = addrOf(ps) }
                 -- v8.37: охотник (BP_Hunter.ReceiveBeginPlay) вместе со списком «не видеть» ставит и «проходить сквозь»
                 -- напарника (Capsule.IgnoreActorWhenMoving) — снимаем тоже
                 pcall(function() ps.CapsuleComponent:IgnoreActorWhenMoving(six, false) end)
@@ -14157,8 +14182,8 @@ function enemyIgnoreSixTick(want)
     local six2 = nil; pcall(function() six2 = FindFirstOf("BP_SixPawn_C") end)
     for k, r in pairs(ENIGN.rec) do
       pcall(function()
-        if valid(r.s) and valid(six2) and addrOf(six2) == r.six then
-          r.s.mActorsToIgnore:ForEach(function(j, e)
+        if refAlive(r.s) and valid(six2) and addrOf(six2) == r.six then
+          r.s.o.mActorsToIgnore:ForEach(function(j, e)
             if j == r.j then local x = e:get(); if valid(x) and addrOf(x) == r.own then e:set(six2) end end
           end)
         end
@@ -14309,18 +14334,19 @@ function p2TraitTick()
       if not valid(pp) then return end
       local c = pp.mCharacteristics
       if type(c) ~= "number" then return end
-      P2TRAIT.a, P2TRAIT.pp, P2TRAIT.orig, P2TRAIT.list = a, pp, c - (c % 2), nil
+      P2TRAIT.a, P2TRAIT.pp, P2TRAIT.orig, P2TRAIT.list = a, refOf(pp), c - (c % 2), nil
     end
-    if not valid(P2TRAIT.pp) then return end
+    local ppNow = nil; pcall(function() ppNow = six.mPawnProperties end)
+    if not valid(ppNow) then return end
     local duo = nil; pcall(function() duo = p2DuoPieceNear(six) end)
     local want = duo and P2TRAIT.orig or (P2TRAIT.orig + 1)
-    if P2TRAIT.pp.mCharacteristics ~= want then
-      P2TRAIT.pp.mCharacteristics = want
+    if ppNow.mCharacteristics ~= want then
+      ppNow.mCharacteristics = want
       if duo then log("Шестая — второй игрок: у вещи на двоих %s — признак «напарник» (%d)", cname(duo), want)
       else log("Шестая — второй игрок: признак «игрок» (%d) — враги видят её, как Моно", want) end
     end
   elseif P2TRAIT.a then
-    pcall(function() if valid(P2TRAIT.pp) then P2TRAIT.pp.mCharacteristics = P2TRAIT.orig end end)
+    pcall(function() if refAlive(P2TRAIT.pp) then P2TRAIT.pp.o.mCharacteristics = P2TRAIT.orig end end)
     P2TRAIT.a, P2TRAIT.pp, P2TRAIT.orig = nil, nil, nil
   end
 end
@@ -21620,9 +21646,13 @@ function sixPlayerTick()
     SIXP.noPcSince = SIXP.noPcSince or S.frames
     -- v8.48: после смерти Шестая 16 с была у ИИ (журнал 05:41:31 смерть → 05:41:47 снова у игрока 2): ждали 3 с без
     -- второго игрока и не чаще раза в 10 с. Теперь 1 с и раз в 4 с
-    if S.frames - SIXP.noPcSince > 30 and S.frames - (SIXP.pcMadeAt or -1000) > 120 then
-      local grounded = false; pcall(function() grounded = S.mono.CharacterMovement.MovementMode == 1 end)
+    -- v8.49: игрок 2 убран модом на время пересоздания героев (смерть, перезапуск точки) — подключаем сразу, как
+    -- кооператив снова включён (герои уже созданы), не дожидаясь «Моно на земле»: Шестая не остаётся у ИИ
+    local fast = SIXP.reAddFast
+    if (fast and S.frames - (SIXP.pcMadeAt or -1000) > 60) or (S.frames - SIXP.noPcSince > 30 and S.frames - (SIXP.pcMadeAt or -1000) > 120) then
+      local grounded = fast; pcall(function() grounded = grounded or S.mono.CharacterMovement.MovementMode == 1 end)
       if grounded then
+        SIXP.reAddFast = nil
         SIXP.pcMadeAt = S.frames
         local ok, r = pcall(function() return UEHelpers.GetGameplayStatics():CreatePlayer(UEHelpers.GetWorld(), P2_PAD, true) end)
         local n = -1; pcall(function() n = countLocalPlayers() end)
@@ -23542,6 +23572,7 @@ local function Tick()
       DRAGM.saved = {}; DRAGM.on = false; GRABR.copied = nil
       if AV and (AV.state or valid(AV.pawn)) then pcall(avTeardown, "смена уровня / перезапуск точки") end
       pcall(removeExtraPlayers, "смена уровня")
+      if SIXP and SIX_PLAYER then SIXP.reAddFast = true end   -- v8.49: игрок 2 убран на время пересоздания героев — вернуть сразу
       log("смена уровня или герои пропали — кооператив выключен")
       pcall(forgetLevelRefs, "герои пропали")
       S.coop = false; S.prev = {}; S.driving = false; S.noSix = nil

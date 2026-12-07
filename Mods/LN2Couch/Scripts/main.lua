@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.24"
+local VERSION = "v8.25"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3227,6 +3227,7 @@ function rlvTick()
 end
 function curtainTick()
   pcall(deathHooksInit)
+  pcall(noSixOwnTick)
   pcall(chalkSixTick)
   pcall(enemyPlayerHook)
   pcall(enemySeeSixTick)
@@ -13839,6 +13840,37 @@ function enemySeeSixTick()
       end
     end)
   end
+end
+-- v8.25: ТОЧКА БЕЗ ШЕСТОЙ В РЕЖИМЕ «ШЕСТАЯ — ВТОРОЙ ИГРОК». Точки в комнатах DLC (DarknessPuzzle, HatRoom…) — у точки игры
+-- нет спаунера Шестой («спаунер Шестой -»), игра создаёт её позже (зона PawnTriggerVolume_SpawnSixAfterDLC). С клоном
+-- игрок 2 до неё играл клоном (своим героем от игры, v4.82/v5.99). В режиме Шестой-игрока свой герой второго игрока
+-- всегда прятался и замораживался (v6.96/v7.66), а путь клона (avatarTick) в этом режиме не работает — у игрока 2 не было
+-- никакого героя (журнал v8.24 03:07–03:08: «кооператив включён БЕЗ Шестой… играет клоном», героя не видно).
+-- Теперь: Шестой на уровне нет 3 с при Моно на земле — свой герой игрока 2 (облик Шестой с рождения) показан и
+-- управляем; появится настоящая Шестая — её возьмёт sixPlayerTick, свой герой удаляется (v8.12)
+NOSIXP = NOSIXP or {}
+function noSixOwnTick()
+  if S.frames % 15 ~= 11 then return end
+  if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then NOSIXP.since = nil; return end
+  local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
+  if valid(six) or (SIXP and SIXP.on) then NOSIXP.since = nil; NOSIXP.shown = nil; return end
+  local mono = nil; pcall(function() mono = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn end)
+  local grounded = false; pcall(function() grounded = valid(mono) and mono.CharacterMovement.MovementMode == 1 end)
+  if not grounded then return end
+  NOSIXP.since = NOSIXP.since or S.frames
+  if S.frames - NOSIXP.since < 90 then return end
+  local ep = nil; pcall(function() ep = earlyPawn() end)
+  if not valid(ep) or NOSIXP.shown == addrOf(ep) then return end
+  NOSIXP.shown = addrOf(ep)
+  pcall(function()
+    local ml = mono:K2_GetActorLocation(); local fw = mono:GetActorForwardVector()
+    ep:K2_SetActorLocation({ X = ml.X - fw.X * 80, Y = ml.Y - fw.Y * 80, Z = ml.Z + 10 }, false, {}, true)
+  end)
+  pcall(function() ep:SetActorEnableCollision(true); ep:SetActorHiddenInGame(false) end)
+  pcall(function() ep.CharacterMovement:SetComponentTickEnabled(true); ep.CharacterMovement:SetMovementMode(1, 0) end)
+  pcall(function() local c = ep.Controller; if valid(c) then c:SetActorTickEnabled(true) end end)
+  if EP then EP.hidPawn = nil end
+  log("Шестая — второй игрок: Шестой на уровне нет (точка без неё) — игрок 2 играет своим героем в облике Шестой у Моно, пока игра её не создаст")
 end
 function deathHooksInit()
   if TNSW.killHooked then return end

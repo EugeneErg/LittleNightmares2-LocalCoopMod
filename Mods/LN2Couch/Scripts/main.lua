@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.32"
+local VERSION = "v8.33"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2578,7 +2578,7 @@ function forgetLevelRefs(why)
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
   if ENSEE then ENSEE.orig = {} end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
-  if P2TRAIT then P2TRAIT.a, P2TRAIT.pp = nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
+  if P2TRAIT then P2TRAIT.a, P2TRAIT.pp, P2TRAIT.list = nil, nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
   if S then S.mono, S.six, S.ai, S.sixHD, S.monoHD = nil, nil, nil, nil, nil end
@@ -13998,21 +13998,67 @@ end
 -- exe+0x12C0980) решает «игрок/напарник» по признакам героя (exe+0x116C2E0: mCharacteristics бит 0, «игрок» важнее) —
 -- Шестая с признаками 3 бралась за люк как второй «игрок», bPlaypalGrabbing не ставился, люк вдвоём не открывался.
 -- А врагов на деле ослепляло не это, а список «не видеть» зрения (v8.29). Шестая — «напарник», как в игре
-P2_PLAYER_TRAIT = false
-P2TRAIT = P2TRAIT or {}
+-- v8.33: …но без признака мясник её не видит (04:22–04:23, v8.32: зрение и маска сняты — ноль внимания), а с ним
+-- (v8.29) — гнался и бил. Значит, нужен обоим: врагам — «игрок», вещам на двоих — «напарник». Вещь на двоих — часть
+-- пазла, у класса которой есть свойство про напарника (bPlaypalGrabbing у люка и т. п.; ищется по описанию класса, не
+-- по значениям). Признак «игрок» у Шестой есть всегда, кроме когда она ближе 3,5 м к такой вещи: там она берётся
+-- как «напарник» (роль решается в миг хвата, exe+0x12B93D0)
+P2_PLAYER_TRAIT = true
+P2_DUO_NEAR = 350
+P2TRAIT = P2TRAIT or { duoCls = {} }
+function p2DuoPieceNear(six)
+  P2TRAIT.duoCls = P2TRAIT.duoCls or {}
+  if not P2TRAIT.list or S.frames >= (P2TRAIT.listAt or 0) then
+    P2TRAIT.listAt = S.frames + 300
+    local list = {}
+    for _, a in ipairs(FindAllOf("PuzzlePieceActor") or {}) do
+      pcall(function()
+        if not valid(a) then return end
+        local cls = a:GetClass(); local cn = cls:GetFName():ToString()
+        local duo = P2TRAIT.duoCls[cn]
+        if duo == nil then
+          duo = false
+          pcall(function() cls:ForEachProperty(function(pr) local n = pr:GetFName():ToString(); if n:find("[Pp]laypal") then duo = true end end) end)
+          P2TRAIT.duoCls[cn] = duo
+          if duo then log("вещи на двоих: класс %s (есть свойство про напарника)", cn) end
+        end
+        if duo then list[#list + 1] = a end
+      end)
+    end
+    P2TRAIT.list = list
+  end
+  local sl = six:K2_GetActorLocation()
+  for _, a in ipairs(P2TRAIT.list) do
+    local near = false
+    pcall(function()
+      if not valid(a) then return end
+      local l = a:K2_GetActorLocation()
+      near = math.sqrt((l.X - sl.X)^2 + (l.Y - sl.Y)^2 + (l.Z - sl.Z)^2) < P2_DUO_NEAR
+    end)
+    if near then return a end
+  end
+  return nil
+end
 function p2TraitTick()
-  if S.frames % 30 ~= 19 then return end
+  if S.frames % 15 ~= 4 then return end
   local six = S.six
-  local want = P2_PLAYER_TRAIT and SIX_PLAYER and SIXP and SIXP.on and valid(six)
-  if want then
+  local on = P2_PLAYER_TRAIT and SIX_PLAYER and SIXP and SIXP.on and valid(six)
+  if on then
     local a = addrOf(six)
     if P2TRAIT.a ~= a then
       local pp = nil; pcall(function() pp = six.mPawnProperties end)
       if not valid(pp) then return end
       local c = pp.mCharacteristics
       if type(c) ~= "number" then return end
-      P2TRAIT.a, P2TRAIT.pp, P2TRAIT.orig = a, pp, c
-      if c % 2 == 0 then pp.mCharacteristics = c + 1; log("Шестая — второй игрок: признак «игрок» (признаки %d → %d) — враги видят её, как Моно", c, c + 1) end
+      P2TRAIT.a, P2TRAIT.pp, P2TRAIT.orig, P2TRAIT.list = a, pp, c - (c % 2), nil
+    end
+    if not valid(P2TRAIT.pp) then return end
+    local duo = nil; pcall(function() duo = p2DuoPieceNear(six) end)
+    local want = duo and P2TRAIT.orig or (P2TRAIT.orig + 1)
+    if P2TRAIT.pp.mCharacteristics ~= want then
+      P2TRAIT.pp.mCharacteristics = want
+      if duo then log("Шестая — второй игрок: у вещи на двоих %s — признак «напарник» (%d)", cname(duo), want)
+      else log("Шестая — второй игрок: признак «игрок» (%d) — враги видят её, как Моно", want) end
     end
   elseif P2TRAIT.a then
     pcall(function() if valid(P2TRAIT.pp) then P2TRAIT.pp.mCharacteristics = P2TRAIT.orig end end)

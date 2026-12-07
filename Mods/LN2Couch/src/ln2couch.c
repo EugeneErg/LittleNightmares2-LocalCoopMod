@@ -1851,3 +1851,60 @@ __declspec(dllexport) int ln2_chalk_target(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_playerpick */
+/*
+ * v8.78: the hunter's shooting/flow patterns take "the player" NATIVELY at their start: Overseer player-pawn weak
+ * pointer (exe+0x125A930(overseer) = *(overseer+0xE0)), stored in the pattern (+0x3C8) and shot at — e.g.
+ * exe+0x117B3A0 (start), 0x117B570, 0x117C680, 0x117CAD0. The mod's "who is the player" only sees script calls, so these
+ * always got Mono (journal v8.77 21:25: chalkboard target Six, hunter walked past her at 2.4 m and shot Mono 0 cm).
+ * These call sites are redirected to a picker: the game's answer, or the hero nearer to the enemy the level is chasing
+ * with (same choice as the level script, hysteresis 150 cm). Only the listed sites; each checked to be E8 → 0x125A930.
+ */
+typedef void *(*OvPawnFn)(void *ov);
+static void *g_ppStub = 0;
+static void *ppPick(void *ov)
+{
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    void *mono = ((OvPawnFn)(base + 0x125A930))(ov);
+    if (!mono || !g_clone || !g_lvlEnemy || !g_uoaOk) return mono;
+    if (!uoAlive(g_lvlEnemy, g_lvlEnemyIdx) || !uoAlive(g_clone, g_cloneIdx)) return mono;
+    float le[3], lm[3], lc[3];
+    if (!actorLoc(g_lvlEnemy, le) || !actorLoc(mono, lm) || !actorLoc(g_clone, lc)) return mono;
+    double em = dist3(le, lm), ec = dist3(le, lc);
+    void *pick = g_lvlLast == g_clone ? (em + 150.0 < ec ? mono : g_clone) : (ec + 150.0 < em ? g_clone : mono);
+    g_lvlLast = pick == mono ? g_mono : pick;
+    ahLog("шаблон стрельбы: игрок", em, ec, pick, mono);
+    return pick;
+}
+__declspec(dllexport) int ln2_playerpick(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/pp_out.txt", "w"); if (!out) return 0;
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    static const unsigned int sites[] = { 0x117B3C6, 0x117B592, 0x117C6C3, 0x117CB16 };
+    if (!g_ppStub) {
+        unsigned char *stub = 0;
+        for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub; a -= 0x10000)
+            stub = (unsigned char *)VirtualAlloc((void *)a, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (!stub) { fprintf(out, "ERR нет памяти у exe\n"); fclose(out); return 0; }
+        stub[0] = 0x48; stub[1] = 0xB8; *(void **)(stub + 2) = (void *)ppPick; stub[10] = 0xFF; stub[11] = 0xE0;
+        g_ppStub = stub;
+    }
+    int ok = 0;
+    for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) {
+        unsigned char *site = base + sites[i];
+        if (!readable(site, 5) || site[0] != 0xE8) { fprintf(out, "%X не call\n", sites[i]); continue; }
+        unsigned char *tgt = site + 5 + *(int *)(site + 1);
+        if (tgt == (unsigned char *)g_ppStub) { ok++; continue; }
+        if (tgt != base + 0x125A930) { fprintf(out, "%X не туда\n", sites[i]); continue; }
+        long long rel = (long long)((unsigned char *)g_ppStub - (site + 5));
+        if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { fprintf(out, "%X далеко\n", sites[i]); continue; }
+        DWORD old; if (!VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
+        *(int *)(site + 1) = (int)rel; VirtualProtect(site + 1, 4, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), site, 5); ok++;
+    }
+    fprintf(out, "OK %d из %d\n", ok, (int)(sizeof sites / sizeof sites[0]));
+    fclose(out);
+    return 0;
+}

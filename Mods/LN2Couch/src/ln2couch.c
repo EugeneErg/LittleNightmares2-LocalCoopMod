@@ -1549,3 +1549,37 @@ __declspec(dllexport) int ln2_chalk(void *L)
     fclose(rq); fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_retarget */
+/*
+ * v8.45: an enemy's UTargetAnalyzer keeps its target until it is unavailable (exe+0x111F4E0). Lua masks the current
+ * target's pawn type out of mTargetablePawns, then calls this: the game's own "drop target" (exe+0x110B8C0) and
+ * "choose target" (exe+0x11137A0) on that analyzer, both taking only the analyzer — exactly what the game's tick does
+ * when the target becomes unavailable. Lua restores the mask right after. Game thread only (Lua tick).
+ *   request  native/rt_req.txt : "<analyzer hex> <object index>"
+ *   response native/rt_out.txt : "OK" | "ERR <why>"
+ */
+#define RT_REQ "ue4ss/Mods/LN2Couch/native/rt_req.txt"
+#define RT_OUT "ue4ss/Mods/LN2Couch/native/rt_out.txt"
+typedef void (*TaFn)(void *ta);
+__declspec(dllexport) int ln2_retarget(void *L)
+{
+    (void)L;
+    FILE *out = fopen(RT_OUT, "w"); if (!out) return 0;
+    FILE *rq = fopen(RT_REQ, "r"); if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned long long a = 0; int idx = -1;
+    int n = fscanf(rq, "%llx %d", &a, &idx); fclose(rq);
+    if (n != 2 || !a) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    static const unsigned char S1[16] = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x6c,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x57};
+    static const unsigned char S2[16] = {0x4c,0x8b,0xdc,0x41,0x56,0x48,0x83,0xec,0x70,0x83,0xb9,0xd0,0x00,0x00,0x00,0x00};
+    if (!readable(base + 0x110B8C0, 16) || memcmp(base + 0x110B8C0, S1, 16) || !readable(base + 0x11137A0, 16) || memcmp(base + 0x11137A0, S2, 16)) {
+        fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0;
+    }
+    void *ta = (void *)(uintptr_t)a;
+    if (!readable(ta, 0x100) || *(int *)((char *)ta + 0xC) != idx || (g_uoaOk && !uoAlive(ta, idx))) { fprintf(out, "ERR анализатор не жив\n"); fclose(out); return 0; }
+    ((TaFn)(base + 0x110B8C0))(ta);
+    ((TaFn)(base + 0x11137A0))(ta);
+    fprintf(out, "OK\n"); fclose(out);
+    return 0;
+}

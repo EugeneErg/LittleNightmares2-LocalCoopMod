@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.21"
+local VERSION = "v8.22"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v8.21"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch22.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch23.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch22.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch23.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -2426,7 +2426,7 @@ function monoHidesLevel(n)
   end)
   return res
 end
--- v7.31: ПОДГРУЗКА ДЛЯ ДВОИХ в самой игре (ln2_stream, ln2couch22.dll): машина частей уровня игры не прячет и не
+-- v7.31: ПОДГРУЗКА ДЛЯ ДВОИХ в самой игре (ln2_stream, ln2couch23.dll): машина частей уровня игры не прячет и не
 -- выгружает части из списка «нужны второму герою» — список = части зон подгрузки, где стоит Шестая/клон (hvwCloneNeeds).
 -- Журнал v7.29: игра выгружала LVL_GC_151_Cabin_Hallway_Front 7 раз за 10 с, мод возвращал после и сдавался на 20 с —
 -- пол под Шестой пропадал. Теперь выгрузки нет вовсе; старое удержание после выгрузки — запасное.
@@ -2434,7 +2434,7 @@ STRN = STRN or { fn = nil, err = false, hooked = false, sig = nil }
 function streamNative(line)
   if not STRN.fn and not STRN.err then
     local fn, e = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch22.dll", "ln2_stream") end
+    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch23.dll", "ln2_stream") end
     if fn then STRN.fn = fn else STRN.err = true; log("подгрузка (игра): библиотека не загружена: %s", tostring(e)) end
   end
   if not STRN.fn then return nil end
@@ -3227,6 +3227,7 @@ function rlvTick()
 end
 function curtainTick()
   pcall(deathHooksInit)
+  pcall(chalkSixTick)
   pcall(enemyPlayerHook)
   pcall(enemySeeSixTick)
   pcall(chalkHooksInit)
@@ -3853,9 +3854,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch22.dll"
-EXT_DLL = DIR .. "native/ln2couch22.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch22.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch23.dll"
+EXT_DLL = DIR .. "native/ln2couch23.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch23.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -12607,7 +12608,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch22.dll"
+POKE_DLL = DIR .. "native/ln2couch23.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -14687,7 +14688,7 @@ ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была �
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch22.dll", "ln2_order") end
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch23.dll", "ln2_order") end
     if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
   end
   if not ORL.fn then return nil end
@@ -21451,32 +21452,115 @@ function chalkKeyPath(addr)
   if s:sub(1, 1) ~= "/" then return nil end
   return s
 end
+-- v8.22: записи подписок (родная ln2_chalk: глубокая копия ключа самой игрой) — повтор и сразу, и на НОВУЮ Шестую
+-- (журнал v8.20 02:53:20: подписки при появлении идут раньше, чем появляется Шестая). Проверка буфера — по делегату
+-- (индекс объекта > 0, имя функции); путь ключа в FString может быть пустым (v8.20 отказывал зря)
+function chalkCall(req)
+  if not CHALK.ch then
+    if CHALK.chFail then return {} end
+    local f = nil; pcall(function() f = package.loadlib(NATIVE_DLL, "ln2_chalk") end)
+    if not f then CHALK.chFail = true; log("доска героя: ln2_chalk не загрузилась"); return {} end
+    CHALK.ch = f
+  end
+  local q = io.open(DIR .. "native/chalk_req.txt", "w"); if not q then return {} end
+  for _, l in ipairs(req) do q:write(l .. "\n") end
+  q:close()
+  pcall(CHALK.ch)
+  local r = {}
+  local o = io.open(DIR .. "native/chalk_out.txt", "r"); if not o then return r end
+  for l in o:lines() do r[#r + 1] = l end
+  o:close()
+  return r
+end
+function chalkMk()
+  if CHALK.mk ~= nil then return CHALK.mk or nil end
+  CHALK.mk = false
+  local fn, lib = nil, nil
+  pcall(function() fn = StaticFindObject("/Script/Helios.ChalkboardBlueprintsLibrary:MakeChalkboardSectionKey") end)
+  pcall(function() lib = StaticFindObject("/Script/Helios.Default__ChalkboardBlueprintsLibrary") end)
+  if not (valid(fn) and valid(lib)) then log("доска героя: нет MakeChalkboardSectionKey/библиотеки"); return nil end
+  local ro = nil; pcall(function() fn:ForEachProperty(function(p) if p:GetFName():ToString() == "ReturnValue" then ro = p:GetOffset_Internal() end end) end)
+  if not ro then log("доска героя: у MakeChalkboardSectionKey нет ReturnValue"); return nil end
+  CHALK.mk = { fn = fn:GetAddress(), lib = lib:GetAddress(), ro = ro }
+  return CHALK.mk
+end
+CHALK.recs = CHALK.recs or {}; CHALK.nextId = CHALK.nextId or 0
+function chalkPlayAll(sw, why)
+  local n, ok, dead = 0, 0, 0
+  local req, ids = {}, {}
+  for id, r in pairs(CHALK.recs) do
+    if r.bind and r.playedTo ~= sw:GetAddress() then req[#req + 1] = string.format("play %x %x %x %x", sw:GetAddress(), r.fn, id, r.cbOff); ids[#ids + 1] = id end
+  end
+  if #req == 0 then return end
+  local out = chalkCall(req)
+  for i, id in ipairs(ids) do
+    n = n + 1
+    local res = out[i] or "?"
+    if res == "OK" then ok = ok + 1; CHALK.ok = CHALK.ok + 1; CHALK.recs[id].playedTo = sw:GetAddress() elseif res == "DEAD" then dead = dead + 1; CHALK.recs[id] = nil; chalkCall({ string.format("drop %x", id) }) end
+  end
+  log("доска героя: подписки Моно повторены для Шестой (%s): %d из %d, подписчиков больше нет — %d", why, ok, n, dead)
+end
 function chalkMirror(fname, ctx, key)
   if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then return end
   local w = ctx:get(); if not valid(w) then return end
   local mono = nil
   pcall(function() for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do if valid(c) and c.Player.ControllerId == 0 and valid(c.Pawn) then mono = c.Pawn end end end)
   local mw = heroWrapper(mono); if not mw or mw:GetAddress() ~= w:GetAddress() then return end
-  local six = S.six; if not valid(six) then pcall(function() six = FindFirstOf("BP_SixPawn_C") end) end
-  local sw = heroWrapper(six)
-  if not sw then if not CHALK.said.nosix then CHALK.said.nosix = true; log("доска героя: подписка на доску Моно (%s), Шестой нет — не повторить", fname) end; return end
+  -- новый Моно — старые записи (подписки прежнего Моно) больше не нужны: подписчики подпишутся заново
+  if CHALK.monoWA ~= mw:GetAddress() then
+    for id in pairs(CHALK.recs) do chalkCall({ string.format("drop %x", id) }) end
+    CHALK.recs = {}; CHALK.monoWA = mw:GetAddress()
+  end
   local L = chalkLayout(fname); if not L then return end
   local kv = nil; pcall(function() kv = key:get() end)
   local ka = kv and tonumber(tostring(kv):match("(%x+)%s*$") or "", 16)
   if not ka then if not CHALK.said.noaddr then CHALK.said.noaddr = true; log("доска героя: адрес ключа не получен (%s)", tostring(kv)) end; return end
-  local path = chalkKeyPath(ka)
-  if not path then if not CHALK.said.nopath then CHALK.said.nopath = true; log("доска героя: по адресу ключа нет пути «/…» — не зову (%s)", fname) end; return end
-  -- и делегат на своём месте в том же буфере: индекс объекта > 0, имя функции читается (иначе адрес — не буфер игры)
-  local cbn = nil
+  local base = ka - L.keyOff
+  local cbOff = L.size - 16
+  local cbn, cbHex = nil, nil
   pcall(function()
-    local o = peekRun({ { ka - L.keyOff + L.size - 16, 16 } })
-    if o and o[1] and o[1] ~= "ERR" and PK_i32(o[1], 0) > 0 then local nm = FName(PK_i32(o[1], 8)):ToString(); if nm:match("^[%a_][%w_]+$") and nm ~= "None" then cbn = nm end end
+    local o = peekRun({ { base + cbOff, 16 } })
+    if o and o[1] and o[1] ~= "ERR" and PK_i32(o[1], 0) > 0 then
+      local nm = FName(PK_i32(o[1], 8)):ToString()
+      if nm:match("^[%a_][%w_]+$") and nm ~= "None" then cbn = nm; cbHex = o[1] end
+    end
   end)
-  if not cbn then if not CHALK.said.nocb then CHALK.said.nocb = true; log("доска героя: делегат в буфере не найден (%s %s) — не зову", fname, path) end; return end
-  local r = chalkPE(sw:GetAddress(), L.fn, ka - L.keyOff, L.size)
-  if r == "OK" then CHALK.ok = CHALK.ok + 1 end
-  local sk = fname .. path
-  if not CHALK.said[sk] or r ~= "OK" then CHALK.said[sk] = true; log("доска героя: %s %s → %s — повторил для Шестой: %s", fname, path, cbn, r) end
+  if not cbn then if not CHALK.said.nocb then CHALK.said.nocb = true; log("доска героя: делегат в буфере не найден (%s) — не повторяю", fname) end; return end
+  local path = chalkKeyPath(ka) or "?"
+  local six = S.six; if not valid(six) then pcall(function() six = FindFirstOf("BP_SixPawn_C") end) end
+  local sw = heroWrapper(six)
+  if fname:find("^Bind") then
+    local mk = chalkMk(); if not mk then return end
+    local id = CHALK.nextId % 512; CHALK.nextId = CHALK.nextId + 1
+    local r = chalkCall({ string.format("rec %x %x %x %x %x %x %x %x", id, base + L.keyOff, base + cbOff, mk.fn, mk.lib, cbOff - L.keyOff, mk.ro, 16) })
+    if r[1] ~= "OK" then log("доска героя: запись подписки %s (%s) не удалась: %s", fname, cbn, tostring(r[1])); return end
+    CHALK.recs[id] = { bind = true, fn = L.fn, cbOff = cbOff - L.keyOff, cbHex = cbHex, kind = fname:gsub("^Bind", ""), name = cbn }
+    if sw then
+      local p = chalkCall({ string.format("play %x %x %x %x", sw:GetAddress(), L.fn, id, cbOff - L.keyOff) })
+      if p[1] == "OK" then CHALK.ok = CHALK.ok + 1; CHALK.recs[id].playedTo = sw:GetAddress() end
+      local sk = fname .. cbn
+      if not CHALK.said[sk] or p[1] ~= "OK" then CHALK.said[sk] = true; log("доска героя: %s %s → %s — повторил для Шестой: %s", fname, path, cbn, tostring(p[1])) end
+    else
+      if not CHALK.said["wait" .. cbn] then CHALK.said["wait" .. cbn] = true; log("доска героя: %s → %s записана, Шестой пока нет — повторю, когда появится", fname, cbn) end
+    end
+  else
+    -- отписка: та же отписка у Шестой (буфер игры, пока идёт вызов) и записи с тем же делегатом — прочь
+    local kind = fname:gsub("^Unbind", "")
+    for id, r in pairs(CHALK.recs) do if r.kind == kind and r.cbHex == cbHex then CHALK.recs[id] = nil; chalkCall({ string.format("drop %x", id) }) end end
+    if sw then
+      local res = chalkPE(sw:GetAddress(), L.fn, base, L.size)
+      if res ~= "OK" then log("доска героя: %s → %s у Шестой: %s", fname, cbn, res) end
+    end
+  end
+end
+-- новая Шестая (возрождение, спаунер): все записанные подписки — на её доску
+function chalkSixTick()
+  if S.frames % 30 ~= 17 then return end
+  if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then return end
+  local sw = heroWrapper(S.six); if not sw then return end
+  local need = false
+  for _, r in pairs(CHALK.recs) do if r.bind and r.playedTo ~= sw:GetAddress() then need = true; break end end
+  if need then pcall(chalkPlayAll, sw, "Шестая появилась / новые записи") end
 end
 function chalkHooksInit()
   if CHALK.hooked then return end

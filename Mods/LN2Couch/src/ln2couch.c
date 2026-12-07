@@ -1422,3 +1422,99 @@ __declspec(dllexport) int ln2_pe(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_chalk */
+/* v8.22: записи подписок на доску героя (для повтора на доске Шестой, в том числе позже — новая Шестая появляется
+   после подписок). Ключ (FChalkboardSectionKey, со строками/массивами) копируется глубоко самой игрой:
+   UChalkboardBlueprintsLibrary.MakeChalkboardSectionKey(Value) → ReturnValue (наш буфер; копия наша навсегда).
+   chalk_req.txt, строки:
+     rec <id> <key> <cb> <mkFn> <libCDO> <keySize> <retOff> <cbSize>  — запомнить: глубокая копия ключа + делегат
+     play <dst> <bindFn> <id> <cbOff>                                — вызвать bindFn у dst с записью id
+     drop <id>
+     alive <id>                                                         — объект делегата записи жив?
+   Ответ chalk_out.txt — строка на запрос. */
+#define CH_REQ "ue4ss/Mods/LN2Couch/native/chalk_req.txt"
+#define CH_OUT "ue4ss/Mods/LN2Couch/native/chalk_out.txt"
+#define CH_MAX 512
+static struct { int used; unsigned char *buf; int keySize, cbSize; } g_ch[CH_MAX];
+static PE_FN ch_pe(unsigned char *base, unsigned char *obj)
+{
+    IMAGE_DOS_HEADER *dh = (IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS *nh = (IMAGE_NT_HEADERS *)(base + dh->e_lfanew);
+    unsigned char *lo = base, *hi = base + nh->OptionalHeader.SizeOfImage;
+    void **vt = *(void ***)obj;
+    if (!ext_rvOK(vt, 0x230)) return NULL;
+    unsigned char *pe = (unsigned char *)vt[0x228 / 8];
+    if (pe < lo || pe >= hi) return NULL;
+    return (PE_FN)pe;
+}
+static int ch_idx_alive(unsigned char *base, int idx)
+{
+    int num = *(int *)(base + 0x527003C);
+    unsigned char **chunks = *(unsigned char ***)(base + 0x5270028);
+    if (idx <= 0 || idx >= num || !ext_rvOK(chunks, sizeof(void *) * (size_t)((idx >> 16) + 1))) return 0;
+    unsigned char *item = chunks[idx >> 16];
+    if (!ext_rvOK(item, (size_t)((idx & 0xFFFF) + 1) * 24)) return 0;
+    item += (size_t)(idx & 0xFFFF) * 24;
+    if (!*(unsigned char **)item) return 0;
+    long fl = *(volatile long *)(item + 8);
+    return (fl & ((1L << 29) | (1L << 28))) == 0;
+}
+__declspec(dllexport) int ln2_chalk(void *L)
+{
+    (void)L;
+    FILE *out = fopen(CH_OUT, "w");
+    if (!out) return 0;
+    FILE *rq = fopen(CH_REQ, "r");
+    if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    static const unsigned char A_SIG[16] = {0x8b,0x40,0x0c,0x3b,0x05,0x75,0x91,0x12,0x04,0x7d,0x2a,0x99,0x0f,0xb7,0xd2,0x03};
+    if (!ext_rvOK(base + 0x1146EBE, 16) || memcmp(base + 0x1146EBE, A_SIG, 16)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); fclose(rq); return 0; }
+    char line[512];
+    while (fgets(line, sizeof line, rq)) {
+        char cmd[16] = {0}; unsigned long long a[8] = {0};
+        int n = sscanf(line, "%15s %llx %llx %llx %llx %llx %llx %llx %llx", cmd, &a[0], &a[1], &a[2], &a[3], &a[4], &a[5], &a[6], &a[7]);
+        if (n < 2) continue;
+        if (!strcmp(cmd, "rec") && n >= 9) {
+            int id = (int)a[0]; unsigned char *key = (unsigned char *)(uintptr_t)a[1], *cb = (unsigned char *)(uintptr_t)a[2];
+            unsigned char *mk = (unsigned char *)(uintptr_t)a[3], *lib = (unsigned char *)(uintptr_t)a[4];
+            int ks = (int)a[5], ro = (int)a[6], cs = (int)a[7];
+            if (id < 0 || id >= CH_MAX || ks <= 0 || ks > 1024 || ro < ks || ro > 2048 || cs != 16) { fprintf(out, "ERR параметры\n"); continue; }
+            if (!ext_rvOK(key, (size_t)ks) || !ext_rvOK(cb, 16)) { fprintf(out, "ERR память\n"); continue; }
+            if (!pe_alive(base, mk) || !pe_alive(base, lib)) { fprintf(out, "ERR функция/библиотека\n"); continue; }
+            PE_FN pe = ch_pe(base, lib); if (!pe) { fprintf(out, "ERR ProcessEvent\n"); continue; }
+            unsigned char *tmp = (unsigned char *)calloc(1, (size_t)ro + (size_t)ks + 64);
+            unsigned char *rec = (unsigned char *)calloc(1, (size_t)ks + 16 + 16);
+            if (!tmp || !rec) { free(tmp); free(rec); fprintf(out, "ERR память\n"); continue; }
+            memcpy(tmp, key, (size_t)ks);              /* мелкая копия: живёт, пока идёт исходный вызов */
+            pe(lib, mk, tmp);                          /* ReturnValue = глубокая копия Value */
+            memcpy(rec, tmp + ro, (size_t)ks);         /* глубокая копия — наша (без деструктора) */
+            memcpy(rec + ks, cb, 16);
+            free(tmp);                                 /* мелкая копия: только память буфера, без освобождения строк */
+            if (g_ch[id].used) free(g_ch[id].buf);     /* старая запись: строки копии оставляем (крошечная утечка) */
+            g_ch[id].used = 1; g_ch[id].buf = rec; g_ch[id].keySize = ks; g_ch[id].cbSize = 16;
+            fprintf(out, "OK\n");
+        } else if (!strcmp(cmd, "play") && n >= 5) {
+            unsigned char *dst = (unsigned char *)(uintptr_t)a[0], *fn = (unsigned char *)(uintptr_t)a[1];
+            int id = (int)a[2], cbOff = (int)a[3];
+            if (id < 0 || id >= CH_MAX || !g_ch[id].used) { fprintf(out, "ERR нет записи\n"); continue; }
+            if (cbOff != g_ch[id].keySize) { fprintf(out, "ERR раскладка\n"); continue; }
+            if (!pe_alive(base, dst) || !pe_alive(base, fn)) { fprintf(out, "ERR объект/функция\n"); continue; }
+            int oi = *(int *)(g_ch[id].buf + g_ch[id].keySize);
+            if (!ch_idx_alive(base, oi)) { fprintf(out, "DEAD\n"); continue; }
+            PE_FN pe = ch_pe(base, dst); if (!pe) { fprintf(out, "ERR ProcessEvent\n"); continue; }
+            pe(dst, fn, g_ch[id].buf);
+            fprintf(out, "OK\n");
+        } else if (!strcmp(cmd, "alive")) {
+            int id = (int)a[0];
+            if (id < 0 || id >= CH_MAX || !g_ch[id].used) { fprintf(out, "NO\n"); continue; }
+            fprintf(out, ch_idx_alive(base, *(int *)(g_ch[id].buf + g_ch[id].keySize)) ? "OK\n" : "DEAD\n");
+        } else if (!strcmp(cmd, "drop")) {
+            int id = (int)a[0];
+            if (id >= 0 && id < CH_MAX && g_ch[id].used) { free(g_ch[id].buf); g_ch[id].used = 0; }
+            fprintf(out, "OK\n");
+        } else fprintf(out, "ERR команда\n");
+    }
+    fclose(rq); fclose(out);
+    return 0;
+}

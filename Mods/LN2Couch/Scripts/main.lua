@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.55"
+local VERSION = "v8.56"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14189,8 +14189,10 @@ function lvlEnemyTick()
 end
 P2REP = P2REP or {}
 function p2RepulsionTick()
-  if S.frames % 30 ~= 17 then return end
-  local six = (SIXP and SIXP.on and SIX_PLAYER) and P2PAWN() or nil
+  if S.frames % 30 ~= 17 and not (MC and MC.state and P2REP.a) then return end
+  -- v8.56: пока Моно ловит Шестую (MC.state) — толкание как в игре: парная анимация ловли ставит героев вплотную,
+  -- равное толкание (v8.30) расталкивало бы их
+  local six = (SIXP and SIXP.on and SIX_PLAYER and not (MC and MC.state)) and P2PAWN() or nil
   if valid(six) and valid(S.mono) then
     pcall(function()
       local rc, mr = six.CharacterRepulsion, S.mono.CharacterRepulsion

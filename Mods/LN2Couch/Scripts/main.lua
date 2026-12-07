@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.54"
+local VERSION = "v8.55"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3252,29 +3252,29 @@ function rlvTick()
   log("перезапуск с точки / смерть → перезагрузка уровня (как загрузка того же): %s", ok and "ok" or tostring(e))
 end
 function curtainTick()
-  pcall(deathHooksInit)
-  pcall(p2DeathTick)
-  pcall(p2TraitTick)
-  pcall(checkpointSixTick)
-  pcall(noSixOwnTick)
-  pcall(chalkSixTick)
-  pcall(enemyPlayerHook)
-  pcall(enemySeeSixTick)
-  pcall(p2RepulsionTick)
-  pcall(lvlEnemyTick)
-  pcall(p2MortalTick)
-  pcall(p2DeathHandlerTick)
-  pcall(enemyRetargetTick)
-  pcall(chalkHooksInit)
-  pcall(p2FallTick)
-  pcall(armHooksTick)
-  if COOPCFG and COOPCFG.coop then pcall(stepsTick) end
-  pcall(stepsRestoreTick)
-  pcall(gameStateLog)
-  pcall(sixCrankDriveTick)
-  pcall(p1PawnWatch)
-  pcall(pullDetachDiagHook)
-  pcall(sixPullDetachTick)
+  SPT("ct: deathHooksInit"); pcall(deathHooksInit)
+  SPT("ct: p2DeathTick"); pcall(p2DeathTick)
+  SPT("ct: p2TraitTick"); pcall(p2TraitTick)
+  SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
+  SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
+  SPT("ct: chalkSixTick"); pcall(chalkSixTick)
+  SPT("ct: enemyPlayerHook"); pcall(enemyPlayerHook)
+  SPT("ct: enemySeeSixTick"); pcall(enemySeeSixTick)
+  SPT("ct: p2RepulsionTick"); pcall(p2RepulsionTick)
+  SPT("ct: lvlEnemyTick"); pcall(lvlEnemyTick)
+  SPT("ct: p2MortalTick"); pcall(p2MortalTick)
+  SPT("ct: p2DeathHandlerTick"); pcall(p2DeathHandlerTick)
+  SPT("ct: enemyRetargetTick"); pcall(enemyRetargetTick)
+  SPT("ct: chalkHooksInit"); pcall(chalkHooksInit)
+  SPT("ct: p2FallTick"); pcall(p2FallTick)
+  SPT("ct: armHooksTick"); pcall(armHooksTick)
+  SPT("ct: stepsTick"); if COOPCFG and COOPCFG.coop then pcall(stepsTick) end
+  SPT("ct: stepsRestoreTick"); pcall(stepsRestoreTick)
+  SPT("ct: gameStateLog"); pcall(gameStateLog)
+  SPT("ct: sixCrankDriveTick"); pcall(sixCrankDriveTick)
+  SPT("ct: p1PawnWatch"); pcall(p1PawnWatch)
+  SPT("ct: pullDetachDiagHook"); pcall(pullDetachDiagHook)
+  SPT("ct: sixPullDetachTick"); pcall(sixPullDetachTick)
   -- v7.98 (разбор): переходы хвата Шестой (тянуть/держать) и её состояние анимации — чтобы видеть, сколько она «отрывает»
   pcall(function()
     if not (SIX_PLAYER and valid(S.six)) then return end
@@ -14095,7 +14095,8 @@ function p2DeathHandlerTick()
     if ok and valid(c) then P2DH.comp = refOf(c) end
     log("враги: Шестой игрока 2 добавлен обработчик смерти (как у Моно — иначе враг не берёт её в цели): %s", (ok and valid(c)) and "ok" or tostring(c))
   elseif P2DH.six then
-    pcall(function() if refAlive(P2DH.comp) then P2DH.comp.o:K2_DestroyComponent(P2DH.comp.o) end end)
+    -- v8.55: компонент не удаляем (отдают ИИ и при смерти — удалять часть героя посреди сценария смерти опасно);
+    -- Шестая под ИИ целью врагов всё равно не станет — их маски целей мод возвращает
     P2DH.six, P2DH.comp = nil, nil
   end
 end
@@ -23244,24 +23245,43 @@ local function Tick()
   do local okW, eW = pcall(whoTick); if not okW and not WHO.tickErr then WHO.tickErr = true; log("кто игрок (библиотека): ошибка %s", tostring(eW)) end end
   do local okC, eC = pcall(cpmTick); if not okC and not CPM.tickErr then CPM.tickErr = true; log("точки: ошибка меню %s", tostring(eC)) end end
   SPT("такт: меню кооператива")
+  SPT("тм: coopMenuTick")
   do local okM, eM = pcall(coopMenuTick); if not okM and not COOPM.tickErr then COOPM.tickErr = true; log("меню кооператива: ошибка %s", tostring(eM)) end end
+  SPT("тм: pinTick")
   do local okPn, ePn = pcall(pinTick); if not okPn and not PINS.err then PINS.err = true; log("привязки: ошибка %s", tostring(ePn)) end end
+  SPT("тм: voidTick")
   do local okV, eV = pcall(voidTick); if not okV and not VOID.err then VOID.err = true; log("пустота: ошибка %s", tostring(eV)) end end
+  SPT("тм: posSixLate")
   if S.frames % 10 == 0 then pcall(posSixLate) end
+  SPT("тм: posLockTick")
   pcall(posLockTick)
+  SPT("тм: curtainTick")
   pcall(curtainTick)
+  SPT("тм: earlyTick")
   do local okEp, eEp = pcall(earlyTick); if not okEp and not EP.err then EP.err = true; log("второй игрок (до загрузки): ошибка %s", tostring(eEp)) end end
+  SPT("тм: posRestartTick")
   do local okR, eR = pcall(posRestartTick); if not okR and not POS.rstErr then POS.rstErr = true; log("позиции (возврат): ошибка %s", tostring(eR)) end end
+  SPT("тм: posHoldTick")
   do local okH, eH = pcall(posHoldTick); if not okH and not POS.holdErr then POS.holdErr = true; log("позиции (пол): ошибка %s", tostring(eH)) end end
+  SPT("тм: posEarlyTick")
   do local okE, eE = pcall(posEarlyTick); if not okE and not POSE.err then POSE.err = true; log("позиции (сразу): ошибка %s", tostring(eE)) end end
+  SPT("тм: streamIgnoreHooks")
   pcall(streamIgnoreHooks)
+  SPT("тм: monoStreamHooks")
   pcall(monoStreamHooks)
+  SPT("тм: landDiagTick")
   pcall(landDiagTick)
+  SPT("тм: hvwTick")
   do local okH, eH = pcall(hvwTick); if not okH and not HVW.err then HVW.err = true; log("экраны: ошибка %s", tostring(eH)) end end
+  SPT("тм: fpvTick")
   do local okF, eF = pcall(fpvTick); if not okF and not FPV.err then FPV.err = true; log("камера от первого лица: ошибка %s", tostring(eF)) end end
+  SPT("тм: streamMgrRecon")
   if LOGS_ON and S.frames % 60 == 33 then pcall(streamMgrRecon) end
+  SPT("тм: streamIgnoreTick")
   do local okI, eI = pcall(streamIgnoreTick); if not okI and not SNEUT.err then SNEUT.err = true; log("подгрузка (не замечать клона): ошибка %s", tostring(eI)) end end
+  SPT("тм: streamUnionTick")
   do local okU, eU = pcall(streamUnionTick); if not okU and not STRU.err then STRU.err = true; log("подгрузка для обоих: ошибка %s", tostring(eU)) end end
+  SPT("тм: streamTick")
   do local okS, eS = pcall(streamTick); if not okS and not STRM.err then STRM.err = true; log("подгрузка: ошибка %s", tostring(eS)) end end
   SPT("такт: позиции")
   do local okP, eP = pcall(posTick); if not okP and not POS.tickErr then POS.tickErr = true; log("позиции: ошибка %s", tostring(eP)) end end

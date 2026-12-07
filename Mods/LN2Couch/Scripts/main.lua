@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.25"
+local VERSION = "v8.26"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3227,6 +3227,7 @@ function rlvTick()
 end
 function curtainTick()
   pcall(deathHooksInit)
+  pcall(checkpointSixTick)
   pcall(noSixOwnTick)
   pcall(chalkSixTick)
   pcall(enemyPlayerHook)
@@ -13871,6 +13872,35 @@ function noSixOwnTick()
   pcall(function() local c = ep.Controller; if valid(c) then c:SetActorTickEnabled(true) end end)
   if EP then EP.hidPawn = nil end
   log("Шестая — второй игрок: Шестой на уровне нет (точка без неё) — игрок 2 играет своим героем в облике Шестой у Моно, пока игра её не создаст")
+end
+-- v8.26: КОНТРОЛЬНЫЕ ТОЧКИ ОТ ШЕСТОЙ-ИГРОКА. Архив: 05.12 12:21–12:49 точки в комнатах DLC ставил герой игрока 2 (Моно на
+-- чердаке ниже) — тогда это был клон (класс Моно). Перестали: v6.77 (05.12 вечер, «точки только от Моно» — против
+-- клона) и режим Шестой-игрока (v6.96): ACheckpointVolume::OnOverlap (exe+0x125F800, разбор): OtherActor должен быть
+-- ControlledPawn и пройти проверки «игрок» (exe+0xA3F050, +0x116C2E0, +0x128DBE0) — Шестую игра не считает. Проверки
+-- «внутри ли он зоны» в функции нет: зона, в которую вошла Шестая игрока 2 и которая ещё не сработала
+-- (HasAlreadyTriggered), получает OnOverlap(зона, Моно) — точку игра ставит сама (условие зоны проверяет тоже сама)
+CKS = CKS or { said = {} }
+function checkpointSixTick()
+  if S.frames % 10 ~= 3 then return end
+  if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.six) and valid(S.mono)) then return end
+  local sl = nil; pcall(function() local l = S.six:K2_GetActorLocation(); sl = { X = l.X, Y = l.Y, Z = l.Z } end)
+  if not sl then return end
+  for _, v in ipairs(FindAllOf("CheckpointVolume") or {}) do
+    pcall(function()
+      if not valid(v) then return end
+      local o, e = {}, {}
+      v:GetActorBounds(false, o, e, false)
+      if not (o.X and math.abs(sl.X - o.X) <= e.X and math.abs(sl.Y - o.Y) <= e.Y and math.abs(sl.Z - o.Z) <= e.Z) then return end
+      local done = true; pcall(function() done = v:HasAlreadyTriggered() end)
+      if done then return end
+      local k = addrOf(v)
+      if CKS.said[k] and S.frames - CKS.said[k] < 300 then return end
+      CKS.said[k] = S.frames
+      local ok, er = pcall(function() v:OnOverlap(v, S.mono) end)
+      local now = "?"; pcall(function() now = tostring(v:HasAlreadyTriggered()) end)
+      log("контрольные точки: Шестая (игрок 2) вошла в %s — точка игры: %s (сработала %s)", v:GetFName():ToString(), ok and "ok" or tostring(er), now)
+    end)
+  end
 end
 function deathHooksInit()
   if TNSW.killHooked then return end

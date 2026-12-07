@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.62"
+local VERSION = "v8.63"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3267,6 +3267,7 @@ function curtainTick()
   SPT("ct: enemyRetargetTick"); pcall(enemyRetargetTick)
   SPT("ct: shotDiagTick"); pcall(shotDiagTick)
   SPT("ct: targetWatchTick"); pcall(targetWatchTick)
+  if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   SPT("ct: chalkHooksInit"); pcall(chalkHooksInit)
   SPT("ct: p2FallTick"); pcall(p2FallTick)
   SPT("ct: armHooksTick"); pcall(armHooksTick)
@@ -14106,6 +14107,29 @@ end
 -- кандидатах цели её нет (журнал v8.51 05:59:35/40). Пока Шестая у игрока 2 — у неё тоже есть UDeathHandler (как у
 -- Моно: данные смерти пусты до гибели, игра ставит их сама); отдали ИИ — компонент убирается
 P2DH = P2DH or {}
+-- v8.63: НЕ ГАДАТЬ, КТО УБИЛ. Все пути урона в паке (разбор BP_Hunter, LVL_GC_1_500_HuntingGrounds): выстрел охотника
+-- → HandleShotReached → WorldEventsLibrary.SendDamageEvent(актёр в сфере у точки попадания); сценарий уровня — AutoShootAt
+-- (GetHeliosPlayerPawn) и AimAndShoot (пешка в зоне ForceShot); зона дротика — Kill(Death_DartGun). Перехватываем сами
+-- вызовы игры (после вызова, параметры без делегатов): кто, в кого — в журнал с временем. Вместе со сменами цели
+-- (v8.62) это прямое наблюдение, а не вывод
+SHOTHK = SHOTHK or { done = {} }
+function shName(a) local r = "-"; pcall(function() local o = a:get(); if valid(o) then
+  r = (valid(S.mono) and addrOf(o) == addrOf(S.mono)) and "Моно" or ((valid(S.six) and addrOf(o) == addrOf(S.six)) and "Шестая" or cname(o)) end end); return r end
+function shotHooksInit()
+  if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then return end
+  local list = {
+    { "/Script/Helios.WorldEventsLibrary:SendDamageEvent", function(ctx, a1) log("УРОН: SendDamageEvent → %s", shName(a1)) end },
+    { "/Game/Characters/Hunter/BP_Hunter.BP_Hunter_C:AutoShootAt", function(ctx, a1) log("ВЫСТРЕЛ: AutoShootAt (сценарий, попадание наверняка) → %s", shName(a1)) end },
+    { "/Game/Characters/Hunter/BP_Hunter.BP_Hunter_C:AimAndShoot", function(ctx, a1) log("ВЫСТРЕЛ: AimAndShoot (сценарий) → %s", shName(a1)) end },
+    { "/Game/Characters/Hunter/BP_Hunter.BP_Hunter_C:AimAndShootAtLocation", function(ctx) log("ВЫСТРЕЛ: AimAndShootAtLocation (сценарий, в точку)") end },
+  }
+  for _, h in ipairs(list) do
+    if not SHOTHK.done[h[1]] then
+      local ok = pcall(function() RegisterHook(h[1], function(...) local args = { ... }; pcall(h[2], table.unpack(args)) end) end)
+      if ok then SHOTHK.done[h[1]] = true; log("разбор урона: перехват %s", h[1]:match(":(.+)$")) end
+    end
+  end
+end
 -- v8.62: СМЕНЫ ЦЕЛИ ВРАГА (только чтение). Журнал v8.61 20:07: охотник выбрал Шестую (03.0), через 7 с убил Моно — кто был
 -- целью в миг выстрела, не видно. Раз в 0.5 с: цель анализатора целей (+0x98 → запись, объект +0x80) у каждого врага;
 -- сменилась — в журнал, с тем, спрятан ли каждый герой (динамический признак 1, «в траве») и расстояния

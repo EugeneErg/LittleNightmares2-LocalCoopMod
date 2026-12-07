@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.63"
+local VERSION = "v8.64"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14125,8 +14125,12 @@ function shotHooksInit()
   }
   for _, h in ipairs(list) do
     if not SHOTHK.done[h[1]] then
-      local ok = pcall(function() RegisterHook(h[1], function(...) local args = { ... }; pcall(h[2], table.unpack(args)) end) end)
-      if ok then SHOTHK.done[h[1]] = true; log("разбор урона: перехват %s", h[1]:match(":(.+)$")) end
+      local fnObj = nil; pcall(function() fnObj = StaticFindObject(h[1]) end)
+      if h[1]:find("^/Script/") or valid(fnObj) then
+        local ok, e = pcall(function() RegisterHook(h[1], function(...) local args = { ... }; pcall(h[2], table.unpack(args)) end) end)
+        if ok then SHOTHK.done[h[1]] = true; log("разбор урона: перехват %s", h[1]:match(":(.+)$"))
+        elseif not SHOTHK["err" .. h[1]] then SHOTHK["err" .. h[1]] = true; log("разбор урона: перехват %s не встал: %s", h[1]:match(":(.+)$"), tostring(e)) end
+      end
     end
   end
 end
@@ -14157,7 +14161,7 @@ function targetWatchTick()
           local k = rt.a
           if TGW.cur[k] ~= who then
             local was = TGW.cur[k]; TGW.cur[k] = who
-            if was ~= nil then
+            if true then   -- v8.64: и первое наблюдение (v8.63: новый анализатор после возрождения молчал)
               local hs, hm = "?", "?"
               pcall(function() hs = tostring(six.mPawnProperties.mDynamicCharacteristics) end)
               pcall(function() hm = tostring(mono.mPawnProperties.mDynamicCharacteristics) end)

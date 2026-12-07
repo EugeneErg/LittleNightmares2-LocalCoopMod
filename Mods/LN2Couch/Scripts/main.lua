@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.38"
+local VERSION = "v8.39"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13881,6 +13881,35 @@ end
 -- решает сценарий уровня (CheckPlayerCloseKillDistance, CalculateHunterAimOffsetToPlayer — GetHeliosPlayerPawn), а
 -- сценарию библиотека «кто игрок» отвечает «как в игре» — Моно. Теперь, пока рядом с героями (25 м) есть враг, сценарий
 -- уровня получает того героя, кто ближе к этому врагу (запас 1,5 м). Врагов нет — снова Моно
+-- v8.39 (разбор): КОГО ВРАГ НА САМОМ ДЕЛЕ ЗАМЕТИЛ. Записи восприятия врага (UPerceptionAnalyzer+0xD8, 16 Б: указатель на
+-- запись + счётчик; запись: +0x30 осведомлённость 0..1, +0x34 «опознан», +0x38 FWeakObjectPtr — индекс объекта).
+-- Раз в секунду, когда враг в 25 м от героев: кто в списке и насколько замечен. Только чтение памяти (peek)
+ENDET = ENDET or { last = {} }
+function enemyDetDiag(en, pa)
+  local ia = peekRun({ { S.mono:GetAddress() + 0xC, 4 } }); local p2 = P2PAWN()
+  local ib = valid(p2) and peekRun({ { p2:GetAddress() + 0xC, 4 } }) or nil
+  local mi = ia and ia[1] ~= "ERR" and PK_i32(ia[1], 0) or -1
+  local si = ib and ib[1] ~= "ERR" and PK_i32(ib[1], 0) or -2
+  local o = peekRun({ { pa:GetAddress() + 0xD8, 16 } }); if not o or o[1] == "ERR" then return end
+  local arr, n = PK_u64(o[1], 0), PK_i32(o[1], 8)
+  local t = {}
+  if n > 0 and n < 16 then
+    local o2 = peekRun({ { arr, n * 16 } })
+    if o2 and o2[1] ~= "ERR" then
+      for i = 0, n - 1 do
+        local rec = PK_u64(o2[1], i * 16)
+        local o3 = rec ~= 0 and peekRun({ { rec + 0x30, 12 } }) or nil
+        if o3 and o3[1] ~= "ERR" then
+          local aw, idf, ix = PK_f32(o3[1], 0), PK_hx2bytes(o3[1], 4), PK_i32(o3[1], 8)
+          t[#t + 1] = string.format("%s %.2f%s", ix == mi and "Моно" or (ix == si and "Шестая" or ("#" .. ix)), aw, idf ~= 0 and " опознан" or "")
+        end
+      end
+    end
+  end
+  local key = table.concat(t, ", ")
+  local k = addrOf(en)
+  if ENDET.last[k] ~= key then ENDET.last[k] = key; log("враг %s (разбор восприятия): замечены [%s]", cname(en), key) end
+end
 LVLEN = LVLEN or {}
 function lvlEnemyTick()
   if S.frames % 15 ~= 9 then return end
@@ -13898,6 +13927,7 @@ function lvlEnemyTick()
         local el = en:K2_GetActorLocation()
         local d = math.min(math.sqrt((el.X - ml.X)^2 + (el.Y - ml.Y)^2 + (el.Z - ml.Z)^2), math.sqrt((el.X - cl.X)^2 + (el.Y - cl.Y)^2 + (el.Z - cl.Z)^2))
         if d < bd then best, bd = en, d end
+        if d < 2500 and S.frames % 30 == 9 then pcall(enemyDetDiag, en, pa) end
       end)
     end
   end

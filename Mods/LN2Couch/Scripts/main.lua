@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.52"
+local VERSION = "v8.53"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2602,7 +2602,7 @@ function forgetLevelRefs(why)
   if ORDR then ORDR.cur = nil end
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
-  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENSEE then ENSEE.orig = {}; ENSEE.ta = {} end; if ENRT then ENRT.back = {} end; if P2MORT then P2MORT.a, P2MORT.hd = nil, nil end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
+  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENSEE then ENSEE.orig = {}; ENSEE.ta = {} end; if ENRT then ENRT.back = {} end; if P2MORT then P2MORT.a, P2MORT.hd = nil, nil end; if P2DH then P2DH.six, P2DH.comp = nil, nil end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
   if P2TRAIT then P2TRAIT.a, P2TRAIT.pp, P2TRAIT.list = nil, nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
@@ -3263,6 +3263,7 @@ function curtainTick()
   pcall(p2RepulsionTick)
   pcall(lvlEnemyTick)
   pcall(p2MortalTick)
+  pcall(p2DeathHandlerTick)
   pcall(enemyRetargetTick)
   pcall(chalkHooksInit)
   pcall(p2FallTick)
@@ -14070,6 +14071,32 @@ function enemyRetargetTick()
       ENRT.said[addrOf(en)] = S.frames
       log("враг %s: цель %s, а %s ближе (%.0f / %.0f см) и замечен(а) — выбор заново: %s, теперь цель %s", cname(en), cur == "m" and "Моно" or "Шестая", cur == "m" and "Шестая" or "Моно", cur == "m" and ds or dm, cur == "m" and dm or ds, res, nt)
     end)
+  end
+end
+-- v8.53: ПОСЛЕДНЕЕ УСЛОВИЕ ЦЕЛИ. Проверка «можно ли целить» (exe+0x110AC70) в конце зовёт exe+0x116D5D0: живой герой
+-- БЕЗ компонента UDeathHandler (поиск компонента по классу, vtable+0x628) — не цель. У Моно он есть, у Шестой нет
+-- (журналы: «обработчик смерти нет»). Пользователь: не в траве, не пригибалась — опознана, все запреты сняты, а в
+-- кандидатах цели её нет (журнал v8.51 05:59:35/40). Пока Шестая у игрока 2 — у неё тоже есть UDeathHandler (как у
+-- Моно: данные смерти пусты до гибели, игра ставит их сама); отдали ИИ — компонент убирается
+P2DH = P2DH or {}
+function p2DeathHandlerTick()
+  if S.frames % 15 ~= 8 then return end
+  local six = (SIXP and SIXP.on and SIX_PLAYER) and P2PAWN() or nil
+  if valid(six) then
+    if P2DH.six == addrOf(six) then return end
+    local cls = nil; pcall(function() cls = StaticFindObject("/Script/Helios.DeathHandler") end)
+    if not valid(cls) then return end
+    local have = nil; pcall(function() have = six:GetComponentByClass(cls) end)
+    if valid(have) then P2DH.six = addrOf(six); P2DH.comp = nil; return end
+    local ok, c = pcall(function()
+      return six:AddComponentByClass(cls, true, { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
+    end)
+    P2DH.six = addrOf(six)
+    if ok and valid(c) then P2DH.comp = refOf(c) end
+    log("враги: Шестой игрока 2 добавлен обработчик смерти (как у Моно — иначе враг не берёт её в цели): %s", (ok and valid(c)) and "ok" or tostring(c))
+  elseif P2DH.six then
+    pcall(function() if refAlive(P2DH.comp) then P2DH.comp.o:K2_DestroyComponent(P2DH.comp.o) end end)
+    P2DH.six, P2DH.comp = nil, nil
   end
 end
 -- v8.41: ШЕСТАЯ-ИГРОК БЫЛА НЕУЯЗВИМА. Смертность Шестой (sixMortalApply) с v4.03 выключена при AVATAR_TEST (эпоха

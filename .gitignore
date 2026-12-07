@@ -3,7 +3,7 @@
 *.dmp
 # Файлы самого мода (нужны в игре) — в репозитории:
 !Mods/LN2Couch/native/
-!Mods/LN2Couch/native/ln2couch29.dll
+!Mods/LN2Couch/native/ln2couch30.dll
 !Mods/LN2Couch/sp_categories.txt
 !Mods/LN2Couch/sp_overrides.txt
 !Mods/LN2Couch/enabled.txt

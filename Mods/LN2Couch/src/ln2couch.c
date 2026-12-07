@@ -1662,3 +1662,67 @@ __declspec(dllexport) int ln2_addcand(void *L)
     }
     fprintf(out, "NOREC записи Шестой нет (записей %d)\n", cnt); fclose(out); return 0;
 }
+
+/* ======================================================================= ln2_trace */
+/*
+ * v8.66: KNOW, NOT GUESS — who calls a native UFunction, from which line of which Blueprint. A native function called
+ * from script gets the CALLER's FFrame: Node (the Blueprint function running), Object (whose), Code (the position in its
+ * bytecode). The shim records that and up to 4 frames up the chain (PreviousFrame), with bytecode offsets — so the
+ * exact call site can be read in the level/enemy bytecode listing. Then calls the real function. Read-only.
+ * UStruct::Script (TArray<uint8>) — offset found per Node (0x60 expected), offset printed only if Code lies inside it.
+ *   request  native/tr_req.txt : lines "<label> <UFunction hex>"
+ *   log      native/trace_log.txt (appended): time | label | ctx | chain Object.Function@offset < ...
+ */
+#define TR_MAX 8
+#define TR_LOG "ue4ss/Mods/LN2Couch/native/trace_log.txt"
+static struct { char label[32]; void **slot; NativeFn prev; uint64_t lastKey; unsigned long long lastAt; } g_tr[TR_MAX];
+static int g_ntr = 0;
+static int scriptOff(void *node, unsigned char *code)
+{
+    static const int offs[] = { 0x60, 0x58, 0x68, 0x70, 0x50 };
+    for (int k = 0; k < 5; k++) {
+        unsigned char *data = (unsigned char *)rdp(node, offs[k]); int num = 0; rd32((char *)node + offs[k] + 8, &num);
+        if (data && num > 0 && num < 0x400000 && code >= data && code <= data + num) return (int)(code - data);
+    }
+    return -1;
+}
+static void trLog(int i, void *ctx, unsigned char *stack)
+{
+    char line[1024]; int n = 0; char b1[96], b2[96], b3[96];
+    uint64_t key = 0; unsigned long long now = GetTickCount64();
+    n += snprintf(line + n, sizeof line - n, "%llu\t%s\t%s", now, g_tr[i].label, ctx ? nameStr(nameOf(ctx), b1, sizeof b1) : "-");
+    unsigned char *fr = stack;
+    for (int d = 0; d < 5 && fr && readable(fr, 0x78); d++) {
+        void *node = rdp(fr, FRAME_NODE), *obj = rdp(fr, FRAME_OBJECT); unsigned char *code = (unsigned char *)rdp(fr, 0x20);
+        int off = node && code ? scriptOff(node, code) : -1;
+        if (d == 0) key = (uint64_t)(uintptr_t)node ^ ((uint64_t)off << 40);
+        n += snprintf(line + n, sizeof line - n, "%s%s.%s@%d", d == 0 ? "\t" : " < ",
+                      obj ? nameStr(nameOf(obj), b2, sizeof b2) : "-", node ? nameStr(nameOf(node), b3, sizeof b3) : "-", off);
+        if (n > (int)sizeof line - 200) break;
+        fr = (unsigned char *)rdp(fr, FRAME_PREV);
+    }
+    if (key == g_tr[i].lastKey && now - g_tr[i].lastAt < 1000) return;   /* same call site within 1 s (aim every tick) */
+    g_tr[i].lastKey = key; g_tr[i].lastAt = now;
+    FILE *f = fopen(TR_LOG, "a"); if (f) { fprintf(f, "%s\n", line); fclose(f); }
+}
+#define TRT(i) static void trThunk##i(void *ctx, unsigned char *stack, void *result) { trLog(i, ctx, stack); g_tr[i].prev(ctx, stack, result); }
+TRT(0) TRT(1) TRT(2) TRT(3) TRT(4) TRT(5) TRT(6) TRT(7)
+static void *g_trThunks[TR_MAX] = { (void *)trThunk0, (void *)trThunk1, (void *)trThunk2, (void *)trThunk3, (void *)trThunk4, (void *)trThunk5, (void *)trThunk6, (void *)trThunk7 };
+__declspec(dllexport) int ln2_trace(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/tr_out.txt", "w"); if (!out) return 0;
+    FILE *rq = fopen("ue4ss/Mods/LN2Couch/native/tr_req.txt", "r"); if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    char lab[32], hx[32];
+    while (fscanf(rq, "%31s %31s", lab, hx) == 2) {
+        int dup = 0; for (int i = 0; i < g_ntr; i++) if (!strcmp(g_tr[i].label, lab)) dup = 1;
+        if (dup) { fprintf(out, "%s уже\n", lab); continue; }
+        if (g_ntr >= TR_MAX) { fprintf(out, "%s нет места\n", lab); continue; }
+        int i = g_ntr; char msg[64];
+        strncpy(g_tr[i].label, lab, 31); g_tr[i].label[31] = 0; g_tr[i].slot = 0; g_tr[i].prev = 0;
+        if (hookFunc(hx, &g_tr[i].slot, &g_tr[i].prev, g_trThunks[i], msg, sizeof msg)) g_ntr++;
+        fprintf(out, "%s %s\n", lab, msg);
+    }
+    fclose(rq); fclose(out);
+    return 0;
+}

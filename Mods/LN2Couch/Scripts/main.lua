@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.42"
+local VERSION = "v8.43"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2577,7 +2577,7 @@ function forgetLevelRefs(why)
   if ORDR then ORDR.cur = nil end
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
-  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENSEE then ENSEE.orig = {}; ENSEE.ta = {} end; if P2MORT then P2MORT.a, P2MORT.hd = nil, nil end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
+  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENSEE then ENSEE.orig = {}; ENSEE.ta = {} end; if ENRT then ENRT.back = {} end; if P2MORT then P2MORT.a, P2MORT.hd = nil, nil end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
   if P2TRAIT then P2TRAIT.a, P2TRAIT.pp, P2TRAIT.list = nil, nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
@@ -3238,6 +3238,7 @@ function curtainTick()
   pcall(p2RepulsionTick)
   pcall(lvlEnemyTick)
   pcall(p2MortalTick)
+  pcall(enemyRetargetTick)
   pcall(chalkHooksInit)
   pcall(p2FallTick)
   pcall(armHooksTick)
@@ -13929,6 +13930,65 @@ end
 -- (Моно маска 4 «от Шестой», Шестая 2 «от игрока»; CanBeRepulsedBy — да в обе стороны, разбор exe+0x1162B80), но
 -- mRepulsionPriority у Шестой 1, у Моно 0: игра задумала, что ИИ-компаньон толкает и не уступает. Равноправие:
 -- пока Шестая у игрока 2 — её приоритет как у Моно; отдали ИИ — прежний
+-- v8.43: ЦЕЛЬ ВРАГА «ЛИПНЕТ». UTargetAnalyzer держит текущую цель (запись обнаружения по +0x98, объект — слабая ссылка
+-- записи +0x80) и меняет её, только когда она стала недоступной (exe+0x111F4E0: проверка exe+0x10FB2C0 → сброс
+-- +0x110B8C0 → выбор +0x11137A0). Игра рассчитана на одного игрока: охотник со стрельбой первым опознал Моно
+-- (журнал 05:15:56) и держал его, сколько бы Шестая ни стояла рядом. Равноправие: если цель — один герой, а другой
+-- замечен врагом и ближе на 1,5 м, на один такт тип текущей цели убирается из «можно целить» — враг сам выбирает
+-- заново из замеченных; затем маска возвращается
+ENRT = ENRT or { back = {} }
+function enemyRetargetTick()
+  if S.frames % 6 ~= 2 then return end
+  for k, b in pairs(ENRT.back) do
+    if S.frames >= b.at then
+      pcall(function() if valid(b.ta) then b.ta.mTargetablePawns = b.m end end)
+      ENRT.back[k] = nil
+    end
+  end
+  local p2 = (SIXP and SIXP.on and SIX_PLAYER and valid(S.mono)) and P2PAWN() or nil
+  if not valid(p2) then return end
+  local function idx(o) local r = peekRun({ { o:GetAddress() + 0xC, 4 } }); return r and r[1] ~= "ERR" and PK_i32(r[1], 0) or -1 end
+  local mi, si = idx(S.mono), idx(p2)
+  local ml, cl = S.mono:K2_GetActorLocation(), p2:K2_GetActorLocation()
+  for _, ta in ipairs(FindAllOf("TargetAnalyzer") or {}) do
+    pcall(function()
+      if not valid(ta) or ENRT.back[addrOf(ta)] then return end
+      local en = ta.mPawnSelf; if not valid(en) then return end
+      local el = en:K2_GetActorLocation()
+      local dm = math.sqrt((el.X - ml.X)^2 + (el.Y - ml.Y)^2 + (el.Z - ml.Z)^2)
+      local ds = math.sqrt((el.X - cl.X)^2 + (el.Y - cl.Y)^2 + (el.Z - cl.Z)^2)
+      if dm > 4000 and ds > 4000 then return end
+      local o = peekRun({ { ta:GetAddress() + 0x98, 8 } }); if not o or o[1] == "ERR" then return end
+      local rec = PK_u64(o[1], 0); if rec == 0 then return end
+      local o2 = peekRun({ { rec + 0x80, 4 } }); if not o2 or o2[1] == "ERR" then return end
+      local ti = PK_i32(o2[1], 0)
+      local cur = ti == mi and "m" or (ti == si and "s" or nil)
+      if not cur then return end
+      local other, bit, why
+      if cur == "m" and ds + 150 < dm then other, bit = si, 2 elseif cur == "s" and dm + 150 < ds then other, bit = mi, 4 else return end
+      -- другой герой должен быть уже замечен этим врагом (его список восприятия)
+      local seen = false
+      for _, pa in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
+        if valid(pa) and addrOf(pa.mPawnSelf) == addrOf(en) then
+          local q = peekRun({ { pa:GetAddress() + 0xD8, 16 } }); local arr, n = PK_u64(q[1], 0), PK_i32(q[1], 8)
+          if n > 0 and n < 16 then
+            local q2 = peekRun({ { arr, n * 16 } })
+            for i = 0, n - 1 do local r = PK_u64(q2[1], i * 16); local q3 = r ~= 0 and peekRun({ { r + 0x30, 12 } }) or nil
+              if q3 and q3[1] ~= "ERR" and PK_i32(q3[1], 8) == other and PK_hx2bytes(q3[1], 4) ~= 0 then seen = true end end
+          end
+        end
+      end
+      if not seen then return end
+      local m = ta.mTargetablePawns
+      ENRT.back[addrOf(ta)] = { ta = ta, m = m, at = S.frames + 15 }
+      ta.mTargetablePawns = m & ~bit
+      ENRT.said = ENRT.said or {}
+      if S.frames - (ENRT.said[addrOf(en)] or -1000) < 90 then return end
+      ENRT.said[addrOf(en)] = S.frames
+      log("враг %s: цель %s, а %s ближе (%.0f / %.0f см) и замечен(а) — пусть выберет заново", cname(en), cur == "m" and "Моно" or "Шестая", cur == "m" and "Шестая" or "Моно", cur == "m" and ds or dm, cur == "m" and dm or ds)
+    end)
+  end
+end
 -- v8.41: ШЕСТАЯ-ИГРОК БЫЛА НЕУЯЗВИМА. Смертность Шестой (sixMortalApply) с v4.03 выключена при AVATAR_TEST (эпоха
 -- клона: настоящая Шестая под ИИ неуязвима, как в игре) — и в режиме Шестой-игрока у неё mImmuneToDamage = true
 -- (журналы «смерть (Шестая): … неуязвим true»). Удар в сарае убивает через DeathSystem.Kill (мимо здоровья), а выстрел

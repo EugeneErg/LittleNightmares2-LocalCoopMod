@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.60"
+local VERSION = "v8.61"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21355,6 +21355,12 @@ function playpalBoundsTick()
           if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and nmOf(ctx):find("RestartFromCheckpoint") and not S.deathTDAt then
             S.deathTDAt = S.frames + 2
             log("перезапуск с точки: как смерть — убираю второго игрока до пересоздания героев, потом подключу заново")
+          elseif SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and S.deathTDAt and S.deathTDAt > S.frames + 2 then
+            -- v8.61: смерть — тоже сразу в ConfirmKill. Отсчёт от Kill (+45 тактов ≈ 4 с) опоздал: журнал v8.60 20:02 —
+            -- Kill 42.57, ConfirmKill 44.44, герои пересозданы в 47.2, второй игрок не убран → его контроллер уничтожен,
+            -- LocalPlayer id=1 остался пустым, CreatePlayer — nil, Шестая у ИИ до конца (то же 19:58)
+            S.deathTDAt = S.frames + 2
+            log("смерть: подтверждена — убираю второго игрока до пересоздания героев, потом подключу заново")
           end
         end)
       end)

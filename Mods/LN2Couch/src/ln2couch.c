@@ -1940,3 +1940,60 @@ __declspec(dllexport) int ln2_playerpick(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_shoothook */
+/*
+ * v8.80: KNOW WHO SHOOTS. Every shot of the hunter is UFirearmComponent::Shoot (exe+0x1205230) or ShootAutoHit
+ * (exe+0x1205630). A detour at their entry records the return address (the exact native caller) and a counter, then
+ * runs the original prologue (relocated: no rip-relative bytes) and continues. Journal v8.79: all native "player"
+ * lookups in the AI code gave Six, yet two shots went through Mono (25 and 4 cm) — the aim comes from elsewhere.
+ *   ln2_shoothook(): install once (checks exact prologue bytes); ln2_shootinfo(): native/sh_out.txt
+ */
+static volatile unsigned long long g_shRet = 0, g_ahRet = 0, g_shN = 0, g_ahN = 0;
+static unsigned char *g_shStub = 0;
+static int detour(unsigned char *fn, const unsigned char *pro, int n, unsigned char *stub, volatile unsigned long long *retVar, volatile unsigned long long *cnt)
+{
+    if (memcmp(fn, pro, n)) return 0;
+    unsigned char *p = stub;
+    /* mov rax,[rsp] ; mov [retVar],rax ; mov rax,[cnt] ; inc rax ; mov [cnt],rax */
+    *p++ = 0x48; *p++ = 0x8B; *p++ = 0x04; *p++ = 0x24;
+    *p++ = 0x48; *p++ = 0xA3; *(unsigned long long *)p = (unsigned long long)(uintptr_t)retVar; p += 8;
+    *p++ = 0x48; *p++ = 0xA1; *(unsigned long long *)p = (unsigned long long)(uintptr_t)cnt; p += 8;
+    *p++ = 0x48; *p++ = 0xFF; *p++ = 0xC0;
+    *p++ = 0x48; *p++ = 0xA3; *(unsigned long long *)p = (unsigned long long)(uintptr_t)cnt; p += 8;
+    memcpy(p, pro, n); p += n;                                   /* original prologue */
+    *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4; *(unsigned long long *)p = (unsigned long long)(uintptr_t)(fn + n); p += 8;
+    DWORD old; if (!VirtualProtect(fn, 14, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    unsigned char j[14] = { 0xFF, 0x25, 0, 0, 0, 0 }; *(unsigned long long *)(j + 6) = (unsigned long long)(uintptr_t)stub;
+    memcpy(fn, j, 14);                                           /* 14 ≤ n bytes replaced; the rest of the prologue is never reached */
+    VirtualProtect(fn, 14, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), fn, 14);
+    return 1;
+}
+__declspec(dllexport) int ln2_shoothook(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/sh_out.txt", "w"); if (!out) return 0;
+    if (g_shStub) { fprintf(out, "OK уже\n"); fclose(out); return 0; }
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    static const unsigned char P1[15] = {0x48,0x8b,0xc4,0x48,0x89,0x58,0x10,0x48,0x89,0x70,0x18,0x55,0x57,0x41,0x56};
+    static const unsigned char P2[19] = {0x4c,0x8b,0xdc,0x55,0x53,0x49,0x8d,0xab,0x98,0xfe,0xff,0xff,0x48,0x81,0xec,0x58,0x02,0x00,0x00};
+    unsigned char *stub = (unsigned char *)VirtualAlloc(0, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!stub) { fprintf(out, "ERR память\n"); fclose(out); return 0; }
+    int a = detour(base + 0x1205230, P1, 15, stub, &g_shRet, &g_shN);
+    int b = detour(base + 0x1205630, P2, 19, stub + 0x100, &g_ahRet, &g_ahN);
+    g_shStub = stub;
+    fprintf(out, "OK Shoot %s, ShootAutoHit %s\n", a ? "поставлено" : "НЕТ", b ? "поставлено" : "НЕТ");
+    fclose(out);
+    return 0;
+}
+__declspec(dllexport) int ln2_shootinfo(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/si_out.txt", "w"); if (!out) return 0;
+    unsigned long long base = (unsigned long long)(uintptr_t)GetModuleHandleA(NULL);
+    fprintf(out, "Shoot %llu, последний из exe+0x%llX | ShootAutoHit %llu, последний из exe+0x%llX\n",
+            g_shN, g_shRet ? g_shRet - base : 0, g_ahN, g_ahRet ? g_ahRet - base : 0);
+    fclose(out);
+    return 0;
+}

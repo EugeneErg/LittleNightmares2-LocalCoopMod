@@ -1755,13 +1755,14 @@ static void *ahPick(void)
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
     void *mono = ((GetPawnFn)(base + 0x1259750))();
     g_ahCalls++;
-    if (!mono || mono != g_mono || !g_clone || !g_lvlEnemy || !g_uoaOk) return mono;
+    /* v8.71: Mono — the game's own answer (after a respawn g_mono is stale for a moment: journal 20:41–20:44) */
+    if (!mono || !g_clone || !g_lvlEnemy || !g_uoaOk) return mono;
     if (!uoAlive(g_lvlEnemy, g_lvlEnemyIdx) || !uoAlive(g_clone, g_cloneIdx)) return mono;
     float le[3], lm[3], lc[3];
-    if (!actorLoc(g_lvlEnemy, le) || !actorLoc(g_mono, lm) || !actorLoc(g_clone, lc)) return mono;
+    if (!actorLoc(g_lvlEnemy, le) || !actorLoc(mono, lm) || !actorLoc(g_clone, lc)) return mono;
     double em = dist3(le, lm), ec = dist3(le, lc);
-    void *pick = g_lvlLast == g_clone ? (em + 150.0 < ec ? g_mono : g_clone) : (ec + 150.0 < em ? g_clone : g_mono);
-    g_lvlLast = pick;
+    void *pick = g_lvlLast == g_clone ? (em + 150.0 < ec ? mono : g_clone) : (ec + 150.0 < em ? g_clone : mono);
+    g_lvlLast = pick == mono ? g_mono : pick;
     if (pick == g_clone) g_ahSix++;
     return pick;
 }

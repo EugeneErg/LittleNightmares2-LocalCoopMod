@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.50"
+local VERSION = "v8.51"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14018,6 +14018,28 @@ function enemyRetargetTick()
       ENRT.tryAt = ENRT.tryAt or {}
       if S.frames - (ENRT.tryAt[addrOf(ta)] or -1000) < 60 then return end   -- не чаще раза в 2 с на врага
       ENRT.tryAt[addrOf(ta)] = S.frames
+      -- v8.51: нужный герой должен быть в кандидатах анализатора целей (+0xC8, объект кандидата — слабая ссылка +0x80).
+      -- Нет — значит, его опознание пришлось на запрет (маска, цели, признак «игрок»: журнал 05:55:50 — запись сброшена
+      -- в 50.04, признак «игрок» Шестой поставлен лишь в 50.63, опознана в ~50.5 — снова не кандидат). Тогда — сброс его
+      -- записи восприятия (опознает заново) вместо выбора
+      local inCand = false
+      pcall(function()
+        local q = peekRun({ { ta:GetAddress() + 0xC8, 16 } }); local arr, n = PK_u64(q[1], 0), PK_i32(q[1], 8)
+        if n > 0 and n < 32 then
+          local q2 = peekRun({ { arr, n * 16 } })
+          for i = 0, n - 1 do local c = PK_u64(q2[1], i * 16); local q3 = c ~= 0 and peekRun({ { c + 0x80, 4 } }) or nil
+            if q3 and q3[1] ~= "ERR" and PK_i32(q3[1], 0) == other then inCand = true end end
+        end
+      end)
+      if not inCand then
+        local okTrait = true
+        if other == si then pcall(function() okTrait = (p2.mPawnProperties.mCharacteristics % 2) == 1 end) end
+        if other == si and okTrait and (ta.mTargetablePawns & 4) ~= 0 then
+          pcall(enemyResetSixRecord, en)
+          log("враг %s: %s замечен(а), но не в кандидатах цели — опознание заново", cname(en), other == si and "Шестая" or "Моно")
+        end
+        return
+      end
       if not ENRT.fn then pcall(function() ENRT.fn = package.loadlib(NATIVE_DLL, "ln2_retarget") end) end
       if not ENRT.fn then return end
       local m = ta.mTargetablePawns

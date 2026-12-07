@@ -1,0 +1,26 @@
+# Ручные исключения категорий умных точек (перекрывают общие признаки), v7.23.
+# Общий признак сюжета: класс приказа (исчезнуть / особое состояние / предмет / головоломка / особое AnimState) или
+# анимация, которая САМА двигает Шестую (у анимации включено корневое движение И приказ его разрешает).
+# Ниже — точки, где признака нет в данных: действие с предметом мира «на месте» (сюжет) или реакция, сдвигающая на шаг (декор).
+# Строка: уровень:точка<TAB>категория<TAB>почему. Категории: декор, путь, сюжет, нет.
+LVL_3_130_PlayRoom:SmartPointActor_1	декор	оглядывается (анимация сдвигает, но это оформление) (реакция со сдвигом)
+LVL_3_240_Prosthetics_IntroRoom:SmartPointActor_1	сюжет	ломает руку пациенту — действие с миром (действие с предметом на месте)
+LVL_3_355_MorgueHandRoom:SmartPointActor3	декор	испуг, реакция (реакция со сдвигом)
+LVL_3_355_MorgueHandRoom:SmartPointActor_1	декор	реакция на Моно, испуг (реакция со сдвигом)
+LVL_3_470_DoctorIncineratorRoom:SP_SixPullBars	сюжет	по смыслу: ANIM_Six_IncineratorBarPull (действие с предметом на месте)
+LVL_4_110_ApartmentTVRoom_TVEvent:SmartPointActor2	сюжет	сцена «Шестая у телевизора» (действие с предметом на месте)
+LVL_2_040_AbandonedStairwell:SmartPointActor1_SixWaitOnTable	сюжет	стоит на телевизоре-противовесе: Моно сталкивает другой телевизор, и её поднимает на этаж выше (прохождения) (действие с предметом на месте)
+LVL_2_080_SchoolExteriorPlayground:SmartPointActor1_SixSitOnBench	декор	садится на скамейку (реакция со сдвигом)
+LVL_2_080_SchoolExteriorPlayground:SmartPointActor_InspectTrash	декор	роется в мусоре (реакция со сдвигом)
+LVL_2_115_LightTrapPuzzle:SP_StandbyPoint3_2	декор	испуг и зов (реакция со сдвигом)
+LVL_2_201_TeacherBuildup_SixRevenge:SmartPointActor1_SixWaitSmartpoint_0	декор	осматривается, испуг (реакция со сдвигом)
+LVL_2_205_MusicRoom_Teacher_2:SP_StandbyPoint_AboveTeacher	сюжет	на верёвке над учительницей — положение в сцене (действие с предметом на месте)
+LVL_2_440_SmallSchoolCourtyard:SP_RunToDoor	путь	добежать до двери (без шагов)
+LVL_2_560_MakeshiftBridge:SP_SixExitSchoolVent	сюжет	выбирается из вентиляции — переход сцены (действие с предметом на месте)
+LVL_2_580_RaincoatStorageRoom:SP_CoatSwitch	сюжет	надевает плащ — сюжет (действие с предметом на месте)
+LVL_GC_148_Cabin_Kitchen:SP_SmartMine_EnterKitchen	декор	осторожно входит (реакция со сдвигом)
+LVL_GC_155_Cabin_Attic_02:SP_StandbyPoint3_2	декор	шаги без приказов — ждёт (без шагов)
+LVL_1_100_TutorialJumpLong:SmartPointActor_LongJumpPrepare	декор	готовится к прыжку — прыгает игрок (шаг без приказа + ожидание)
+LVL_161_HuntersShed_OLD:SmartPoint_SixPullPlank	сюжет	тянет доску — действие с миром (старый уровень) (действие с предметом на месте)
+LVL_GC_155_Cabin_Attic_02:SP_SixPushSuitcaseLid	сюжет	по смыслу: ANIM_Player_PushingStart, ANIM_Player_PushOverObject (действие с предметом на месте)
+LVL_2_180_ClassroomStudyRafters:ASP_TeacherSearchRafters_A	нет	точка учительницы

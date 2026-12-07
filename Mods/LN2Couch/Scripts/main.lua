@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.49"
+local VERSION = "v8.50"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13893,6 +13893,7 @@ function enemySeeSixTick()
         if not ENSEE.orig[k] and (m & 4) ~= 0 and (m & 2) == 0 then
           ENSEE.orig[k] = m
           a.mIgnoredPawnTypes = m & ~4
+          pcall(enemyResetSixRecord, a.mPawnSelf)
           local own = "?"; pcall(function() own = cname(a:GetOuter():GetOuter()) end)
           log("враги: %s теперь замечает Шестую (маска %d → %d)", own, m, m & ~4)
         end
@@ -13920,28 +13921,12 @@ function enemySeeSixTick()
           ta.mTargetablePawns = m | 4
           local own = "?"; pcall(function() own = cname(ta.mPawnSelf) end)
           log("враги: %s теперь может целиться и в Шестую (цели %d → %d)", own, m, m | 4)
-          -- v8.42: если враг уже заметил Шестую (она в его списке восприятия) — решение «не цель» уже принято; даём
-          -- анализатору новое событие обнаружения (OnDetectionOnDemand, «осмотреть»), только для уже замеченной
-          pcall(function()
-            local six = P2PAWN(); if not valid(six) then return end
-            local en = ta.mPawnSelf
-            for _, pa in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
-              if valid(pa) and addrOf(pa.mPawnSelf) == addrOf(en) then
-                local si = PK_i32(peekRun({ { six:GetAddress() + 0xC, 4 } })[1], 0)
-                local o = peekRun({ { pa:GetAddress() + 0xD8, 16 } }); local arr, n = PK_u64(o[1], 0), PK_i32(o[1], 8)
-                local seen = false
-                if n > 0 and n < 16 then
-                  local o2 = peekRun({ { arr, n * 16 } })
-                  for i = 0, n - 1 do local rec = PK_u64(o2[1], i * 16); local o3 = rec ~= 0 and peekRun({ { rec + 0x38, 4 } }) or nil; if o3 and o3[1] ~= "ERR" and PK_i32(o3[1], 0) == si then seen = true end end
-                end
-                if seen then
-                  local l = six:K2_GetActorLocation()
-                  local ok, e = pcall(function() pa:OnDetectionOnDemand({ X = l.X, Y = l.Y, Z = l.Z }, six, 0) end)
-                  log("враги: %s уже заметил Шестую до снятия запретов — повторное обнаружение: %s", own, ok and "ok" or tostring(e))
-                end
-              end
-            end
-          end)
+          -- v8.50: «уже замечена» — запись восприятия Шестой опознана ПОД запретом: флаг «опознан» ставится при полной
+          -- осведомлённости независимо от фильтра типов (exe+0x10FEB57), а сообщение анализатору целей (обработчик
+          -- exe+0x110DB10 → OnObjectIdentified → кандидаты +0xC8) шло только через фильтр — и больше не повторяется
+          -- (exe+0x10FEBC7). OnDetectionOnDemand (v8.42) это не меняет. Сбрасываем запись (осведомлённость и «опознан») —
+          -- враг опознаёт её заново уже без запрета
+          pcall(enemyResetSixRecord, ta.mPawnSelf, own)
         end
       elseif ENSEE.ta[k] then
         ta.mTargetablePawns = ENSEE.ta[k]; ENSEE.ta[k] = nil
@@ -13964,6 +13949,26 @@ end
 -- (журнал 05:15:56) и держал его, сколько бы Шестая ни стояла рядом. Равноправие: если цель — один герой, а другой
 -- замечен врагом и ближе на 1,5 м, на один такт тип текущей цели убирается из «можно целить» — враг сам выбирает
 -- заново из замеченных; затем маска возвращается
+function enemyResetSixRecord(en, own)
+  local six = P2PAWN(); if not (valid(six) and valid(en)) then return end
+  local si = PK_i32(peekRun({ { six:GetAddress() + 0xC, 4 } })[1], 0)
+  for _, pa in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
+    if valid(pa) and addrOf(pa.mPawnSelf) == addrOf(en) then
+      local o = peekRun({ { pa:GetAddress() + 0xD8, 16 } }); local arr, n = PK_u64(o[1], 0), PK_i32(o[1], 8)
+      if n > 0 and n < 16 then
+        local o2 = peekRun({ { arr, n * 16 } })
+        for i = 0, n - 1 do
+          local rec = PK_u64(o2[1], i * 16)
+          local o3 = rec ~= 0 and peekRun({ { rec + 0x30, 12 } }) or nil
+          if o3 and o3[1] ~= "ERR" and PK_i32(o3[1], 8) == si then
+            local r = pokeRun({ { rec + 0x30, 0 }, { rec + 0x34, 0 } })
+            log("враги: %s опознал Шестую под запретом — запись восприятия сброшена (опознает заново): %s", own or cname(en), r and table.concat(r, " ") or "нет записи")
+          end
+        end
+      end
+    end
+  end
+end
 ENRT = ENRT or { back = {} }
 function enemyRetargetTick()
   if S.frames % 6 ~= 2 then return end

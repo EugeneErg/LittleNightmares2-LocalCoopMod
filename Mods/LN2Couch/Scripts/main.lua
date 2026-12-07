@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.51"
+local VERSION = "v8.52"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14036,7 +14036,10 @@ function enemyRetargetTick()
         if other == si then pcall(function() okTrait = (p2.mPawnProperties.mCharacteristics % 2) == 1 end) end
         if other == si and okTrait and (ta.mTargetablePawns & 4) ~= 0 then
           pcall(enemyResetSixRecord, en)
-          log("враг %s: %s замечен(а), но не в кандидатах цели — опознание заново", cname(en), other == si and "Шестая" or "Моно")
+          local dm2, ds2 = "?", "?"
+          pcall(function() dm2 = tostring(S.mono.mPawnProperties.mDynamicCharacteristics) end)
+          pcall(function() ds2 = tostring(p2.mPawnProperties.mDynamicCharacteristics) end)
+          log("враг %s: %s замечен(а), но не в кандидатах цели — опознание заново (динамические признаки [ИИ-несёт=1, спрятан=2]: Моно %s, Шестая %s)", cname(en), other == si and "Шестая" or "Моно", dm2, ds2)
         end
         return
       end

@@ -1737,3 +1737,56 @@ __declspec(dllexport) int ln2_trace(void *L)
     fclose(rq); fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_autohit */
+/*
+ * v8.69: FOUND BY TRACE + DECOMPILATION. The hunter's own shooting pattern (UShootAfterAimingPattern, exe+0x1170FF0)
+ * reads the chalkboard flag /AI/ForceShotAutoHit (set by the level script, e.g. HuntingGrounds) and then shoots with a
+ * guaranteed hit at GetHeliosPlayerPawn() — called natively (exe+0x1171056), so the mod's "who is the player" (which
+ * works on script calls) never sees it: the auto-hit always went to Mono, whoever was closer. This replaces that one
+ * call: the hero nearer to the enemy the level is chasing with (the same choice the level script gets, hysteresis
+ * 150 cm); if anything is unknown — the game's answer (Mono). A tiny stub near the exe (rel32 reach) jumps here.
+ *   ln2_autohit(): installs once; native/ah_out.txt — "OK"/"ERR …" and counters
+ */
+static void *g_ahStub = 0; static long long g_ahCalls = 0, g_ahSix = 0;
+typedef void *(*GetPawnFn)(void);
+static void *ahPick(void)
+{
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    void *mono = ((GetPawnFn)(base + 0x1259750))();
+    g_ahCalls++;
+    if (!mono || mono != g_mono || !g_clone || !g_lvlEnemy || !g_uoaOk) return mono;
+    if (!uoAlive(g_lvlEnemy, g_lvlEnemyIdx) || !uoAlive(g_clone, g_cloneIdx)) return mono;
+    float le[3], lm[3], lc[3];
+    if (!actorLoc(g_lvlEnemy, le) || !actorLoc(g_mono, lm) || !actorLoc(g_clone, lc)) return mono;
+    double em = dist3(le, lm), ec = dist3(le, lc);
+    void *pick = g_lvlLast == g_clone ? (em + 150.0 < ec ? g_mono : g_clone) : (ec + 150.0 < em ? g_clone : g_mono);
+    g_lvlLast = pick;
+    if (pick == g_clone) g_ahSix++;
+    return pick;
+}
+__declspec(dllexport) int ln2_autohit(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/ah_out.txt", "w"); if (!out) return 0;
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    unsigned char *site = base + 0x1171056;
+    if (g_ahStub) { fprintf(out, "OK уже стоит; вызовов %lld, Шестой %lld\n", g_ahCalls, g_ahSix); fclose(out); return 0; }
+    if (!readable(site, 5) || site[0] != 0xE8 || site + 5 + *(int *)(site + 1) != base + 0x1259750) { fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0; }
+    /* stub within ±2 GB of the call site: mov rax, imm64; jmp rax */
+    unsigned char *stub = 0;
+    for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub; a -= 0x10000)
+        stub = (unsigned char *)VirtualAlloc((void *)a, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!stub) { fprintf(out, "ERR нет памяти у exe\n"); fclose(out); return 0; }
+    long long rel = (long long)(stub - (site + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { fprintf(out, "ERR далеко\n"); fclose(out); return 0; }
+    stub[0] = 0x48; stub[1] = 0xB8; *(void **)(stub + 2) = (void *)ahPick; stub[10] = 0xFF; stub[11] = 0xE0;
+    DWORD old;
+    if (!VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &old)) { fprintf(out, "ERR защита\n"); fclose(out); return 0; }
+    *(int *)(site + 1) = (int)rel;
+    VirtualProtect(site + 1, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
+    g_ahStub = stub;
+    fprintf(out, "OK поставлено\n"); fclose(out);
+    return 0;
+}

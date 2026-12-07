@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.68"
+local VERSION = "v8.69"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v8.68"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch31.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch32.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch31.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch32.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -2459,7 +2459,7 @@ STRN = STRN or { fn = nil, err = false, hooked = false, sig = nil }
 function streamNative(line)
   if not STRN.fn and not STRN.err then
     local fn, e = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch31.dll", "ln2_stream") end
+    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch32.dll", "ln2_stream") end
     if fn then STRN.fn = fn else STRN.err = true; log("подгрузка (игра): библиотека не загружена: %s", tostring(e)) end
   end
   if not STRN.fn then return nil end
@@ -3270,6 +3270,7 @@ function curtainTick()
   SPT("ct: targetWatchTick"); pcall(targetWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   if S.frames % 60 == 33 then SPT("ct: traceInit"); pcall(traceInit) end
+  if S.frames % 60 == 45 then SPT("ct: autoHitInit"); pcall(autoHitInit) end
   SPT("ct: chalkHooksInit"); pcall(chalkHooksInit)
   SPT("ct: p2FallTick"); pcall(p2FallTick)
   SPT("ct: armHooksTick"); pcall(armHooksTick)
@@ -3894,9 +3895,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch31.dll"
-EXT_DLL = DIR .. "native/ln2couch31.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch31.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch32.dll"
+EXT_DLL = DIR .. "native/ln2couch32.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch32.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -12663,7 +12664,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch31.dll"
+POKE_DLL = DIR .. "native/ln2couch32.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -14109,6 +14110,22 @@ end
 -- кандидатах цели её нет (журнал v8.51 05:59:35/40). Пока Шестая у игрока 2 — у неё тоже есть UDeathHandler (как у
 -- Моно: данные смерти пусты до гибели, игра ставит их сама); отдали ИИ — компонент убирается
 P2DH = P2DH or {}
+-- v8.69: ВЫСТРЕЛ «НАВЕРНЯКА» — В МОНО ВСЕГДА. Найдено следом и декомпиляцией: шаблон стрельбы охотника
+-- (ShootAfterAimingPattern, exe+0x1170FF0) при флаге доски /AI/ForceShotAutoHit (ставит сценарий уровня) стреляет с
+-- гарантированным попаданием в GetHeliosPlayerPawn(), вызванный из кода игры напрямую (exe+0x1171056) — «кто игрок»
+-- мода (он на вызовах из сценариев) этого не видит: попадание всегда в Моно. Пользователь: «если бы бежала Шестая, а Моно
+-- стоял — повернулся бы к Моно». ln2_autohit заменяет этот один вызов: герой ближе к врагу уровня (тот же выбор, что
+-- получает сценарий, запас 1.5 м); неизвестно — ответ игры (Моно)
+AUTOHIT = AUTOHIT or { done = false }
+function autoHitInit()
+  if AUTOHIT.done or not (SIX_PLAYER and WHO and WHO.ok) then return end
+  local fn = nil; pcall(function() fn = package.loadlib(NATIVE_DLL, "ln2_autohit") end)
+  AUTOHIT.done = true
+  if not fn then log("выстрел наверняка: нет ln2_autohit"); return end
+  fn()
+  local r = "?"; pcall(function() local o = io.open(DIR .. "native/ah_out.txt", "r"); r = o:read("*l") or "?"; o:close() end)
+  log("выстрел наверняка (охотник): цель — ближний к нему герой, а не всегда Моно: %s", r)
+end
 -- v8.66: ЗНАТЬ, А НЕ ГАДАТЬ. Нативный след (ln2_trace): у функций движка, которые зовёт сценарий, — кто зовёт: объект,
 -- функция Blueprint и смещение в её байткоде, и цепочка до 5 кадров вверх. По смещению — точное место в разборе
 -- байткода уровня/охотника (kflow). Журнал — native/trace_log.txt. Только чтение, функция исполняется как была
@@ -15570,7 +15587,7 @@ ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была �
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch31.dll", "ln2_order") end
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch32.dll", "ln2_order") end
     if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
   end
   if not ORL.fn then return nil end

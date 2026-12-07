@@ -1752,6 +1752,10 @@ static void *g_ahStub = 0; static long long g_ahCalls = 0, g_ahSix = 0;
 typedef void *(*GetPawnFn)(void);
 static void ahLog(const char *why, double em, double ec, void *pick, void *mono)
 {
+    static const char *lastWhy = 0; static void *lastPick = 0; static unsigned long long lastAt = 0;
+    unsigned long long now = GetTickCount64();
+    if (why == lastWhy && pick == lastPick && now - lastAt < 5000) return;   /* v8.79: no spam (tick functions) */
+    lastWhy = why; lastPick = pick; lastAt = now;
     FILE *f = fopen("ue4ss/Mods/LN2Couch/native/ah_log.txt", "a"); if (!f) return;
     fprintf(f, "%llu\t%s\tдо Моно %.0f\tдо Шестой %.0f\t→ %s\n", GetTickCount64(), why, em, ec, pick == mono ? "Моно" : (pick == g_clone ? "Шестая" : "?"));
     fclose(f);
@@ -1867,7 +1871,9 @@ static void *ppPick(void *ov)
 {
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
     void *mono = ((OvPawnFn)(base + 0x125A930))(ov);
-    if (!mono || !g_clone || !g_lvlEnemy || !g_uoaOk) return mono;
+    /* only if the answer is the player hero (Mono or a new Mono of the same class) — the getter is generic */
+    if (!mono || (mono != g_mono && (!g_monoCls || !readable(mono, 0x18) || rdp(mono, OFF_CLASS) != g_monoCls))) return mono;
+    if (!g_clone || !g_lvlEnemy || !g_uoaOk) return mono;
     if (!uoAlive(g_lvlEnemy, g_lvlEnemyIdx) || !uoAlive(g_clone, g_cloneIdx)) return mono;
     float le[3], lm[3], lc[3];
     if (!actorLoc(g_lvlEnemy, le) || !actorLoc(mono, lm) || !actorLoc(g_clone, lc)) return mono;
@@ -1882,7 +1888,11 @@ __declspec(dllexport) int ln2_playerpick(void *L)
     (void)L;
     FILE *out = fopen("ue4ss/Mods/LN2Couch/native/pp_out.txt", "w"); if (!out) return 0;
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    static const unsigned int sites[] = { 0x117B3C6, 0x117B592, 0x117C6C3, 0x117CB16 };
+    /* v8.79: all native "player" lookups in the enemy-AI code (perception 0x10F…, analyzers, patterns up to 0x11D…) —
+       v8.78's 4 pattern sites returned Six (ah_log) yet the aim still went to Mono (perception tracks "the player") */
+    static const unsigned int sites[] = { 0x117B3C6, 0x117B592, 0x117C6C3, 0x117CB16,
+        0x10F5446, 0x10F779C, 0x10F7BF5, 0x110F211, 0x11171EA, 0x113CBDC, 0x1148C3E, 0x11515C0, 0x11704F8, 0x1183F4E,
+        0x1199EF4, 0x11BDFD8, 0x11CB7C6 };
     if (!g_ppStub) {
         unsigned char *stub = 0;
         for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub; a -= 0x10000)
@@ -1904,7 +1914,29 @@ __declspec(dllexport) int ln2_playerpick(void *L)
         *(int *)(site + 1) = (int)rel; VirtualProtect(site + 1, 4, old, &old);
         FlushInstructionCache(GetCurrentProcess(), site, 5); ok++;
     }
-    fprintf(out, "OK %d из %d\n", ok, (int)(sizeof sites / sizeof sites[0]));
+    fprintf(out, "OK %d из %d", ok, (int)(sizeof sites / sizeof sites[0]));
+    /* GetHeliosPlayerPawn() called natively in the AI code (0x1171056 is ln2_autohit's): same picker without argument */
+    static const unsigned int sites2[] = { 0x111D299, 0x111D2A3, 0x1149C5E };
+    static unsigned char *stub2 = 0;
+    if (!stub2) {
+        for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub2; a -= 0x10000)
+            stub2 = (unsigned char *)VirtualAlloc((void *)a, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (stub2) { stub2[0] = 0x48; stub2[1] = 0xB8; *(void **)(stub2 + 2) = (void *)ahPick; stub2[10] = 0xFF; stub2[11] = 0xE0; }
+    }
+    int ok2 = 0;
+    for (unsigned i = 0; stub2 && i < sizeof sites2 / sizeof sites2[0]; i++) {
+        unsigned char *site = base + sites2[i];
+        if (!readable(site, 5) || site[0] != 0xE8) continue;
+        unsigned char *tgt = site + 5 + *(int *)(site + 1);
+        if (tgt == stub2) { ok2++; continue; }
+        if (tgt != base + 0x1259750) continue;
+        long long rel = (long long)(stub2 - (site + 5));
+        if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) continue;
+        DWORD old; if (!VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
+        *(int *)(site + 1) = (int)rel; VirtualProtect(site + 1, 4, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), site, 5); ok2++;
+    }
+    fprintf(out, "; GetHeliosPlayerPawn %d из %d\n", ok2, (int)(sizeof sites2 / sizeof sites2[0]));
     fclose(out);
     return 0;
 }

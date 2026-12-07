@@ -1686,11 +1686,20 @@ static int scriptOff(void *node, unsigned char *code)
     }
     return -1;
 }
-static void trLog(int i, void *ctx, unsigned char *stack)
+static void trLog(int i, void *ctx, unsigned char *stack, void *result)
 {
     char line[1024]; int n = 0; char b1[96], b2[96], b3[96];
+    /* v8.68: label "Lvl…" — only calls from a level script (caller object name starts with LVL_), logged after the call
+       with the answer (*result — an object pointer, e.g. GetHeliosPlayerPawn) */
+    int lvl = !strncmp(g_tr[i].label, "Lvl", 3);
+    if (lvl) {
+        void *o0 = stack && readable(stack, 0x20) ? rdp(stack, FRAME_OBJECT) : 0;
+        if (!o0 || strncmp(nameStr(nameOf(o0), b1, sizeof b1), "LVL_", 4)) return;
+    }
     uint64_t key = 0; unsigned long long now = GetTickCount64();
-    n += snprintf(line + n, sizeof line - n, "%llu\t%s\t%s", now, g_tr[i].label, ctx ? nameStr(nameOf(ctx), b1, sizeof b1) : "-");
+    if (lvl) { void *r = result && readable(result, 8) ? *(void **)result : 0;
+        n += snprintf(line + n, sizeof line - n, "%llu\t%s\t=%s", now, g_tr[i].label, r ? (r == g_mono ? "Моно" : (r == g_clone ? "Шестая" : nameStr(nameOf(r), b1, sizeof b1))) : "-"); }
+    else n += snprintf(line + n, sizeof line - n, "%llu\t%s\t%s", now, g_tr[i].label, ctx ? nameStr(nameOf(ctx), b1, sizeof b1) : "-");
     unsigned char *fr = stack;
     for (int d = 0; d < 5 && fr && readable(fr, 0x78); d++) {
         void *node = rdp(fr, FRAME_NODE), *obj = rdp(fr, FRAME_OBJECT); unsigned char *code = (unsigned char *)rdp(fr, 0x20);
@@ -1705,7 +1714,9 @@ static void trLog(int i, void *ctx, unsigned char *stack)
     g_tr[i].lastKey = key; g_tr[i].lastAt = now;
     FILE *f = fopen(TR_LOG, "a"); if (f) { fprintf(f, "%s\n", line); fclose(f); }
 }
-#define TRT(i) static void trThunk##i(void *ctx, unsigned char *stack, void *result) { trLog(i, ctx, stack); g_tr[i].prev(ctx, stack, result); }
+#define TRT(i) static void trThunk##i(void *ctx, unsigned char *stack, void *result) { \
+    if (g_tr[i].label[0] == 'L') { g_tr[i].prev(ctx, stack, result); trLog(i, ctx, stack, result); } \
+    else { trLog(i, ctx, stack, 0); g_tr[i].prev(ctx, stack, result); } }
 TRT(0) TRT(1) TRT(2) TRT(3) TRT(4) TRT(5) TRT(6) TRT(7)
 static void *g_trThunks[TR_MAX] = { (void *)trThunk0, (void *)trThunk1, (void *)trThunk2, (void *)trThunk3, (void *)trThunk4, (void *)trThunk5, (void *)trThunk6, (void *)trThunk7 };
 __declspec(dllexport) int ln2_trace(void *L)

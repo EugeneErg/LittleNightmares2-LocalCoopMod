@@ -107,7 +107,18 @@ After:   Player 1 ─ PlayerController 1 ─ Mono
 
 ## Compatibility
 
-Tested on the Steam version of Little Nightmares II Enhanced, December 2026. A game update can change the internals the mod relies on. If the mod stops working after an update, please open an issue.
+Mod version: **v8.94 (alpha)**.
+
+Tested on the Steam version of Little Nightmares II Enhanced (December 2026) with this game executable:
+
+| | |
+|---|---|
+| File | `Helios\Binaries\Win64\Little_Nightmares_II_Enhanced-Win64-Shipping.exe` |
+| Size | 90 082 816 bytes |
+| Date | 9 October 2025 |
+| Engine | Unreal Engine 4.26 |
+
+The game itself reports version 1.0.0.0 for every build, so compare the file size and date. A game update can change the internals the mod relies on. If the mod stops working after an update, please open an issue.
 
 ## Troubleshooting
 

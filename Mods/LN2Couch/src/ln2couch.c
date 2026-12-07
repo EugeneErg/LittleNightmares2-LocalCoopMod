@@ -1867,12 +1867,26 @@ __declspec(dllexport) int ln2_chalk_target(void *L)
  */
 typedef void *(*OvPawnFn)(void *ov);
 static void *g_ppStub = 0;
+static void *ppPickCore(void *mono);
 static void *ppPick(void *ov)
 {
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    void *mono = ((OvPawnFn)(base + 0x125A930))(ov);
+    return ppPickCore(((OvPawnFn)(base + 0x125A930))(ov));
+}
+/* v8.81: the hunter's aim pattern (exe+0x112C240) aims AimAtActor at exe+0x125AAC0(Overseer) = *(Overseer+0xE8) — a
+   second "player" getter. Found by the v8.80 shot detour: Shoot called from exe+0x1129519 (lambda of that pattern) */
+static void *ppPick2(void *ov)
+{
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    return ppPickCore(((OvPawnFn)(base + 0x125AAC0))(ov));
+}
+static void *ppPickCore(void *mono)
+{
     /* only if the answer is the player hero (Mono or a new Mono of the same class) — the getter is generic */
-    if (!mono || (mono != g_mono && (!g_monoCls || !readable(mono, 0x18) || rdp(mono, OFF_CLASS) != g_monoCls))) return mono;
+    if (!mono || (mono != g_mono && (!g_monoCls || !readable(mono, 0x18) || rdp(mono, OFF_CLASS) != g_monoCls))) {
+        if (mono) ahLog("ответ игры — не герой (оставлен)", -1, -1, 0, mono);
+        return mono;
+    }
     if (!g_clone || !g_lvlEnemy || !g_uoaOk) return mono;
     if (!uoAlive(g_lvlEnemy, g_lvlEnemyIdx) || !uoAlive(g_clone, g_cloneIdx)) return mono;
     float le[3], lm[3], lc[3];
@@ -1936,7 +1950,28 @@ __declspec(dllexport) int ln2_playerpick(void *L)
         *(int *)(site + 1) = (int)rel; VirtualProtect(site + 1, 4, old, &old);
         FlushInstructionCache(GetCurrentProcess(), site, 5); ok2++;
     }
-    fprintf(out, "; GetHeliosPlayerPawn %d из %d\n", ok2, (int)(sizeof sites2 / sizeof sites2[0]));
+    fprintf(out, "; GetHeliosPlayerPawn %d из %d", ok2, (int)(sizeof sites2 / sizeof sites2[0]));
+    static const unsigned int sites3[] = { 0x112C251, 0x11BDFD1, 0x11CB7BF };
+    static unsigned char *stub3 = 0;
+    if (!stub3) {
+        for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub3; a -= 0x10000)
+            stub3 = (unsigned char *)VirtualAlloc((void *)a, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (stub3) { stub3[0] = 0x48; stub3[1] = 0xB8; *(void **)(stub3 + 2) = (void *)ppPick2; stub3[10] = 0xFF; stub3[11] = 0xE0; }
+    }
+    int ok3 = 0;
+    for (unsigned i = 0; stub3 && i < sizeof sites3 / sizeof sites3[0]; i++) {
+        unsigned char *site = base + sites3[i];
+        if (!readable(site, 5) || site[0] != 0xE8) continue;
+        unsigned char *tgt = site + 5 + *(int *)(site + 1);
+        if (tgt == stub3) { ok3++; continue; }
+        if (tgt != base + 0x125AAC0) continue;
+        long long rel = (long long)(stub3 - (site + 5));
+        if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) continue;
+        DWORD old; if (!VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
+        *(int *)(site + 1) = (int)rel; VirtualProtect(site + 1, 4, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), site, 5); ok3++;
+    }
+    fprintf(out, "; прицел (Overseer+0xE8) %d из %d\n", ok3, (int)(sizeof sites3 / sizeof sites3[0]));
     fclose(out);
     return 0;
 }

@@ -2038,3 +2038,39 @@ __declspec(dllexport) int ln2_shootinfo(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_removelp */
+/*
+ * v8.84: a LocalPlayer left without a PlayerController (death/respawn race) cannot be removed from Lua
+ * (RemovePlayer needs the controller), and CreatePlayer refuses its gamepad id — Six stays with the AI. The game's own
+ * UGameplayStatics::RemovePlayer (exe+0x2AF3800) does: GameInstance (world+0x180) -> vtable+0x2F0 RemoveLocalPlayer(lp).
+ * This calls that same virtual directly with the orphan LocalPlayer. Guards: both alive in GUObjectArray, class names
+ * contain "GameInstance" / "LocalPlayer". Game thread (Lua tick).
+ *   request native/rl_req.txt "<gi hex> <gi idx> <lp hex> <lp idx>"   response native/rl_out.txt
+ */
+typedef char (*RemoveLpFn)(void *gi, void *lp);
+__declspec(dllexport) int ln2_removelp(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/rl_out.txt", "w"); if (!out) return 0;
+    FILE *rq = fopen("ue4ss/Mods/LN2Couch/native/rl_req.txt", "r"); if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned long long g = 0, l = 0; int gi_ = -1, li_ = -1;
+    int n = fscanf(rq, "%llx %d %llx %d", &g, &gi_, &l, &li_); fclose(rq);
+    if (n != 4) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+    void *gi = (void *)(uintptr_t)g, *lp = (void *)(uintptr_t)l;
+    /* in a freshly loaded copy of the DLL (bridge, game running) the object table and names are not set up: then the
+       index stored in the object must match what Lua read, and Lua has checked the classes by name */
+    if (g_uoaOk) { if (!uoAlive(gi, gi_) || !uoAlive(lp, li_)) { fprintf(out, "ERR не живы\n"); fclose(out); return 0; } }
+    else if (!readable((char *)gi + 0xC, 4) || !readable((char *)lp + 0xC, 4) || *(int *)((char *)gi + 0xC) != gi_ || *(int *)((char *)lp + 0xC) != li_) { fprintf(out, "ERR индексы\n"); fclose(out); return 0; }
+    char b1[96], b2[96]; const char *c2 = "LocalPlayer";
+    if (g_toStr) {
+        const char *c1 = nameStr(nameOf(rdp(gi, OFF_CLASS)), b1, sizeof b1); c2 = nameStr(nameOf(rdp(lp, OFF_CLASS)), b2, sizeof b2);
+        if (!strstr(c1, "GameInstance") || !strstr(c2, "LocalPlayer")) { fprintf(out, "ERR классы %s / %s\n", c1, c2); fclose(out); return 0; }
+    }
+    void **vt = (void **)rdp(gi, 0);
+    if (!vt || !readable(vt + 0x2F0 / 8, 8)) { fprintf(out, "ERR vtable\n"); fclose(out); return 0; }
+    char r = ((RemoveLpFn)vt[0x2F0 / 8])(gi, lp);
+    fprintf(out, "OK удалён %d (%s)\n", (int)r, c2);
+    fclose(out);
+    return 0;
+}

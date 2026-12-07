@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.46"
+local VERSION = "v8.47"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1192,7 +1192,10 @@ local function findHeroes()
     if valid(p) and not (AV and AV.pawn and valid(AV.pawn) and p:GetAddress() == AV.pawn:GetAddress()) and not (DEAD_CLONES[p:GetAddress()] and S.frames - DEAD_CLONES[p:GetAddress()] < 600) then   -- v2.39: второй герой опыта — не Моно
       local c = cname(p)
       local p2 = false; if EARLY_P2 then pcall(function() p2 = (p.Controller.Player.ControllerId or 0) > 0 end) end   -- v5.92: герой игрока 2 — не Моно
-      if c:find("^BP_PlayerPawn") and not p2 then monos[#monos + 1] = p elseif c:find("^BP_SixPawn") then six = p end
+      -- v8.47: разбираемая Шестая (смертная с v8.41: убита и удаляется — без CharacterMovement, журнал 05:37:37 «режим
+      -- UObject…», «GravityScale … nullptr») — не герой: мод читал и звал её до фатала 05:37:38
+      if c:find("^BP_PlayerPawn") and not p2 then monos[#monos + 1] = p
+      elseif c:find("^BP_SixPawn") then local cm = nil; pcall(function() cm = p.CharacterMovement end); if valid(cm) then six = p end end
     end
   end
   -- Моно — герой, которым управляет игрок (у остальных контроллера нет)

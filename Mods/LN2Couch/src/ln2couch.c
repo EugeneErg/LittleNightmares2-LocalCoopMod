@@ -90,7 +90,11 @@ static void *g_mono = 0, *g_clone = 0, *g_monoCls = 0, *g_cloneCls = 0;
    otherwise both roles are Six and Mono's push is not read. Only pointers are compared (never dereferenced) */
 #define DUO_MAX 32
 static void *g_duo[DUO_MAX]; static int g_nduo = 0, g_duoPos = 0;
-static void *g_duoCls = 0;   /* v8.32: only parts of puzzles (APuzzlePieceActor) — enemies ask "partner" too */
+static void *g_duoCls = 0;
+/* v8.38: a level script (excluded: "as in the game" — Mono) while an enemy hunts near the heroes (chase scripted by the
+   level, e.g. the hunter's shooting in HuntingGrounds: CheckPlayerCloseKillDistance, aim offset — all GetHeliosPlayerPawn)
+   gets the hero nearer to that enemy (hysteresis 150 cm). The enemy is chosen by Lua; alive is checked by GUObjectArray */
+static void *g_lvlEnemy = 0, *g_lsaCls = 0; static int g_lvlEnemyIdx = -1; static void *g_lvlLast = 0;   /* v8.32: only parts of puzzles (APuzzlePieceActor) — enemies ask "partner" too */
 static int duoHas(void *a) { if (!a) return 0; for (int i = 0; i < g_nduo; i++) if (g_duo[i] == a) return 1; return 0; }
 static void duoAdd(void *a) { if (!a || duoHas(a)) return; g_duo[g_duoPos] = a; g_duoPos = (g_duoPos + 1) % DUO_MAX; if (g_nduo < DUO_MAX) g_nduo++; }
 static int g_monoIdx = -1, g_cloneIdx = -1;
@@ -110,9 +114,9 @@ static FNameToStringFn g_toStr = 0;
 
 /* ---- log of who asks ---- */
 enum { R_OFF, R_KEEP, R_NOCALLER, R_NOACTOR, R_OWNCLONE, R_OWNMONO, R_EXCL, R_NOLOC_ACT, R_NOLOC_HERO, R_FAR,
-       R_NEARMONO, R_NEARCLONE, R_PLAYPAL, R_SIX, R_PIN, R_DUO, R_COUNT };
+       R_NEARMONO, R_NEARCLONE, R_PLAYPAL, R_SIX, R_PIN, R_DUO, R_LVLENEMY, R_COUNT };
 static const char *R_NAMES[R_COUNT] = { "выкл", "уже решено", "нет вызывающего", "не вещь в мире", "часть клона",
-    "часть Моно", "исключение", "нет места вещи", "нет места героев", "далеко", "ближе Моно", "ближе клон", "напарник?", "сама Шестая", "привязан моду", "вещь на двоих" };
+    "часть Моно", "исключение", "нет места вещи", "нет места героев", "далеко", "ближе Моно", "ближе клон", "напарник?", "сама Шестая", "привязан моду", "вещь на двоих", "сценарий уровня: ближе к врагу" };
 typedef struct {
     int fn;                   /* 0 player, 1 playpal */
     int reason;
@@ -323,6 +327,16 @@ static void decide(int fn, unsigned char *stack, void *result)
     if (actor == g_mono) { st_own++; st_mono++; spy(fn, R_OWNMONO, cur, caller, actor, -1, -1); return; }
     if (g_six && actor == g_six) { spy(fn, R_SIX, cur, caller, actor, -1, -1); return; }   /* the real Six (offstage) — as in the game */
     if (duoHas(actor)) { spy(fn, R_DUO, cur, caller, actor, -1, -1); return; }   /* v8.30: a thing for two — "player" stays Mono */
+    if (g_lvlEnemy && g_lsaCls && isA(actor, g_lsaCls) && g_uoaOk && uoAlive(g_lvlEnemy, g_lvlEnemyIdx)) {
+        float le[3], lm2[3], lc2[3];
+        if (actorLoc(g_lvlEnemy, le) && actorLoc(g_mono, lm2) && actorLoc(g_clone, lc2)) {
+            double em = dist3(le, lm2), ec = dist3(le, lc2);
+            void *pick = g_lvlLast == g_clone ? (em + 150.0 < ec ? g_mono : g_clone) : (ec + 150.0 < em ? g_clone : g_mono);
+            g_lvlLast = pick; *(void **)result = pick;
+            if (pick == g_clone) { st_clone++; st_lastCloneCaller = caller; } else st_mono++;
+            spy(fn, R_LVLENEMY, pick, caller, actor, em, ec); return;
+        }
+    }
     for (int i = 0; i < nExcl; i++) if (isA(actor, cExcl[i])) { st_excl++; spy(fn, R_EXCL, cur, caller, actor, -1, -1); return; }
     if (classExcluded(actor)) { st_excl++; spy(fn, R_EXCL, cur, caller, actor, -1, -1); return; }
     float la[3], lm[3], lc[3];
@@ -467,6 +481,8 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "scene")) cScene = hexp(v);
         else if (!strcmp(k, "exclclear")) nExcl = 0;
         else if (!strcmp(k, "duoclear")) { g_nduo = 0; g_duoPos = 0; }
+        else if (!strcmp(k, "lsacls")) g_lsaCls = hexp(v);
+        else if (!strcmp(k, "lvlenemy")) { void *e = hexp(v); if (e != g_lvlEnemy) g_lvlLast = 0; g_lvlEnemy = e; g_lvlEnemyIdx = e && readable((char *)e + 0xC, 4) ? *(int *)((char *)e + 0xC) : -1; }
         else if (!strcmp(k, "duocls")) { g_duoCls = hexp(v); g_nduo = 0; g_duoPos = 0; }
         else if (!strcmp(k, "excl")) { if (nExcl < 16) cExcl[nExcl++] = hexp(v); }
         else if (!strcmp(k, "offroot")) offRoot = atoi(v);

@@ -1,10 +1,10 @@
-*.dll
-*.txt
+# runtime files the mod writes next to itself
+Win64/ue4ss/UE4SS.log
+Win64/ue4ss/Mods/LN2Couch/*.txt
+!Win64/ue4ss/Mods/LN2Couch/sp_categories.txt
+!Win64/ue4ss/Mods/LN2Couch/sp_overrides.txt
+!Win64/ue4ss/Mods/LN2Couch/enabled.txt
+Win64/ue4ss/Mods/LN2Couch/bridge_cmd.lua
+Win64/ue4ss/Mods/LN2Couch/native/*.txt
+Win64/ue4ss/Mods/LN2Couch/native/*.log
 *.dmp
-# Файлы самого мода (нужны в игре) — в репозитории:
-!Mods/LN2Couch/native/
-!Mods/LN2Couch/native/ln2couch42.dll
-!Mods/LN2Couch/sp_categories.txt
-!Mods/LN2Couch/sp_overrides.txt
-!Mods/LN2Couch/enabled.txt
-!Mods/LN2Couch/src/BUILD.txt

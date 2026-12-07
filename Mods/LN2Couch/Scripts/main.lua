@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.27"
+local VERSION = "v8.28"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2578,7 +2578,7 @@ function forgetLevelRefs(why)
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
   if ENSEE then ENSEE.orig = {} end   -- v8.21: восприятие врагов — новые объекты
-  if P2TRAIT then P2TRAIT.a, P2TRAIT.pp = nil, nil end; if P2DEATH then P2DEATH.at = nil end
+  if P2TRAIT then P2TRAIT.a, P2TRAIT.pp = nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
   if S then S.mono, S.six, S.ai, S.sixHD, S.monoHD = nil, nil, nil, nil, nil end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.22"
+local VERSION = "v8.23"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13753,7 +13753,16 @@ ENP = ENP or { hooked = false, latch = {}, n = 0, said = {} }
 function enemyPlayerHook()
   if ENP.hooked then return end
   ENP.hooked = true
-  local function isEnemy(p) local cn = cname(p); if cn:find("Nome") then return false end; for _, pt in ipairs(ENEMY_PAT) do if cn:find(pt) then return true end end; return false end
+  -- v8.23: враг — по типу героя самой игры (EPawnType: Kid, Hunter, Teacher, Bully, Doctor, TVPeep, Patient, Thinman,
+  -- MonsterSix, …), а не по списку имён классов: любой новый злодей — тоже. Не враги: Unspecified(0), Boy(1), Six(2),
+  -- Moth(70) и прототипы (100+); гномы — не враги
+  local function isEnemy(p)
+    local cn = cname(p); if cn:find("Nome") then return false end
+    local t = nil; pcall(function() t = p:GetPawnType() end)
+    if type(t) == "number" then return t >= 3 and t < 70 end
+    for _, pt in ipairs(ENEMY_PAT) do if cn:find(pt) then return true end end
+    return false
+  end
   local function pick(pattern)
     -- v8.21: герой игрока 2 — клон ИЛИ Шестая-игрок (P2PAWN); раньше только клон (AV.pawn), а перехват ставился
     -- из tnswTick, который без клона выходит сразу — в режиме Шестой-игрока враги её не выбирали вовсе

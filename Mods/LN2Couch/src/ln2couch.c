@@ -1799,7 +1799,7 @@ __declspec(dllexport) int ln2_autohit(void *L)
  * Target (0x145148a40), /AI/Target Distance (0x145148ad0); kill if Has && alive && Distance < 350. The analyzer's own
  * target (+0x98) may differ from it. This reads those three values with the game's own readers (exe+0x10E3650 bool,
  * +0x10E39A0 object, +0x10E32C0 float); chalkboard = *(brain + 0x28). Read-only, game thread.
- *   request native/ct_req.txt "<brain hex> <brain idx>"   response native/ct_out.txt one line
+ *   request native/ct_req.txt "<enemy pawn hex> <pawn idx>"   response native/ct_out.txt one line
  */
 typedef void *(*ChRd)(void *chalk, void *out, void *key);
 __declspec(dllexport) int ln2_chalk_target(void *L)
@@ -1814,9 +1814,16 @@ __declspec(dllexport) int ln2_chalk_target(void *L)
     static const unsigned char S2[16] = {0x48,0x8b,0xc4,0x48,0x89,0x58,0x08,0x48,0x89,0x68,0x10,0x48,0x89,0x70,0x20,0x57};
     static const unsigned char S3[16] = {0x48,0x8b,0xc4,0x48,0x89,0x58,0x18,0x48,0x89,0x68,0x20,0x56,0x48,0x81,0xec,0xe0};
     if (memcmp(base + 0x10E3650, S1, 16) || memcmp(base + 0x10E39A0, S2, 16) || memcmp(base + 0x10E32C0, S3, 16)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0; }
-    void *brain = (void *)(uintptr_t)b_;
-    if (!g_uoaOk || !uoAlive(brain, bi)) { fprintf(out, "ERR мозг не жив\n"); fclose(out); return 0; }
-    void *chalk = rdp(brain, 0x28);
+    /* v8.74: the AI chalkboard is the PAWN's character chalkboard: wrapper = pawn+0x500 (GetCharacterChalkboardWrapper,
+       exe+0x116A940), chalkboard = *(wrapper+0x28) (execGetChalkboardValue exe+0x12424C0 passes exactly that to these
+       readers). v8.72 took *(controller.mBrain+0x28) — garbage, fatal. The wrapper's class name must contain "Chalkboard" */
+    void *pawn = (void *)(uintptr_t)b_;
+    if (!g_uoaOk || !uoAlive(pawn, bi)) { fprintf(out, "ERR враг не жив\n"); fclose(out); return 0; }
+    void *wr = rdp(pawn, 0x500);
+    if (!wr || !readable(wr, 0x30)) { fprintf(out, "ERR нет обёртки доски\n"); fclose(out); return 0; }
+    { void *wc = rdp(wr, OFF_CLASS); char cb[96]; const char *cn = wc ? nameStr(nameOf(wc), cb, sizeof cb) : "-";
+      if (!strstr(cn, "Chalkboard")) { fprintf(out, "ERR +0x500 не доска (%s)\n", cn); fclose(out); return 0; } }
+    void *chalk = rdp(wr, 0x28);
     if (!chalk || !readable(chalk, 0x200)) { fprintf(out, "ERR нет доски\n"); fclose(out); return 0; }
     unsigned char bo[64] = {0}, oo[0x100] = {0}, fo[64] = {0};
     ((ChRd)(base + 0x10E3650))(chalk, bo, base + 0x5148a10);

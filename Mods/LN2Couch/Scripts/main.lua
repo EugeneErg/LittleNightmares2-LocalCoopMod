@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.26"
+local VERSION = "v8.27"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2578,6 +2578,7 @@ function forgetLevelRefs(why)
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
   if ENSEE then ENSEE.orig = {} end   -- v8.21: восприятие врагов — новые объекты
+  if P2TRAIT then P2TRAIT.a, P2TRAIT.pp = nil, nil end; if P2DEATH then P2DEATH.at = nil end
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
   if S then S.mono, S.six, S.ai, S.sixHD, S.monoHD = nil, nil, nil, nil, nil end
@@ -3227,6 +3228,8 @@ function rlvTick()
 end
 function curtainTick()
   pcall(deathHooksInit)
+  pcall(p2DeathTick)
+  pcall(p2TraitTick)
   pcall(checkpointSixTick)
   pcall(noSixOwnTick)
   pcall(chalkSixTick)
@@ -13902,6 +13905,44 @@ function checkpointSixTick()
     end)
   end
 end
+P2DEATH = P2DEATH or {}
+function p2DeathTick()
+  if not P2DEATH.at then return end
+  if S.frames - P2DEATH.at < 75 then return end
+  P2DEATH.at = nil
+  local monoAlive = true; pcall(function() monoAlive = S.mono:IsAlive() ~= false end)
+  if not monoAlive then log("смерть: Моно тоже погиб — возрождением занимается игра"); return end
+  local pc = nil
+  pcall(function() for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do if valid(c) and c.Player.ControllerId == 0 then pc = c end end end)
+  if not valid(pc) then log("смерть: контроллера игрока 1 нет — не возрождаю"); return end
+  local ok, err = pcall(function() StaticFindObject("/Script/Helios.Default__SpawningSystemsLibrary"):RespawnPlayer(pc) end)
+  log("смерть: Шестая игрока 2 погибла — возрождение у точки: %s", ok and "запущено" or ("ошибка " .. tostring(err)))
+end
+-- v8.27: ВРАГ НЕ ЗАМЕЧАЕТ ШЕСТУЮ, ПОКА МОНО НЕ ПОКАЖЕТСЯ. Журнал/пользователь 03:14–03:15: Шестая бегала и прыгала у
+-- мясника — ноль внимания; Моно дал о себе знать — мясник ударил Шестую (она ближе). Маска типов (v8.21) снята, но
+-- восприятие идёт по признакам героя: у Шестой «напарник» (mPawnProperties.mCharacteristics 2), у Моно «игрок» (1).
+-- Клон (класс Моно) был «игрок + напарник» (3) — его видели. Пока Шестая у игрока 2 — признак «игрок» и ей (как клону);
+-- отдали ИИ — прежние признаки
+P2TRAIT = P2TRAIT or {}
+function p2TraitTick()
+  if S.frames % 30 ~= 19 then return end
+  local six = S.six
+  local want = SIX_PLAYER and SIXP and SIXP.on and valid(six)
+  if want then
+    local a = addrOf(six)
+    if P2TRAIT.a ~= a then
+      local pp = nil; pcall(function() pp = six.mPawnProperties end)
+      if not valid(pp) then return end
+      local c = pp.mCharacteristics
+      if type(c) ~= "number" then return end
+      P2TRAIT.a, P2TRAIT.pp, P2TRAIT.orig = a, pp, c
+      if c % 2 == 0 then pp.mCharacteristics = c + 1; log("Шестая — второй игрок: признак «игрок» (признаки %d → %d) — враги видят её, как Моно", c, c + 1) end
+    end
+  elseif P2TRAIT.a then
+    pcall(function() if valid(P2TRAIT.pp) then P2TRAIT.pp.mCharacteristics = P2TRAIT.orig end end)
+    P2TRAIT.a, P2TRAIT.pp, P2TRAIT.orig = nil, nil, nil
+  end
+end
 function deathHooksInit()
   if TNSW.killHooked then return end
   TNSW.killHooked = true
@@ -13934,6 +13975,10 @@ function deathHooksInit()
         -- v8.13: герой второго игрока (Шестая) равен Моно: её смерть — тот же путь
         local p2hero = SIXP and SIXP.on and valid(S.six) and addrOf(p) == addrOf(S.six)
         if ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero) and S.coop then S.deathTDAt = S.frames + 45 end
+        -- v8.27: Шестая игрока 2 «бессмертна» (неуязвима, без обработчиков смерти): Kill по ней игра делает, но
+        -- никто не умирает и возрождения нет (журнал 03:15:32 — мясник ударил, Шестая стала ИИ и вернулась).
+        -- Смерть героя 2 = смерть героя: через 2.5 с (анимация) — возрождение у точки, как после смерти Моно
+        if p2hero then P2DEATH.at = S.frames; log("смерть: погибла Шестая игрока 2 — возрождение у точки через 2.5 с") end
         -- v5.72: смерть героя — следующее появление на местах игры
         if S.coop and ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero or (AV and valid(AV.pawn) and addrOf(p) == addrOf(AV.pawn))) then
           POS.armed = false; POS_LOAD = nil

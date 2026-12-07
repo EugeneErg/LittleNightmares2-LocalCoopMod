@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.57"
+local VERSION = "v8.58"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3265,6 +3265,7 @@ function curtainTick()
   SPT("ct: p2MortalTick"); pcall(p2MortalTick)
   SPT("ct: p2DeathHandlerTick"); pcall(p2DeathHandlerTick)
   SPT("ct: enemyRetargetTick"); pcall(enemyRetargetTick)
+  SPT("ct: shotDiagTick"); pcall(shotDiagTick)
   SPT("ct: chalkHooksInit"); pcall(chalkHooksInit)
   SPT("ct: p2FallTick"); pcall(p2FallTick)
   SPT("ct: armHooksTick"); pcall(armHooksTick)
@@ -14080,6 +14081,65 @@ end
 -- кандидатах цели её нет (журнал v8.51 05:59:35/40). Пока Шестая у игрока 2 — у неё тоже есть UDeathHandler (как у
 -- Моно: данные смерти пусты до гибели, игра ставит их сама); отдали ИИ — компонент убирается
 P2DH = P2DH or {}
+-- v8.58: РАЗБОР ВЫСТРЕЛОВ (только чтение). Пользователь: мясник целится в Шестую (журнал: цель Шестая, она играет
+-- GunshotReaction), но не попадает. Выстрел — UFirearmComponent::Shoot (exe+0x1205230, декомпиляция): трасса, итог
+-- (FHitResult 4.2x) копируется в компонент +0x188: +0x198 точка попадания, +0x1C8 начало, +0x1D4 конец трассы,
+-- +0x1F0 индекс объекта, в который попали. По каждому новому выстрелу: в кого попал, как близко трасса прошла от
+-- Шестой и от Моно, где её компонент-мишень Target (его двигает AdjustTargetForPlayerMiss)
+SHOTD = SHOTD or { fa = {}, last = {}, at = -1000 }
+function segDist(ax, ay, az, bx, by, bz, px, py, pz)
+  local dx, dy, dz = bx - ax, by - ay, bz - az
+  local l2 = dx * dx + dy * dy + dz * dz
+  local t = l2 > 0 and (((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / l2) or 0
+  t = math.max(0, math.min(1, t))
+  local qx, qy, qz = ax + dx * t - px, ay + dy * t - py, az + dz * t - pz
+  return math.sqrt(qx * qx + qy * qy + qz * qz)
+end
+function shotDiagTick()
+  if not (SIXP and SIXP.on and SIX_PLAYER) then return end
+  if S.frames - SHOTD.at > 90 then
+    SHOTD.at = S.frames; SHOTD.fa = {}
+    for _, h in ipairs(FindAllOf("BP_Hunter_C") or {}) do
+      pcall(function() if valid(h) then local f = h.Firearm; if valid(f) then SHOTD.fa[#SHOTD.fa + 1] = { r = refOf(f), h = refOf(h) } end end end)
+    end
+  end
+  if #SHOTD.fa == 0 or S.frames % 2 ~= 0 then return end
+  local six, mono = P2PAWN(), S.mono
+  for _, e in ipairs(SHOTD.fa) do
+    if e.r and refAlive(e.r) then
+      local q = peekRun({ { e.r.a + 0x188, 0x70 } })
+      if q and q[1] ~= "ERR" then
+        local h = q[1]
+        local sx, sy, sz = PK_f32(h, 0x40), PK_f32(h, 0x44), PK_f32(h, 0x48)
+        local key = string.format("%.0f,%.0f,%.0f", sx, sy, sz)
+        if SHOTD.last[e.r.a] ~= key then
+          local first = SHOTD.last[e.r.a] == nil
+          SHOTD.last[e.r.a] = key
+          if not first and (sx ~= 0 or sy ~= 0) then
+            local ex, ey, ez = PK_f32(h, 0x4C), PK_f32(h, 0x50), PK_f32(h, 0x54)
+            local hx, hy, hz = PK_f32(h, 0x10), PK_f32(h, 0x14), PK_f32(h, 0x18)
+            local blk = PK_hx2bytes(h, 0) % 2 == 1
+            local hitIdx = PK_i32(h, 0x68)
+            local who = "-"
+            local function d(p)
+              local r = "?"
+              pcall(function() local l = p:K2_GetActorLocation(); r = string.format("%.0f", segDist(sx, sy, sz, ex, ey, ez, l.X, l.Y, l.Z)) end)
+              return r
+            end
+            local ds, dm, dt = "?", "?", "?"
+            if valid(six) then ds = d(six); local rs = refOf(six); if rs and rs.i == hitIdx then who = "Шестая" end
+              pcall(function() local t = six.Target; if valid(t) then local l = t:K2_GetComponentLocation(); local a = six:K2_GetActorLocation()
+                dt = string.format("%.0f см от неё, трасса в %.0f см", math.sqrt((l.X - a.X) ^ 2 + (l.Y - a.Y) ^ 2 + (l.Z - a.Z) ^ 2), segDist(sx, sy, sz, ex, ey, ez, l.X, l.Y, l.Z)) end end) end
+            if valid(mono) then dm = d(mono); local rm = refOf(mono); if rm and rm.i == hitIdx then who = "Моно" end end
+            if who == "-" and hitIdx > 0 then who = "#" .. hitIdx end
+            log("выстрел мясника: попал в %s (%s), точка (%.0f,%.0f,%.0f), длина %.0f | трасса прошла от Шестой %s см, от Моно %s см | мишень Шестой (Target): %s",
+              who, blk and "есть удар" or "нет удара", hx, hy, hz, math.sqrt((ex - sx) ^ 2 + (ey - sy) ^ 2 + (ez - sz) ^ 2), ds, dm, dt)
+          end
+        end
+      end
+    end
+  end
+end
 -- v8.57: ОШИБКА v8.53 (по декомпиляции exe+0x116D5D0): условие обратное — цель только живой герой БЕЗ UDeathHandler.
 -- Компонент игра вешает на героя в момент убийства (журнал 06:09:45: BP_PlayerPawn_C.DeathHandler_… у Моно, до того —
 -- «обработчик смерти нет» и у Моно, и у Шестой). Есть обработчик = «уже убивают» = не цель. Добавлять его Шестой

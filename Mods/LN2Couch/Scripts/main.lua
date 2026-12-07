@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.87"
+local VERSION = "v8.88"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14532,6 +14532,34 @@ function segDist(ax, ay, az, bx, by, bz, px, py, pz)
   local qx, qy, qz = ax + dx * t - px, ay + dy * t - py, az + dz * t - pz
   return math.sqrt(qx * qx + qy * qy + qz * qz)
 end
+-- v8.88: ДРОБЬ ПО ШЕСТОЙ. Разбор BP_Hunter.HandleShotReached (байт-код): шум «Gunshot», затем SphereOverlapActors(точка
+-- попадания, 80 см, типы объектов [3,5]) и каждому найденному — SendDamageEvent (дробь, 50). Журнал v8.87 22:30–22:34: выстрелы
+-- в Шестую попадают в землю в 50–60 см перед ней (у Моно — 86 см, и он погибает: 22:30:34 «здоровье 10 → -40»), а у Шестой
+-- здоровье не меняется ни разу — сфера игры её не находит (почему — не выяснено: компоненты и их типы у героев одинаковы,
+-- мост pc2). Приём урона у Шестой исправен (мост dmg1: SendDamageEvent дробь 50 → здоровье -40 → путь смерти мода).
+-- Правило игры для Шестой-игрока: после выстрела, если её капсула в 80 см от точки попадания и она жива — тот же урон.
+function shotSixDamage(e, six, hx, hy, hz, sx, sy, sz, ex, ey, ez)
+  if not (SIXP and SIXP.on and SIX_PLAYER) or not valid(six) then return end
+  if not (e.h and refAlive(e.h)) then return end
+  local hd = nil; pcall(function() hd = six.mHealthDamageComponent end)
+  if not valid(hd) then return end
+  local alive = false; pcall(function() alive = hd:IsAlive() and not hd.mImmuneToDamage end)
+  if not alive then return end
+  local cap = six.CapsuleComponent
+  local c = cap:K2_GetComponentLocation()
+  local r, hh = cap:GetScaledCapsuleRadius(), cap:GetScaledCapsuleHalfHeight()
+  local seg = math.max(0, hh - r)
+  local z = math.max(c.Z - seg, math.min(c.Z + seg, hz))
+  local d = math.sqrt((hx - c.X) ^ 2 + (hy - c.Y) ^ 2 + (hz - z) ^ 2) - r
+  if d > 80 then return end
+  local hp0 = -1; pcall(function() hp0 = hd:RemainingHealth() end)
+  local lib = StaticFindObject("/Script/Helios.Default__WorldEventsLibrary")
+  local dx, dy, dz = ex - sx, ey - sy, ez - sz
+  local n = math.sqrt(dx * dx + dy * dy + dz * dz); if n < 1 then n = 1 end
+  local ok, err = pcall(function() lib:SendDamageEvent(six, e.h.o, 1, 1, 50, { X = hx, Y = hy, Z = hz }, { X = dx / n, Y = dy / n, Z = dz / n }) end)
+  local hp1 = -1; pcall(function() hp1 = hd:RemainingHealth() end)
+  log("выстрел мясника: Шестая в %.0f см от точки попадания (сфера игры 80) — урон дробью 50 как у Моно: %s, здоровье %.0f → %.0f", d, ok and "отправлен" or ("ошибка " .. tostring(err)), hp0, hp1)
+end
 function shotDiagTick()
   if not (SIXP and SIXP.on and SIX_PLAYER) then return end
   if S.frames - SHOTD.at > 90 then
@@ -14580,6 +14608,7 @@ function shotDiagTick()
             local hd = math.sqrt((hx - sx) ^ 2 + (hy - sy) ^ 2 + (hz - sz) ^ 2)
             local function fd(p) local r = "?"; pcall(function() local l = p:K2_GetActorLocation(); r = string.format("%.0f", math.sqrt((l.X - sx) ^ 2 + (l.Y - sy) ^ 2 + (l.Z - sz) ^ 2)) end); return r end
             si = string.format(" | от дула: до попадания %.0f, до Шестой %s, до Моно %s", hd, valid(six) and fd(six) or "-", valid(mono) and fd(mono) or "-") .. si
+            pcall(shotSixDamage, e, six, hx, hy, hz, sx, sy, sz, ex, ey, ez)
             log("выстрел мясника: попал в %s (%s), точка (%.0f,%.0f,%.0f), длина %.0f | трасса прошла от Шестой %s см, от Моно %s см | мишень Шестой (Target): %s%s",
               who, blk and "есть удар" or "нет удара", hx, hy, hz, math.sqrt((ex - sx) ^ 2 + (ey - sy) ^ 2 + (ez - sz) ^ 2), ds, dm, dt, si)
           end

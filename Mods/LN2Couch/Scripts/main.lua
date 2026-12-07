@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.72"
+local VERSION = "v8.73"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14147,7 +14147,9 @@ function nearSixWatchTick()
             local ti = sixTargetInfo(six)
             -- v8.72: цель глазами шаблонов (доска мозга: Has Target / Actor Target / Target Distance) — по ней бьёт удар вплотную
             local ct = "?"
-            pcall(function()
+            -- v8.73: ВЫКЛЮЧЕНО — фатал 21:02:40 внутри ln2_chalk_target (ответ пуст, последний шаг nearSixWatchTick):
+            -- раскладку доски/читателей я предположил, не проверив. Не включать, пока не проверено по дампу и коду
+            if NSW_CHALK_READ then pcall(function()
               local c = en.Controller; if not valid(c) then return end
               local br = c.mBrain; if not valid(br) then return end
               local rb = refOf(br); if not rb then return end
@@ -14156,7 +14158,7 @@ function nearSixWatchTick()
               local f = io.open(DIR .. "native/ct_req.txt", "w"); f:write(string.format("%x %d\n", rb.a, rb.i)); f:close()
               NSW.ct()
               local o = io.open(DIR .. "native/ct_out.txt", "r"); ct = o:read("*l") or "?"; o:close()
-            end)
+            end) end
             local st = NSW.near[k]
             local line = string.format("цель %s, кандидаты [%s], маска %s, Шестая: дин.признаки %s, жива %s, обработчик смерти %s | доска: %s",
               who, table.concat(cand, ","), tostring(ta.mTargetablePawns), hs, tostring(ti.alive), ti.dh and "ЕСТЬ" or "нет", ct)

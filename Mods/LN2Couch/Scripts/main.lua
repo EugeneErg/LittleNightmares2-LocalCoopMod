@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.64"
+local VERSION = "v8.65"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3266,6 +3266,7 @@ function curtainTick()
   SPT("ct: p2DeathHandlerTick"); pcall(p2DeathHandlerTick)
   SPT("ct: enemyRetargetTick"); pcall(enemyRetargetTick)
   SPT("ct: shotDiagTick"); pcall(shotDiagTick)
+  SPT("ct: enemyPreferNearTick"); local okPN, ePN = pcall(enemyPreferNearTick); if not okPN and not PREFN.err then PREFN.err = true; log("враги (ближний герой): ошибка %s", tostring(ePN)) end
   SPT("ct: targetWatchTick"); pcall(targetWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   SPT("ct: chalkHooksInit"); pcall(chalkHooksInit)
@@ -14107,6 +14108,82 @@ end
 -- кандидатах цели её нет (журнал v8.51 05:59:35/40). Пока Шестая у игрока 2 — у неё тоже есть UDeathHandler (как у
 -- Моно: данные смерти пусты до гибели, игра ставит их сама); отдали ИИ — компонент убирается
 P2DH = P2DH or {}
+-- v8.65: ДАЛЬНЕГО ГЕРОЯ ДЛЯ ВРАГА НЕТ. Выбор цели игры (exe+0x11137A0) сначала берёт тип «мальчик» (Моно), и при каждом
+-- новом выборе враг возвращается к Моно; разовый перевыбор (v8.43–8.46) держится до первого пересмотра. Пользователь:
+-- «отвечать, что Моно нет, если Шестая ближе». Системно и поровну: раз в 0.5 с у каждого врага — если один герой ближе
+-- другого на 1.5 м, уже в кандидатах цели (+0xC8) и не спрятан, бит типа дальнего (Моно 2, Шестая 4) убирается из
+-- mTargetablePawns. Тогда для проверки игры (exe+0x110AC70) дальний не цель: игра сама бросает его и берёт ближнего
+-- (exe+0x111F4E0). Перестал быть ближе / ушёл из кандидатов / спрятался — бит возвращается. Восприятие (видит, слышит)
+-- не трогается. Сценарные выстрелы уровня (зона ForceShot, AutoShootAt) — не через цель врага, их это не касается
+PREFN = PREFN or { cleared = {}, said = {}, ens = {} }
+PREF_NEAR_MARGIN = 150
+function enemyPreferNearTick()
+  if S.frames % 15 ~= 11 then return end
+  local on = SIXP and SIXP.on and SIX_PLAYER
+  local six, mono = P2PAWN(), S.mono
+  local list = FindAllOf("TargetAnalyzer") or {}
+  if not (on and valid(six) and valid(mono)) then
+    -- отпустить: вернуть убранные биты
+    for _, ta in ipairs(list) do
+      if valid(ta) then local k = addrOf(ta); local c = PREFN.cleared[k]
+        -- бит Шестой (4) не возвращаем, если его добавлял сам мод (ENSEE, v8.40): ENSEE вернёт пакетную маску без него
+        if c and c ~= 0 then if not (c == 4 and PREFN.ens[k]) then pcall(function() ta.mTargetablePawns = ta.mTargetablePawns | c end) end; PREFN.cleared[k] = nil; PREFN.ens[k] = nil end end
+    end
+    return
+  end
+  local rs, rm = refOf(six), refOf(mono)
+  if not (rs and rm) then return end
+  local hs, hm = 0, 0
+  pcall(function() hs = six.mPawnProperties.mDynamicCharacteristics or 0 end)
+  pcall(function() hm = mono.mPawnProperties.mDynamicCharacteristics or 0 end)
+  local ls, lm = six:K2_GetActorLocation(), mono:K2_GetActorLocation()
+  for _, ta in ipairs(list) do
+    if valid(ta) then
+      local en = nil; pcall(function() en = ta.mPawnSelf end)
+      if valid(en) and addrOf(en) ~= addrOf(six) and addrOf(en) ~= addrOf(mono) and cname(en) ~= "BP_PlayerPawn_C" then
+        local rt = refOf(ta)
+        if rt and refAlive(rt) then
+          local k = rt.a
+          local m = ta.mTargetablePawns
+          if type(m) == "number" then
+            local prev = PREFN.cleared[k] or 0
+            local full = m | prev
+            local le = en:K2_GetActorLocation()
+            local ds = math.sqrt((le.X - ls.X) ^ 2 + (le.Y - ls.Y) ^ 2 + (le.Z - ls.Z) ^ 2)
+            local dm = math.sqrt((le.X - lm.X) ^ 2 + (le.Y - lm.Y) ^ 2 + (le.Z - lm.Z) ^ 2)
+            -- кандидаты цели этого врага
+            local candS, candM = false, false
+            pcall(function()
+              local q = peekRun({ { rt.a + 0xC8, 16 } }); local arr, n = PK_u64(q[1], 0), PK_i32(q[1], 8)
+              if n > 0 and n < 32 then
+                local q2 = peekRun({ { arr, n * 16 } })
+                for i = 0, n - 1 do local c = PK_u64(q2[1], i * 16)
+                  if c ~= 0 then local q3 = peekRun({ { c + 0x80, 4 } })
+                    if q3 and q3[1] ~= "ERR" then local oi = PK_i32(q3[1], 0); if oi == rs.i then candS = true elseif oi == rm.i then candM = true end end end
+                end
+              end
+            end)
+            local okS = candS and (hs & 2) == 0 and (full & 4) ~= 0
+            local okM = candM and (hm & 2) == 0 and (full & 2) ~= 0
+            local want = 0
+            if prev == 2 and okS and ds < dm then want = 2          -- держим, пока Шестая ближе (без запаса)
+            elseif prev == 4 and okM and dm < ds then want = 4
+            elseif okS and ds + PREF_NEAR_MARGIN < dm then want = 2
+            elseif okM and dm + PREF_NEAR_MARGIN < ds then want = 4 end
+            if want ~= prev then
+              ta.mTargetablePawns = (full & ~want)
+              PREFN.cleared[k] = want ~= 0 and want or nil
+              PREFN.ens[k] = (want == 4 and ENSEE and ENSEE.ta and ENSEE.ta[k] ~= nil) or nil
+              log("враг %s: %s (до Шестой %.0f, до Моно %.0f см; маска целей %d → %d)", cname(en),
+                want == 2 and "Шестая ближе — Моно для него не цель" or (want == 4 and "Моно ближе — Шестая для него не цель" or "оба героя снова цели"),
+                ds, dm, m, full & ~want)
+            end
+          end
+        end
+      end
+    end
+  end
+end
 -- v8.63: НЕ ГАДАТЬ, КТО УБИЛ. Все пути урона в паке (разбор BP_Hunter, LVL_GC_1_500_HuntingGrounds): выстрел охотника
 -- → HandleShotReached → WorldEventsLibrary.SendDamageEvent(актёр в сфере у точки попадания); сценарий уровня — AutoShootAt
 -- (GetHeliosPlayerPawn) и AimAndShoot (пешка в зоне ForceShot); зона дротика — Kill(Death_DartGun). Перехватываем сами

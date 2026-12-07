@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.28"
+local VERSION = "v8.29"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2577,7 +2577,7 @@ function forgetLevelRefs(why)
   if ORDR then ORDR.cur = nil end
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
-  if ENSEE then ENSEE.orig = {} end   -- v8.21: восприятие врагов — новые объекты
+  if ENSEE then ENSEE.orig = {} end; if ENIGN then ENIGN.rec = {} end   -- v8.21: восприятие врагов — новые объекты
   if P2TRAIT then P2TRAIT.a, P2TRAIT.pp = nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
@@ -13843,6 +13843,53 @@ function enemySeeSixTick()
         a.mIgnoredPawnTypes = ENSEE.orig[k]; ENSEE.orig[k] = nil
       end
     end)
+  end
+  pcall(enemyIgnoreSixTick, want)
+end
+-- v8.29: ВРАГ ВСЁ РАВНО НЕ ЗАМЕЧАЕТ ШЕСТУЮ (маска уже снята). Пробы bk60–bk63: у охотника (Wilderness) зрение
+-- UVisualSensor.mActorsToIgnore = [BP_SixPawn] — игра сама велит врагу не видеть Шестую-компаньона. Нативный список
+-- обнаружений сенсоров (USensoryComponent+0x110) Шестую поэтому не содержал, до проверки маски дело не доходило.
+-- Теперь: пока Шестая у игрока 2 — во всех сенсорах всех восприятий (системно, любой враг) её место в списке
+-- «не видеть» занимает сам владелец сенсора (себя он и так не видит); отдали ИИ — Шестая возвращается в список
+ENIGN = ENIGN or { rec = {} }
+function enemyIgnoreSixTick(want)
+  local six = want and P2PAWN() or nil
+  local sa = valid(six) and addrOf(six) or nil
+  if sa then
+    for _, pa in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
+      pcall(function()
+        if not valid(pa) then return end
+        local ps = pa.mPawnSelf
+        if not valid(ps) or addrOf(ps) == sa then return end
+        pa.mSensors.mSensors:ForEach(function(_, el)
+          pcall(function()
+            local sn = el:get()
+            local arr = nil; pcall(function() arr = sn.mActorsToIgnore end)
+            if not arr then return end
+            arr:ForEach(function(j, e)
+              local x = e:get()
+              if valid(x) and addrOf(x) == sa then
+                e:set(ps)
+                ENIGN.rec[addrOf(sn) .. ":" .. j] = { s = sn, j = j, six = sa, own = addrOf(ps) }
+                log("враги: %s — зрение %s больше не игнорирует Шестую", cname(ps), sn:GetFName():ToString())
+              end
+            end)
+          end)
+        end)
+      end)
+    end
+  elseif next(ENIGN.rec) then
+    local six2 = nil; pcall(function() six2 = FindFirstOf("BP_SixPawn_C") end)
+    for k, r in pairs(ENIGN.rec) do
+      pcall(function()
+        if valid(r.s) and valid(six2) and addrOf(six2) == r.six then
+          r.s.mActorsToIgnore:ForEach(function(j, e)
+            if j == r.j then local x = e:get(); if valid(x) and addrOf(x) == r.own then e:set(six2) end end
+          end)
+        end
+      end)
+      ENIGN.rec[k] = nil
+    end
   end
 end
 -- v8.25: ТОЧКА БЕЗ ШЕСТОЙ В РЕЖИМЕ «ШЕСТАЯ — ВТОРОЙ ИГРОК». Точки в комнатах DLC (DarknessPuzzle, HatRoom…) — у точки игры

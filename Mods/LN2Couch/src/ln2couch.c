@@ -1877,8 +1877,14 @@ static void *ppPick(void *ov)
    second "player" getter. Found by the v8.80 shot detour: Shoot called from exe+0x1129519 (lambda of that pattern) */
 static void *ppPick2(void *ov)
 {
+    /* v8.82: *(Overseer+0xE8) is NOT a hero (journal v8.81: "не герой" — Mono's controller, probably). Only at the aim
+       site (0x112C251, AimAtActor + AimAction target — both take any actor): if the nearer hero is Six, give her pawn;
+       otherwise the game's own answer. The other two callers of 0x125AAC0 stay untouched */
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    return ppPickCore(((OvPawnFn)(base + 0x125AAC0))(ov));
+    void *orig = ((OvPawnFn)(base + 0x125AAC0))(ov);
+    void *m = ((OvPawnFn)(base + 0x125A930))(ov);
+    void *p = ppPickCore(m);
+    return (p && p == g_clone && p != m) ? p : orig;
 }
 static void *ppPickCore(void *mono)
 {
@@ -1951,7 +1957,7 @@ __declspec(dllexport) int ln2_playerpick(void *L)
         FlushInstructionCache(GetCurrentProcess(), site, 5); ok2++;
     }
     fprintf(out, "; GetHeliosPlayerPawn %d из %d", ok2, (int)(sizeof sites2 / sizeof sites2[0]));
-    static const unsigned int sites3[] = { 0x112C251, 0x11BDFD1, 0x11CB7BF };
+    static const unsigned int sites3[] = { 0x112C251 };
     static unsigned char *stub3 = 0;
     if (!stub3) {
         for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub3; a -= 0x10000)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.30"
+local VERSION = "v8.31"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13994,11 +13994,16 @@ end
 -- восприятие идёт по признакам героя: у Шестой «напарник» (mPawnProperties.mCharacteristics 2), у Моно «игрок» (1).
 -- Клон (класс Моно) был «игрок + напарник» (3) — его видели. Пока Шестая у игрока 2 — признак «игрок» и ей (как клону);
 -- отдали ИИ — прежние признаки
+-- v8.31: ПРИЗНАК «ИГРОК» ШЕСТОЙ ВЫКЛЮЧЕН. Он ломал вещи на двоих: подвижная часть пазла (exe+0x12B93D0 → StartAction
+-- exe+0x12C0980) решает «игрок/напарник» по признакам героя (exe+0x116C2E0: mCharacteristics бит 0, «игрок» важнее) —
+-- Шестая с признаками 3 бралась за люк как второй «игрок», bPlaypalGrabbing не ставился, люк вдвоём не открывался.
+-- А врагов на деле ослепляло не это, а список «не видеть» зрения (v8.29). Шестая — «напарник», как в игре
+P2_PLAYER_TRAIT = false
 P2TRAIT = P2TRAIT or {}
 function p2TraitTick()
   if S.frames % 30 ~= 19 then return end
   local six = S.six
-  local want = SIX_PLAYER and SIXP and SIXP.on and valid(six)
+  local want = P2_PLAYER_TRAIT and SIX_PLAYER and SIXP and SIXP.on and valid(six)
   if want then
     local a = addrOf(six)
     if P2TRAIT.a ~= a then

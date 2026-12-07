@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.89"
+local VERSION = "v8.90"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17655,11 +17655,21 @@ function sixPlayerSupportTick()
   pcall(function()
     for _, e in ipairs(smartNear(S.six, 250)) do
       if e.name:find("CabinLivingRoom") then break end   -- v7.58: особое место — там подсаживают её, сцену ведёт ИИ
-      if e.name:find("Hoist") then pt, pat, what = e, "Hoist", "подсадка"; break end
-      if e.name:find("LongJump") then pt, pat, what = e, "GoUseBestSmartPoint", "ловля в прыжке"; break end
+      -- v8.90: выключенное место пропускаем. Журнал v8.89 23:10:48–23:11:06: место ловли LongJumpPlayerInteraction
+      -- выключено (сценарий моста включает его только после верёвки и прыжка Шестой: EnableLongJump), а мод всё равно
+      -- включал ИИ «к лучшей точке» — ИИ уводил Шестую к другой точке («убегает куда-то»)
+      local en = true; pcall(function() en = e.o:IsEnabled() end)
+      if en then
+        if e.name:find("Hoist") then pt, pat, what = e, "Hoist", "подсадка"; break end
+        if e.name:find("LongJump") then pt, pat, what = e, "GoUseBestSmartPoint", "ловля в прыжке"; break end
+      elseif (e.name:find("Hoist") or e.name:find("LongJump")) and not SIXP.supOffSaid then
+        SIXP.supOffSaid = true
+        log("Шестая-игрок: место %s рядом, но выключено сценарием — поддержки нет", e.name:match("PersistentLevel%.([^%.]+)") or "?")
+      end
     end
   end)
   if not pt then return end
+  SIXP.supOffSaid = nil
   local ai = SIXP.ai
   if SIXP.ljList then pcall(ljRestore, "новая поддержка") end
   sixPlayerRelease("поддержка: " .. what)

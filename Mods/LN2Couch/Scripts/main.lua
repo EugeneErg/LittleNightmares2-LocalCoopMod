@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.23"
+local VERSION = "v8.24"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v8.23"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch23.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch24.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch23.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch24.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -2426,7 +2426,7 @@ function monoHidesLevel(n)
   end)
   return res
 end
--- v7.31: ПОДГРУЗКА ДЛЯ ДВОИХ в самой игре (ln2_stream, ln2couch23.dll): машина частей уровня игры не прячет и не
+-- v7.31: ПОДГРУЗКА ДЛЯ ДВОИХ в самой игре (ln2_stream, ln2couch24.dll): машина частей уровня игры не прячет и не
 -- выгружает части из списка «нужны второму герою» — список = части зон подгрузки, где стоит Шестая/клон (hvwCloneNeeds).
 -- Журнал v7.29: игра выгружала LVL_GC_151_Cabin_Hallway_Front 7 раз за 10 с, мод возвращал после и сдавался на 20 с —
 -- пол под Шестой пропадал. Теперь выгрузки нет вовсе; старое удержание после выгрузки — запасное.
@@ -2434,7 +2434,7 @@ STRN = STRN or { fn = nil, err = false, hooked = false, sig = nil }
 function streamNative(line)
   if not STRN.fn and not STRN.err then
     local fn, e = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch23.dll", "ln2_stream") end
+    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch24.dll", "ln2_stream") end
     if fn then STRN.fn = fn else STRN.err = true; log("подгрузка (игра): библиотека не загружена: %s", tostring(e)) end
   end
   if not STRN.fn then return nil end
@@ -3854,9 +3854,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch23.dll"
-EXT_DLL = DIR .. "native/ln2couch23.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch23.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch24.dll"
+EXT_DLL = DIR .. "native/ln2couch24.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch24.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -12608,7 +12608,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch23.dll"
+POKE_DLL = DIR .. "native/ln2couch24.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -14697,7 +14697,7 @@ ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была �
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch23.dll", "ln2_order") end
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch24.dll", "ln2_order") end
     if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
   end
   if not ORL.fn then return nil end
@@ -21408,6 +21408,7 @@ end
 -- функций: подписка на доску Моно → та же подписка (тот же ключ, тот же обработчик) на доску Шестой; отписка — так же.
 -- Lua делегат не передаёт (опыт bk55: фатал) — вызов через родную ln2_pe (ProcessEvent) с буфером параметров самой
 -- игры. Адрес буфера — из параметра-ключа; перед вызовом проверка: в начале ключа FString пути вида «/…»
+CHALK_DIAG = true   -- v8.24: зеркало подписок — только разбор, пока журнал не покажет живой делегат в буфере
 CHALK_FUNCS = { "BindOnValueChanged", "BindOnValueAdded", "BindOnValueRemoved", "UnbindOnValueChanged", "UnbindOnValueAdded", "UnbindOnValueRemoved" }
 CHALK = CHALK or { hooked = false, lay = {}, ok = 0, said = {}, wc = {} }
 function chalkPE(obj, fn, params, size)
@@ -21526,15 +21527,22 @@ function chalkMirror(fname, ctx, key)
   if not ka then if not CHALK.said.noaddr then CHALK.said.noaddr = true; log("доска героя: адрес ключа не получен (%s)", tostring(kv)) end; return end
   local base = ka - L.keyOff
   local cbOff = L.size - 16
-  local cbn, cbHex = nil, nil
+  -- v8.24: ФАТАЛ 03:05:03 (exe+0x14BD490, чтение 0x6860): FName(<мусор>):ToString() — имя делегата читалось до того,
+  -- как стало ясно, что буфер настоящий. Имена из непроверенной памяти НЕ читаем. Проверка — только родная: индекс
+  -- объекта делегата жив в таблице объектов. Пока это не подтверждено журналом — только разбор (CHALK_DIAG), без вызовов
+  local cbHex, idxOk = nil, false
   pcall(function()
     local o = peekRun({ { base + cbOff, 16 } })
-    if o and o[1] and o[1] ~= "ERR" and PK_i32(o[1], 0) > 0 then
-      local nm = FName(PK_i32(o[1], 8)):ToString()
-      if nm:match("^[%a_][%w_]+$") and nm ~= "None" then cbn = nm; cbHex = o[1] end
+    if o and o[1] and o[1] ~= "ERR" then
+      cbHex = o[1]
+      local oi = PK_i32(o[1], 0)
+      if oi > 0 then local r = chalkCall({ string.format("idx %x", oi) }); idxOk = r[1] == "OK" end
     end
   end)
-  if not cbn then if not CHALK.said.nocb then CHALK.said.nocb = true; log("доска героя: делегат в буфере не найден (%s) — не повторяю", fname) end; return end
+  CHALK.diagN = (CHALK.diagN or 0) + 1
+  if CHALK.diagN <= 12 then log("доска героя (разбор): %s, ключ %s (%s), делегат по +0x%X: %s, объект делегата %s", fname, tostring(kv), string.format("%x", ka), cbOff, tostring(cbHex), idxOk and "жив" or "НЕ найден") end
+  if CHALK_DIAG or not idxOk then return end
+  local cbn = "делегат"
   local path = chalkKeyPath(ka) or "?"
   local six = S.six; if not valid(six) then pcall(function() six = FindFirstOf("BP_SixPawn_C") end) end
   local sw = heroWrapper(six)

@@ -1509,6 +1509,9 @@ __declspec(dllexport) int ln2_chalk(void *L)
             int id = (int)a[0];
             if (id < 0 || id >= CH_MAX || !g_ch[id].used) { fprintf(out, "NO\n"); continue; }
             fprintf(out, ch_idx_alive(base, *(int *)(g_ch[id].buf + g_ch[id].keySize)) ? "OK\n" : "DEAD\n");
+        } else if (!strcmp(cmd, "idx")) {
+            /* v8.24: жив ли объект с этим индексом таблицы (для проверки делегата, не читая имён) */
+            fprintf(out, ch_idx_alive(base, (int)a[0]) ? "OK\n" : "NO\n");
         } else if (!strcmp(cmd, "drop")) {
             int id = (int)a[0];
             if (id >= 0 && id < CH_MAX && g_ch[id].used) { free(g_ch[id].buf); g_ch[id].used = 0; }

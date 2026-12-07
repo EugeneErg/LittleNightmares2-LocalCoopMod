@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.75"
+local VERSION = "v8.76"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14310,6 +14310,32 @@ function enemyPreferNearTick()
                     pcall(function() local q = peekRun({ { rt.a + 0x98, 8 } }); local rec = PK_u64(q[1], 0)
                       if rec == 0 then nw = "нет" else local q2 = peekRun({ { rec + 0x80, 4 } }); local i2 = PK_i32(q2[1], 0); nw = i2 == rs.i and "Шестая" or (i2 == rm.i and "Моно" or ("#" .. i2)) end end)
                     log("враг %s: держал целью %s, хотя тот дальше — выбор заново (%s): теперь %s", cname(en), want == 2 and "Моно" or "Шестую", res, nw)
+                  end
+                end
+              end
+            end
+            -- v8.76: ШАБЛОН ПРИЦЕЛА ПОМНИТ СВОЮ ЦЕЛЬ. Журнал v8.75 21:16:44: доска мозга — цель Шестая, а выстрел в Моно (13 см).
+            -- Шаблон прицела (exe+0x11531D0) берёт цель при старте в +0x3D8 (слабая ссылка) и, если цель на доске сменилась,
+            -- целится в «отслеживаемое место» прежней — стреляет в дальнего. Если у врага такой шаблон держит дальнего
+            -- героя, а его цель уже ближний — шаблону «закончиться» (Terminate, exe+0x114D980: только флаг +0x32C), мозг
+            -- запустит его заново уже с новой целью. Не чаще раза в 1 с
+            if want ~= 0 and S.frames - (PREFN.tmAt and PREFN.tmAt[k] or -1000) >= 30 then
+              local farI = want == 2 and rm.i or rs.i
+              local ctl = nil; pcall(function() ctl = en.Controller end)
+              if valid(ctl) then
+                for _, cn in ipairs({ "MoveAndAimAtTargetPattern", "StandAndAimAtTargetPattern", "ShootAfterAimingPattern", "ShootAtLocationPattern" }) do
+                  for _, pat in ipairs(FindAllOf(cn) or {}) do
+                    pcall(function()
+                      if not valid(pat) then return end
+                      local ow = pat:GetOuter(); if not valid(ow) or addrOf(ow) ~= addrOf(ctl) then return end
+                      local q = peekRun({ { pat:GetAddress() + 0x3D8, 4 }, { pat:GetAddress() + 0x32C, 1 } })
+                      if not q or q[1] == "ERR" then return end
+                      if PK_i32(q[1], 0) == farI and PK_hx2bytes(q[2], 0) == 0 then
+                        pat:Terminate(false)
+                        PREFN.tmAt = PREFN.tmAt or {}; PREFN.tmAt[k] = S.frames
+                        log("враг %s: шаблон %s держал целью %s (дальнего) — закончен, начнётся заново с ближним", cname(en), cn, want == 2 and "Моно" or "Шестую")
+                      end
+                    end)
                   end
                 end
               end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.94"
+local VERSION = "v8.95"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -20839,8 +20839,14 @@ end
 -- v5.01: канал моста. Файл bridge_cmd.lua: первая строка "-- id: <имя>", последняя "-- end".
 -- Выполняется один раз в игровом потоке; P(...) пишет строку ответа.
 -- v5.02: каждый шаг моста — в trail.txt (в v5.01 ответы пропадали без следа)
+-- v8.95: мост только у разработчика — работает, если рядом с модом есть файл dev_bridge.txt (в выпуск не входит)
 BRIDGE = BRIDGE or { last = nil }
 function bridgeTick()
+  if BRIDGE.on == nil then
+    local m = io.open(DIR .. "dev_bridge.txt", "r")
+    BRIDGE.on = m ~= nil; if m then m:close() end
+  end
+  if not BRIDGE.on then return end
   local f = io.open(DIR .. "bridge_cmd.lua", "r"); if not f then return end
   local code = f:read("*a"); f:close()
   local id = code:match("^%-%-%s*id:%s*([%w_%-]+)")

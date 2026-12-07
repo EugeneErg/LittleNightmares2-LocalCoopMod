@@ -8,3 +8,5 @@ Win64/ue4ss/Mods/LN2Couch/bridge_cmd.lua
 Win64/ue4ss/Mods/LN2Couch/native/*.txt
 Win64/ue4ss/Mods/LN2Couch/native/*.log
 *.dmp
+Win64/ue4ss/Mods/LN2Couch/dev_bridge.txt
+Win64/ue4ss/Mods/LN2Couch/bridge_out_*.txt

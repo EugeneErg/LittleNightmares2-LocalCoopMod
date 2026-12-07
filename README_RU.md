@@ -107,7 +107,7 @@ LN2Couch — мод на Lua для [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS
 
 ## Совместимость
 
-Версия мода: **v8.94 (альфа)**.
+Версия мода: **v8.95 (альфа)**.
 
 Проверено на версии Little Nightmares II Enhanced из Steam (декабрь 2026) с таким файлом игры:
 

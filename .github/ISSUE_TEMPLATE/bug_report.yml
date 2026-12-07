@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: Mod version / Версия мода
-      placeholder: v8.94
+      placeholder: v8.95
     validations:
       required: true
   - type: textarea

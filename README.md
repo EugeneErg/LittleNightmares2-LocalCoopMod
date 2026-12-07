@@ -107,7 +107,7 @@ After:   Player 1 ─ PlayerController 1 ─ Mono
 
 ## Compatibility
 
-Mod version: **v8.94 (alpha)**.
+Mod version: **v8.95 (alpha)**.
 
 Tested on the Steam version of Little Nightmares II Enhanced (December 2026) with this game executable:
 

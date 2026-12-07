@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.84"
+local VERSION = "v8.85"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3267,6 +3267,7 @@ function curtainTick()
   SPT("ct: enemyRetargetTick"); pcall(enemyRetargetTick)
   SPT("ct: shotDiagTick"); pcall(shotDiagTick)
   SPT("ct: enemyPreferNearTick"); local okPN, ePN = pcall(enemyPreferNearTick); if not okPN and not PREFN.err then PREFN.err = true; log("враги (ближний герой): ошибка %s", tostring(ePN)) end
+  SPT("ct: paCacheTick"); local okPA, ePA = pcall(paCacheTick); if not okPA and not PACACHE.err then PACACHE.err = true; log("враги (кого помнят игроком): ошибка %s", tostring(ePA)) end
   SPT("ct: targetWatchTick"); pcall(targetWatchTick)
   SPT("ct: nearSixWatchTick"); pcall(nearSixWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
@@ -14247,6 +14248,52 @@ end
 -- не трогается. Сценарные выстрелы уровня (зона ForceShot, AutoShootAt) — не через цель врага, их это не касается
 PREFN = PREFN or { cleared = {}, said = {}, ens = {} }
 PREF_NEAR_MARGIN = 150
+-- v8.85: «АНАЛИЗАТОР ИГРОКА» ВРАГА ПОМНИТ ОДНОГО ГЕРОЯ НАВСЕГДА. Разбор exe: тик PlayerAnalyzer (exe+0x10F5410) держит
+-- игрока в +0x70 и спрашивает заново (exe+0x10F5446 → 0x125A930, у нас перенаправлено на ближнего) ТОЛЬКО если
+-- запомненный пропал. Из +0x70 пишется доска «/AI/Player Pawn», из неё шаблон прицела (exe+0x1149DA0 → +0x424,
+-- AimAt из exe+0x115029C) — охотник целился в Моно, даже когда тот висел в небе (опыт 22:01, ружьё: точка = Моно).
+-- Опыт 22:02: обнулили +0x70 у охотника — он сам перевыбрал: Шестая. Здесь то же для всех врагов: если враг помнит
+-- героя, а другой (не спрятан) ближе на 150 см, — забыть; игра спросит заново и получит ближнего. Одинаково для обоих.
+PACACHE = PACACHE or { logAt = {} }
+function paCacheTick()
+  if S.frames % 15 ~= 7 then return end
+  local on = SIXP and SIXP.on and SIX_PLAYER
+  local six, mono = P2PAWN(), S.mono
+  if not (on and valid(six) and valid(mono)) then return end
+  local rs, rm = refOf(six), refOf(mono)
+  if not (rs and rm) then return end
+  local hs, hm = 0, 0
+  pcall(function() hs = six.mPawnProperties.mDynamicCharacteristics or 0 end)
+  pcall(function() hm = mono.mPawnProperties.mDynamicCharacteristics or 0 end)
+  local ls, lm = six:K2_GetActorLocation(), mono:K2_GetActorLocation()
+  for _, pa in ipairs(FindAllOf("PlayerAnalyzer") or {}) do
+    if valid(pa) then
+      local rp = refOf(pa)
+      if rp and refAlive(rp) then
+        local cur = 0
+        pcall(function() local q = peekRun({ { rp.a + 0x70, 8 } }); if q and q[1] ~= "ERR" then cur = PK_u64(q[1], 0) end end)
+        if cur ~= 0 and (cur == rs.a or cur == rm.a) then
+          local en = nil
+          pcall(function() local c = pa:GetOuter(); if valid(c) then c = c:GetOuter() end; if valid(c) then en = c.Pawn end end)
+          if valid(en) and addrOf(en) ~= rs.a and addrOf(en) ~= rm.a then
+            local le = en:K2_GetActorLocation()
+            local ds = math.sqrt((le.X - ls.X) ^ 2 + (le.Y - ls.Y) ^ 2 + (le.Z - ls.Z) ^ 2)
+            local dm = math.sqrt((le.X - lm.X) ^ 2 + (le.Y - lm.Y) ^ 2 + (le.Z - lm.Z) ^ 2)
+            local forget = (cur == rm.a and (hs & 2) == 0 and ds + 150 < dm) or (cur == rs.a and (hm & 2) == 0 and dm + 150 < ds)
+            if forget then
+              pokeRun({ { rp.a + 0x70, 0 }, { rp.a + 0x74, 0 } })
+              if S.frames - (PACACHE.logAt[rp.a] or -1000) >= 120 then
+                PACACHE.logAt[rp.a] = S.frames
+                log("враг %s помнил игроком %s, а ближе %s (%.0f / %.0f см) — забыл, игра выберет заново",
+                  cname(en), cur == rm.a and "Моно" or "Шестую", cur == rm.a and "Шестая" or "Моно", cur == rm.a and dm or ds, cur == rm.a and ds or dm)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
 function enemyPreferNearTick()
   if S.frames % 15 ~= 11 then return end
   local on = SIXP and SIXP.on and SIX_PLAYER

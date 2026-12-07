@@ -2074,3 +2074,28 @@ __declspec(dllexport) int ln2_removelp(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_aimhook */
+/*
+ * v8.85: the gun's aim point is set by UFirearmComponent::AimAt(location) (exe+0x11E1D00). Bridge probe 21:57 (Mono
+ * lifted 60 m): aim actor −1, aim point = Mono's position in the sky → AimAt with Mono's location. A detour at AimAt
+ * records the return address (who aims) — same technique as ln2_shoothook.
+ */
+static volatile unsigned long long g_aimRet = 0, g_aimN = 0;
+static unsigned char *g_aimStub = 0;
+__declspec(dllexport) int ln2_aimhook(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/aim_out.txt", "w"); if (!out) return 0;
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    if (!g_aimStub) {
+        static const unsigned char PA[17] = {0xf2,0x0f,0x10,0x02,0x8b,0x42,0x08,0xc7,0x81,0x20,0x02,0x00,0x00,0xff,0xff,0xff,0xff};
+        unsigned char *stub = (unsigned char *)VirtualAlloc(0, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (!stub) { fprintf(out, "ERR память\n"); fclose(out); return 0; }
+        int a = detour(base + 0x11E1D00, PA, 17, stub, &g_aimRet, &g_aimN);
+        g_aimStub = stub;
+        fprintf(out, "%s\n", a ? "OK поставлено" : "ERR не те байты");
+    } else fprintf(out, "AimAt %llu, последний из exe+0x%llX\n", g_aimN, g_aimRet ? g_aimRet - (unsigned long long)(uintptr_t)base : 0);
+    fclose(out);
+    return 0;
+}

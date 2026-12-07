@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.56"
+local VERSION = "v8.57"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14040,7 +14040,8 @@ function enemyRetargetTick()
           local dm2, ds2 = "?", "?"
           pcall(function() dm2 = tostring(S.mono.mPawnProperties.mDynamicCharacteristics) end)
           pcall(function() ds2 = tostring(p2.mPawnProperties.mDynamicCharacteristics) end)
-          log("враг %s: %s замечен(а), но не в кандидатах цели — опознание заново (динамические признаки [ИИ-несёт=1, спрятан=2]: Моно %s, Шестая %s)", cname(en), other == si and "Шестая" or "Моно", dm2, ds2)
+          local ti = sixTargetInfo(p2)
+          log("враг %s: %s замечен(а), но не в кандидатах цели — опознание заново (динамические признаки [ИИ-несёт=1, спрятан=2]: Моно %s, Шестая %s; условия цели Шестой: здоровье %s, жива %s, обработчик смерти %s)", cname(en), other == si and "Шестая" or "Моно", dm2, ds2, ti.hc ~= 0 and "есть" or "НЕТ", tostring(ti.alive), ti.dh and "ЕСТЬ (не цель)" or "нет")
         end
         return
       end
@@ -14079,7 +14080,38 @@ end
 -- кандидатах цели её нет (журнал v8.51 05:59:35/40). Пока Шестая у игрока 2 — у неё тоже есть UDeathHandler (как у
 -- Моно: данные смерти пусты до гибели, игра ставит их сама); отдали ИИ — компонент убирается
 P2DH = P2DH or {}
+-- v8.57: ОШИБКА v8.53 (по декомпиляции exe+0x116D5D0): условие обратное — цель только живой герой БЕЗ UDeathHandler.
+-- Компонент игра вешает на героя в момент убийства (журнал 06:09:45: BP_PlayerPawn_C.DeathHandler_… у Моно, до того —
+-- «обработчик смерти нет» и у Моно, и у Шестой). Есть обработчик = «уже убивают» = не цель. Добавлять его Шестой
+-- нельзя: этим v8.53 делала её невидимой для выбора цели. Теперь только следим: лишний обработчик у живой Шестой — в журнал
 function p2DeathHandlerTick()
+  if S.frames % 30 ~= 8 then return end
+  local six = (SIXP and SIXP.on and SIX_PLAYER) and P2PAWN() or nil
+  if not valid(six) then P2DH.since = nil; return end
+  local t = sixTargetInfo(six)
+  if t.dh and t.alive then
+    P2DH.since = P2DH.since or S.frames
+    if S.frames - P2DH.since > 150 and not P2DH.said then
+      P2DH.said = true
+      log("враги: у живой Шестой игрока 2 висит обработчик смерти %ds — враги её не целят (exe+0x116D5D0)", math.floor((S.frames - P2DH.since) / 30))
+    end
+  else P2DH.since = nil; P2DH.said = nil end
+end
+-- v8.57: условия цели из декомпиляции: exe+0x110AC70 → для ControlledPawn exe+0x116D5D0:
+-- [пешка+0x518] (компонент здоровья) не пуст, жива (+0x150 < +0xD4 у компонента), FindComponentByClass(DeathHandler) == nil
+function sixTargetInfo(p)
+  local t = { hc = 0, alive = false, dh = false }
+  pcall(function()
+    local q = peekRun({ { p:GetAddress() + 0x518, 8 } }); t.hc = PK_u64(q[1], 0)
+    if t.hc ~= 0 then local q2 = peekRun({ { t.hc + 0xD4, 4 }, { t.hc + 0x150, 4 } }); t.alive = PK_f32(q2[2], 0) < PK_f32(q2[1], 0) end
+  end)
+  pcall(function()
+    local cls = StaticFindObject("/Script/Helios.DeathHandler")
+    if valid(cls) then local c = p:GetComponentByClass(cls); t.dh = valid(c) end
+  end)
+  return t
+end
+function p2DeathHandlerTick_v853_off()
   if S.frames % 15 ~= 8 then return end
   local six = (SIXP and SIXP.on and SIX_PLAYER) and P2PAWN() or nil
   if valid(six) then

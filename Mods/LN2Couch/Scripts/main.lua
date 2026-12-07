@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.61"
+local VERSION = "v8.62"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3266,6 +3266,7 @@ function curtainTick()
   SPT("ct: p2DeathHandlerTick"); pcall(p2DeathHandlerTick)
   SPT("ct: enemyRetargetTick"); pcall(enemyRetargetTick)
   SPT("ct: shotDiagTick"); pcall(shotDiagTick)
+  SPT("ct: targetWatchTick"); pcall(targetWatchTick)
   SPT("ct: chalkHooksInit"); pcall(chalkHooksInit)
   SPT("ct: p2FallTick"); pcall(p2FallTick)
   SPT("ct: armHooksTick"); pcall(armHooksTick)
@@ -14105,6 +14106,48 @@ end
 -- кандидатах цели её нет (журнал v8.51 05:59:35/40). Пока Шестая у игрока 2 — у неё тоже есть UDeathHandler (как у
 -- Моно: данные смерти пусты до гибели, игра ставит их сама); отдали ИИ — компонент убирается
 P2DH = P2DH or {}
+-- v8.62: СМЕНЫ ЦЕЛИ ВРАГА (только чтение). Журнал v8.61 20:07: охотник выбрал Шестую (03.0), через 7 с убил Моно — кто был
+-- целью в миг выстрела, не видно. Раз в 0.5 с: цель анализатора целей (+0x98 → запись, объект +0x80) у каждого врага;
+-- сменилась — в журнал, с тем, спрятан ли каждый герой (динамический признак 1, «в траве») и расстояния
+TGW = TGW or { cur = {} }
+function targetWatchTick()
+  if not (SIXP and SIXP.on and SIX_PLAYER) or S.frames % 15 ~= 9 then return end
+  local six, mono = P2PAWN(), S.mono
+  if not (valid(six) and valid(mono)) then return end
+  local rs, rm = refOf(six), refOf(mono)
+  if not (rs and rm) then return end
+  for _, ta in ipairs(FindAllOf("TargetAnalyzer") or {}) do
+    if valid(ta) then
+      local own = nil; pcall(function() own = ta.mPawnSelf end)
+      if valid(own) then
+        local rt = refOf(ta)
+        if rt and refAlive(rt) then
+          local q = peekRun({ { rt.a + 0x98, 8 } })
+          local rec = (q and q[1] ~= "ERR") and PK_u64(q[1], 0) or 0
+          local who = "нет"
+          if rec ~= 0 then
+            local q2 = peekRun({ { rec + 0x80, 4 } })
+            local i = (q2 and q2[1] ~= "ERR") and PK_i32(q2[1], 0) or -1
+            who = i == rs.i and "Шестая" or (i == rm.i and "Моно" or ("#" .. i))
+          end
+          local k = rt.a
+          if TGW.cur[k] ~= who then
+            local was = TGW.cur[k]; TGW.cur[k] = who
+            if was ~= nil then
+              local hs, hm = "?", "?"
+              pcall(function() hs = tostring(six.mPawnProperties.mDynamicCharacteristics) end)
+              pcall(function() hm = tostring(mono.mPawnProperties.mDynamicCharacteristics) end)
+              local ds, dm = "?", "?"
+              pcall(function() local a = own:K2_GetActorLocation(); local b = six:K2_GetActorLocation(); local c = mono:K2_GetActorLocation()
+                ds = string.format("%.0f", math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)); dm = string.format("%.0f", math.sqrt((a.X - c.X) ^ 2 + (a.Y - c.Y) ^ 2 + (a.Z - c.Z) ^ 2)) end)
+              log("враг %s: цель %s → %s | до Шестой %s см (дин.признаки %s), до Моно %s см (дин.признаки %s) [бит 2 = спрятан]", cname(own), was, who, ds, hs, dm, hm)
+            end
+          end
+        end
+      end
+    end
+  end
+end
 -- v8.58: РАЗБОР ВЫСТРЕЛОВ (только чтение). Пользователь: мясник целится в Шестую (журнал: цель Шестая, она играет
 -- GunshotReaction), но не попадает. Выстрел — UFirearmComponent::Shoot (exe+0x1205230, декомпиляция): трасса, итог
 -- (FHitResult 4.2x) копируется в компонент +0x188: +0x198 точка попадания, +0x1C8 начало, +0x1D4 конец трассы,
@@ -14135,7 +14178,8 @@ function shotDiagTick()
       if q and q[1] ~= "ERR" then
         local h = q[1]
         local sx, sy, sz = PK_f32(h, 0x40), PK_f32(h, 0x44), PK_f32(h, 0x48)
-        local key = string.format("%.0f,%.0f,%.0f", sx, sy, sz)
+        -- v8.62: ключ выстрела — начало, конец и точка (журнал v8.61: охотник стоял — начало трассы то же, 4 выстрела без строки)
+        local key = string.format("%.0f,%.0f,%.0f|%.0f,%.0f,%.0f|%.0f,%.0f", sx, sy, sz, PK_f32(h, 0x4C), PK_f32(h, 0x50), PK_f32(h, 0x54), PK_f32(h, 0x10), PK_f32(h, 0x14))
         if SHOTD.last[e.r.a] ~= key then
           local first = SHOTD.last[e.r.a] == nil
           SHOTD.last[e.r.a] = key

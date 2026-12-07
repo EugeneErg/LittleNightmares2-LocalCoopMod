@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.40"
+local VERSION = "v8.41"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2577,7 +2577,7 @@ function forgetLevelRefs(why)
   if ORDR then ORDR.cur = nil end
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
-  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENSEE then ENSEE.orig = {}; ENSEE.ta = {} end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
+  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENSEE then ENSEE.orig = {}; ENSEE.ta = {} end; if P2MORT then P2MORT.a, P2MORT.hd = nil, nil end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
   if P2TRAIT then P2TRAIT.a, P2TRAIT.pp, P2TRAIT.list = nil, nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
@@ -3237,6 +3237,7 @@ function curtainTick()
   pcall(enemySeeSixTick)
   pcall(p2RepulsionTick)
   pcall(lvlEnemyTick)
+  pcall(p2MortalTick)
   pcall(chalkHooksInit)
   pcall(p2FallTick)
   pcall(armHooksTick)
@@ -6874,6 +6875,10 @@ local function hpWatch(h, who)
     -- героев) не запускался — игра пересоздала героев и уничтожила контроллер второго игрока, а его LocalPlayer остался
     -- (мост bk70: LocalPlayer id 1 без контроллера). CreatePlayer для геймпада 1 после этого даёт nil — Шестая осталась у ИИ
     -- до конца. Теперь гибель любого героя по здоровью в кооперативе — тот же путь, что Kill
+    if prev.al and not al and who == "Шестая" and SIXP and SIXP.on and P2DEATH and not P2DEATH.at then
+      P2DEATH.at = S.frames
+      log("смерть: погибла Шестая игрока 2 (урон) — возрождение у точки через 2.5 с")
+    end
     if prev.al and not al and S.coop and not S.deathTDAt then
       S.deathTDAt = S.frames + 20
       log("смерть: %s погиб(ла) без Kill — убираю второго игрока до пересоздания героев (как при Kill)", who)
@@ -13900,6 +13905,31 @@ end
 -- (Моно маска 4 «от Шестой», Шестая 2 «от игрока»; CanBeRepulsedBy — да в обе стороны, разбор exe+0x1162B80), но
 -- mRepulsionPriority у Шестой 1, у Моно 0: игра задумала, что ИИ-компаньон толкает и не уступает. Равноправие:
 -- пока Шестая у игрока 2 — её приоритет как у Моно; отдали ИИ — прежний
+-- v8.41: ШЕСТАЯ-ИГРОК БЫЛА НЕУЯЗВИМА. Смертность Шестой (sixMortalApply) с v4.03 выключена при AVATAR_TEST (эпоха
+-- клона: настоящая Шестая под ИИ неуязвима, как в игре) — и в режиме Шестой-игрока у неё mImmuneToDamage = true
+-- (журналы «смерть (Шестая): … неуязвим true»). Удар в сарае убивает через DeathSystem.Kill (мимо здоровья), а выстрел
+-- охотника — уроном (SendDamageEvent): по Шестой он ничего не делал — «охотник её игнорирует». Равноправие: пока
+-- Шестая у игрока 2 — её неуязвимость как у Моно; отдали ИИ — прежняя. Гибель от урона — путь P2DEATH (hpWatch)
+P2MORT = P2MORT or {}
+function p2MortalTick()
+  if S.frames % 15 ~= 6 then return end
+  local six = (SIXP and SIXP.on and SIX_PLAYER) and P2PAWN() or nil
+  if valid(six) and valid(S.mono) then
+    pcall(function()
+      local hd, mh = dcomp(six, "HealthAndDamageComponent"), dcomp(S.mono, "HealthAndDamageComponent")
+      if not (valid(hd) and valid(mh)) then return end
+      local want = mh.mImmuneToDamage
+      if hd.mImmuneToDamage ~= want then
+        if P2MORT.a ~= addrOf(six) then P2MORT.a, P2MORT.hd, P2MORT.orig = addrOf(six), hd, hd.mImmuneToDamage end
+        hd.mImmuneToDamage = want
+        log("смерть: Шестая игрока 2 — неуязвимость %s (как у Моно)", tostring(want))
+      end
+    end)
+  elseif P2MORT.a then
+    pcall(function() if valid(P2MORT.hd) then P2MORT.hd.mImmuneToDamage = P2MORT.orig end end)
+    P2MORT.a, P2MORT.hd, P2MORT.orig = nil, nil, nil
+  end
+end
 -- v8.38: ПОГОНЯ, КОТОРУЮ ВЕДЁТ СЦЕНАРИЙ УРОВНЯ. Охотник со стрельбой (HuntingGrounds) поведением «игрока» не спрашивает
 -- (журнал v8.37 04:49:55–04:50:06: ни одного вопроса Player/RetrieveValidPlayerPawn): удар вблизи, прицел, «обнаружен»
 -- решает сценарий уровня (CheckPlayerCloseKillDistance, CalculateHunterAimOffsetToPlayer — GetHeliosPlayerPawn), а

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.91"
+local VERSION = "v8.92"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8867,9 +8867,12 @@ MC = MC or { state = nil }
 -- один раз) и «держать позу» (CoOpJumpLoopHold…, по кругу). Раньше брали
 -- первую попавшуюся из памяти — в этот раз попалась ReadyHold, и Моно по
 -- кругу вставал в позу, так и не встав. Выбираем по имени, не по порядку.
-local MC_LOOP_PREF = { "ANIM_Six_CoOpJumpLoopHoldR", "ANIM_Six_CoOpJumpLoopHold", "ANIM_Six_CoOpJumpLoopHoldL" }
+-- v8.92: у места моста (Wilderness) анимации другие — журнал v8.91 23:18:35: в памяти ANIM_Six_CoOpJumpReady,
+-- …ReadyLoop, …ReadyLoopL/R, …CoOpJumpWilderness; прежние имена (LoopHold/ReadyHold) не нашлись — «нет позы»
+local MC_LOOP_PREF = { "ANIM_Six_CoOpJumpLoopHoldR", "ANIM_Six_CoOpJumpLoopHold", "ANIM_Six_CoOpJumpLoopHoldL", "ANIM_Six_CoOpJumpReadyLoop", "ANIM_Six_CoOpJumpReadyLoopR", "ANIM_Six_CoOpJumpReadyLoopL" }
+MC_IN_PREF = { "ANIM_Six_CoOpJumpReadyHold", "ANIM_Six_CoOpJumpReady" }
 local function mcReadyAnim(o)
-  if MC.ready ~= nil then return MC.ready or nil, MC.readyIn end
+  if MC.ready then return MC.ready, MC.readyIn end   -- v8.92: «не нашлось» не запоминаем — анимации подгружаются с местом
   local byName, names = {}, {}
   for _, a in ipairs(FindAllOf("AnimSequence") or {}) do
     pcall(function()
@@ -8882,7 +8885,8 @@ local function mcReadyAnim(o)
   table.sort(names)
   MC.ready = false
   for _, n in ipairs(MC_LOOP_PREF) do if byName[n] then MC.ready = byName[n]; break end end
-  MC.readyIn = byName["ANIM_Six_CoOpJumpReadyHold"]
+  MC.readyIn = nil
+  for _, n in ipairs(MC_IN_PREF) do if byName[n] then MC.readyIn = byName[n]; break end end
   log("ловля Моно: анимации прыжка/ожидания в памяти (%d): %s; поза %s, вход %s", #names, table.concat(names, ", "),
     MC.ready and MC.ready:GetFName():ToString() or "нет", MC.readyIn and MC.readyIn:GetFName():ToString() or "нет")
   return MC.ready or nil, MC.readyIn

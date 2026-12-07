@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.69"
+local VERSION = "v8.70"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3268,6 +3268,7 @@ function curtainTick()
   SPT("ct: shotDiagTick"); pcall(shotDiagTick)
   SPT("ct: enemyPreferNearTick"); local okPN, ePN = pcall(enemyPreferNearTick); if not okPN and not PREFN.err then PREFN.err = true; log("враги (ближний герой): ошибка %s", tostring(ePN)) end
   SPT("ct: targetWatchTick"); pcall(targetWatchTick)
+  SPT("ct: nearSixWatchTick"); pcall(nearSixWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   if S.frames % 60 == 33 then SPT("ct: traceInit"); pcall(traceInit) end
   if S.frames % 60 == 45 then SPT("ct: autoHitInit"); pcall(autoHitInit) end
@@ -14110,6 +14111,60 @@ end
 -- кандидатах цели её нет (журнал v8.51 05:59:35/40). Пока Шестая у игрока 2 — у неё тоже есть UDeathHandler (как у
 -- Моно: данные смерти пусты до гибели, игра ставит их сама); отдали ИИ — компонент убирается
 P2DH = P2DH or {}
+-- v8.70: «ПРОШЁЛ ВПЛОТНУЮ И НЕ УДАРИЛ». Пользователь: мясник часто проходит рядом с Шестой и не бьёт. Наблюдение, не
+-- вывод: когда враг ближе 4 м к Шестой — раз в 0.5 с, пока рядом, строка: расстояния, его цель (+0x98), кандидаты (+0xC8),
+-- маска целей, спрятана ли Шестая, жива ли и нет ли на ней обработчика смерти. Отошёл — строка «ушёл, не ударив/ударив»
+NSW = NSW or { near = {} }
+function nearSixWatchTick()
+  if S.frames % 15 ~= 5 or not (SIXP and SIXP.on and SIX_PLAYER) then return end
+  local six, mono = P2PAWN(), S.mono
+  if not (valid(six) and valid(mono)) then return end
+  local rs, rm = refOf(six), refOf(mono)
+  if not (rs and rm) then return end
+  local ls, lm = six:K2_GetActorLocation(), mono:K2_GetActorLocation()
+  for _, ta in ipairs(FindAllOf("TargetAnalyzer") or {}) do
+    if valid(ta) then
+      local en = nil; pcall(function() en = ta.mPawnSelf end)
+      if valid(en) and addrOf(en) ~= addrOf(six) and addrOf(en) ~= addrOf(mono) and cname(en) ~= "BP_PlayerPawn_C" then
+        local rt = refOf(ta)
+        if rt and refAlive(rt) then
+          local le = en:K2_GetActorLocation()
+          local ds = math.sqrt((le.X - ls.X) ^ 2 + (le.Y - ls.Y) ^ 2 + (le.Z - ls.Z) ^ 2)
+          local dm = math.sqrt((le.X - lm.X) ^ 2 + (le.Y - lm.Y) ^ 2 + (le.Z - lm.Z) ^ 2)
+          local k = rt.a
+          if ds < 400 then
+            local who, cand = "нет", {}
+            pcall(function()
+              local q = peekRun({ { rt.a + 0x98, 8 }, { rt.a + 0xC8, 16 } })
+              local rec = PK_u64(q[1], 0)
+              if rec ~= 0 then local q2 = peekRun({ { rec + 0x80, 4 } }); local i = PK_i32(q2[1], 0); who = i == rs.i and "Шестая" or (i == rm.i and "Моно" or ("#" .. i)) end
+              local arr, n = PK_u64(q[2], 0), PK_i32(q[2], 8)
+              if n > 0 and n < 32 then local q3 = peekRun({ { arr, n * 16 } })
+                for j = 0, n - 1 do local c = PK_u64(q3[1], j * 16)
+                  if c ~= 0 then local q4 = peekRun({ { c + 0x80, 4 } }); local oi = PK_i32(q4[1], 0); cand[#cand + 1] = oi == rs.i and "Шестая" or (oi == rm.i and "Моно" or ("#" .. oi)) end end end
+            end)
+            local hs = "?"; pcall(function() hs = tostring(six.mPawnProperties.mDynamicCharacteristics) end)
+            local ti = sixTargetInfo(six)
+            local st = NSW.near[k]
+            local line = string.format("цель %s, кандидаты [%s], маска %s, Шестая: дин.признаки %s, жива %s, обработчик смерти %s",
+              who, table.concat(cand, ","), tostring(ta.mTargetablePawns), hs, tostring(ti.alive), ti.dh and "ЕСТЬ" or "нет")
+            if not st then
+              NSW.near[k] = { at = S.frames, minD = ds, line = line, deathAt = S.killAt }
+              log("враг %s рядом с Шестой (%.0f см, до Моно %.0f): %s", cname(en), ds, dm, line)
+            else
+              st.minD = math.min(st.minD, ds)
+              if line ~= st.line then st.line = line; log("враг %s рядом с Шестой (%.0f см, до Моно %.0f): %s", cname(en), ds, dm, line) end
+            end
+          elseif NSW.near[k] and ds > 600 then
+            local st = NSW.near[k]; NSW.near[k] = nil
+            log("враг %s отошёл от Шестой: был рядом %.1f с, ближе всего %.0f см%s", cname(en), (S.frames - st.at) / 30, st.minD,
+              (S.killAt and S.killAt ~= st.deathAt) and " — за это время был удар/смерть" or " — не ударил")
+          end
+        end
+      end
+    end
+  end
+end
 -- v8.69: ВЫСТРЕЛ «НАВЕРНЯКА» — В МОНО ВСЕГДА. Найдено следом и декомпиляцией: шаблон стрельбы охотника
 -- (ShootAfterAimingPattern, exe+0x1170FF0) при флаге доски /AI/ForceShotAutoHit (ставит сценарий уровня) стреляет с
 -- гарантированным попаданием в GetHeliosPlayerPawn(), вызванный из кода игры напрямую (exe+0x1171056) — «кто игрок»

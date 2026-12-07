@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.53"
+local VERSION = "v8.54"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21072,11 +21072,18 @@ function heroGuardAgain(which)
 end
 function heroSpawnGuard(G, pawn, who)
   if not valid(pawn) then G.cur = nil; return end
+  -- v8.54: ФАТАЛЫ ПРИ ВОЗРОЖДЕНИИ (05:37:38, 05:45:08, 06:06:19 — все UE4SS ProcessEvent+0x45, чтение 0x1E31A0A18: вызов
+  -- у освобождённого объекта). Игра пересоздаёт героев дважды подряд (журнал 06:06:18.82 и 19.21), новый герой может
+  -- лечь по тому же адресу, что удалённый: сторож узнавал «того же» по адресу и звал методы у СОХРАНЁННОГО компонента
+  -- движения прежнего героя (G.cm:SetComponentTickEnabled). Теперь герой — адрес + индекс объекта, компонент движения
+  -- берётся у героя заново каждый такт
   local a = addrOf(pawn)
+  local r = refOf(pawn); if r then a = tostring(a) .. "#" .. tostring(r.i) end
+  G.cm = nil; pcall(function() G.cm = pawn.CharacterMovement end)
+  if not valid(G.cm) then return end
   if G.cur ~= a then
     G.cur, G.at, G.done, G.okN, G.names, G.namesAt, G.slip = a, S.frames, false, 0, nil, -999, 0; G.back, G.relAt = 0, nil
     pcall(function() local l = pawn:K2_GetActorLocation(); G.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
-    G.cm = nil; pcall(function() G.cm = pawn.CharacterMovement end)
     G.grav = nil; pcall(function() G.grav = G.cm.GravityScale end)
     if not G.grav or G.grav == 0 then G.grav = 1.0 end
     log("появление: %s появился(ась) — стоит, пока не загрузится пол у места", who)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.45"
+local VERSION = "v8.46"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13990,8 +13990,19 @@ function enemyRetargetTick()
       local m = ta.mTargetablePawns
       local tidx = PK_i32(peekRun({ { ta:GetAddress() + 0xC, 4 } })[1], 0)
       ta.mTargetablePawns = m & ~bit
-      local f = io.open(DIR .. "native/rt_req.txt", "w"); f:write(string.format("%x %d\n", ta:GetAddress(), tidx)); f:close()
-      pcall(ENRT.fn)
+      -- v8.46: «выбрать цель» (exe+0x11137A0) берёт из кандидатов СРАЗУ того, у кого тип героя Boy (exe+0x116B640:
+      -- PawnType == 1), — Моно всегда, если он в списке (игра на одного игрока). На время одного вызова (синхронно, игра
+      -- между строками не идёт) типы меняются местами: нужный герой — Boy, другой — Six; сразу после — назад
+      local want, other2 = (cur == "m") and p2 or S.mono, (cur == "m") and S.mono or p2
+      local wp, op = want.mPawnProperties, other2.mPawnProperties
+      local wt, ot = wp.PawnType, op.PawnType
+      if type(wt) ~= "number" or type(ot) ~= "number" then ta.mTargetablePawns = m; return end
+      pcall(function()
+        wp.PawnType = 1; op.PawnType = 2
+        local f = io.open(DIR .. "native/rt_req.txt", "w"); f:write(string.format("%x %d\n", ta:GetAddress(), tidx)); f:close()
+        ENRT.fn()
+      end)
+      pcall(function() wp.PawnType = wt end); pcall(function() op.PawnType = ot end)
       ta.mTargetablePawns = m
       local res = "?"; pcall(function() local o3 = io.open(DIR .. "native/rt_out.txt", "r"); res = o3:read("*l") or "?"; o3:close() end)
       local nt = "?"

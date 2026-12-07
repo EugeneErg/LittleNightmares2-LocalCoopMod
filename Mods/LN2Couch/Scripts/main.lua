@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.85"
+local VERSION = "v8.86"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14020,13 +14020,18 @@ function enemyRetargetTick()
       local ds = math.sqrt((el.X - cl.X)^2 + (el.Y - cl.Y)^2 + (el.Z - cl.Z)^2)
       if dm > 4000 and ds > 4000 then return end
       local o = peekRun({ { ta:GetAddress() + 0x98, 8 } }); if not o or o[1] == "ERR" then return end
-      local rec = PK_u64(o[1], 0); if rec == 0 then return end
-      local o2 = peekRun({ { rec + 0x80, 4 } }); if not o2 or o2[1] == "ERR" then return end
-      local ti = PK_i32(o2[1], 0)
+      local rec = PK_u64(o[1], 0)
+      local ti = -1
+      if rec ~= 0 then local o2 = peekRun({ { rec + 0x80, 4 } }); if not o2 or o2[1] == "ERR" then return end; ti = PK_i32(o2[1], 0) end
       local cur = ti == mi and "m" or (ti == si and "s" or nil)
-      if not cur then return end
       local other, bit, why
-      if cur == "m" and ds + 150 < dm then other, bit = si, 2 elseif cur == "s" and dm + 150 < ds then other, bit = mi, 4 else return end
+      -- v8.86: БЕЗ ЦЕЛИ ВООБЩЕ. Журнал v8.85 22:10:03 (сарай, LVL_GC_161_Shed): охотник опознал Шестую (1.00), кандидатов
+      -- нет, цели нет — а этот разбор работал только когда цель уже герой. Теперь и без цели: Шестая опознана, но не в
+      -- кандидатах → проверки игры (enemyAddCand); перевыбор цели в этом случае не делаем — выберет сама игра
+      if not cur then
+        if rec ~= 0 or ds > 4000 then return end
+        other, bit = si, 2
+      elseif cur == "m" and ds + 150 < dm then other, bit = si, 2 elseif cur == "s" and dm + 150 < ds then other, bit = mi, 4 else return end
       -- другой герой должен быть уже замечен этим врагом (его список восприятия)
       local seen = false
       for _, pa in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
@@ -14077,6 +14082,7 @@ function enemyRetargetTick()
         end
         return
       end
+      if not cur then return end
       if not ENRT.fn then pcall(function() ENRT.fn = package.loadlib(NATIVE_DLL, "ln2_retarget") end) end
       if not ENRT.fn then return end
       local m = ta.mTargetablePawns
@@ -14551,6 +14557,11 @@ function shotDiagTick()
               if not SHOTD.si then SHOTD.si = package.loadlib(NATIVE_DLL, "ln2_shootinfo") end
               if SHOTD.si then SHOTD.si(); local o = io.open(DIR .. "native/si_out.txt", "r"); si = " | " .. (o:read("*l") or ""); o:close() end
             end)
+            -- v8.86: пули не убивают (журнал 22:11:18 и 22:11:36: обе в #3831, трасса через героя) — что раньше на пути:
+            -- от дула до точки попадания и до каждого героя
+            local hd = math.sqrt((hx - sx) ^ 2 + (hy - sy) ^ 2 + (hz - sz) ^ 2)
+            local function fd(p) local r = "?"; pcall(function() local l = p:K2_GetActorLocation(); r = string.format("%.0f", math.sqrt((l.X - sx) ^ 2 + (l.Y - sy) ^ 2 + (l.Z - sz) ^ 2)) end); return r end
+            si = string.format(" | от дула: до попадания %.0f, до Шестой %s, до Моно %s", hd, valid(six) and fd(six) or "-", valid(mono) and fd(mono) or "-") .. si
             log("выстрел мясника: попал в %s (%s), точка (%.0f,%.0f,%.0f), длина %.0f | трасса прошла от Шестой %s см, от Моно %s см | мишень Шестой (Target): %s%s",
               who, blk and "есть удар" or "нет удара", hx, hy, hz, math.sqrt((ex - sx) ^ 2 + (ey - sy) ^ 2 + (ez - sz) ^ 2), ds, dm, dt, si)
           end

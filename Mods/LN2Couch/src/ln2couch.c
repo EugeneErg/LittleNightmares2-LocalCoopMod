@@ -1583,3 +1583,82 @@ __declspec(dllexport) int ln2_retarget(void *L)
     fprintf(out, "OK\n"); fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_addcand */
+/*
+ * v8.59: Six is seen and identified by the enemy, but never becomes a target candidate (UTargetAnalyzer +0xC8),
+ * though all conditions read fine from Lua. This runs the game's own steps on the enemy's perception record of Six
+ * and reports each sub-result, then (if the game's own check passes) hands the record to the analyzer the way the
+ * perception event does (UTargetAnalyzer::OnObjectIdentified, exe+0x110EBF0). Game thread only (Lua tick).
+ * Records: UPerceptionAnalyzer +0xD8 TArray<TSharedPtr<record>> (16-byte {ptr, controller}); record +0x30 awareness,
+ * +0x34 identified, +0x80 weak object, +0x88 weak pawn-properties component. Controller +8 = shared ref count.
+ *   request  native/ac_req.txt : "<ta hex> <ta idx> <pa hex> <pa idx> <six idx> <add 0|1>"
+ *   response native/ac_out.txt : one line of sub-results, or "ERR <why>"
+ */
+#define AC_REQ "ue4ss/Mods/LN2Couch/native/ac_req.txt"
+#define AC_OUT "ue4ss/Mods/LN2Couch/native/ac_out.txt"
+typedef char (*CandFn)(void *ta, void *sp);
+typedef char (*TgtFn)(void *ta, void *comp, void *pawn);
+typedef char (*VisFn)(void *rec);
+typedef void (*IdFn)(void *ta, void *sp);
+static void *uoWeak(const unsigned char *wp)
+{
+    if (!g_uoa || !readable(wp, 8)) return NULL;
+    int idx = *(const int *)wp, serial = *(const int *)(wp + 4);
+    void **chunks = (void **)rdp(g_uoa, 0x10);
+    if (!chunks || idx < 0 || !readable(g_uoa + 0x24, 4) || idx >= *(int *)(g_uoa + 0x24)) return NULL;
+    unsigned char *chunk = (unsigned char *)rdp(chunks, (idx >> 16) * 8); if (!chunk) return NULL;
+    unsigned char *item = chunk + (size_t)(idx & 0xFFFF) * 0x18;
+    if (!readable(item, 0x18) || *(int *)(item + 0x14) != serial) return NULL;
+    void *obj = *(void **)item;
+    return (obj && (*(int *)(item + 8) & ((1 << 28) | (1 << 29))) == 0) ? obj : NULL;
+}
+__declspec(dllexport) int ln2_addcand(void *L)
+{
+    (void)L;
+    FILE *out = fopen(AC_OUT, "w"); if (!out) return 0;
+    FILE *rq = fopen(AC_REQ, "r"); if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned long long ta_ = 0, pa_ = 0; int tai = -1, pai = -1, six = -1, add = 0;
+    int n = fscanf(rq, "%llx %d %llx %d %d %d", &ta_, &tai, &pa_, &pai, &six, &add); fclose(rq);
+    if (n != 6) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+    unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+    static const unsigned char SC[16] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48};
+    static const unsigned char SI[16] = {0x40,0x53,0x56,0x41,0x56,0x41,0x57,0x48,0x83,0xec,0x48,0x48,0x8b,0x5a,0x08,0x48};
+    static const unsigned char ST[16] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
+    static const unsigned char SV[16] = {0x40,0x53,0x48,0x83,0xec,0x20,0x80,0x79,0x28,0x00,0x48,0x8b,0xd9,0x74,0x25,0x48};
+    if (memcmp(base + 0x10FB2C0, SC, 16) || memcmp(base + 0x110EBF0, SI, 16) || memcmp(base + 0x110AC70, ST, 16) || memcmp(base + 0x110A580, SV, 16)) {
+        fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0;
+    }
+    unsigned char *ta = (unsigned char *)(uintptr_t)ta_, *pa = (unsigned char *)(uintptr_t)pa_;
+    if (!g_uoaOk || !uoAlive(ta, tai) || !uoAlive(pa, pai)) { fprintf(out, "ERR анализатор не жив\n"); fclose(out); return 0; }
+    unsigned char *arr = (unsigned char *)rdp(pa, 0xD8); int cnt = 0; rd32(pa + 0xE0, &cnt);
+    if (!arr || cnt <= 0 || cnt > 64 || !readable(arr, (size_t)cnt * 16)) { fprintf(out, "NOREC записей %d\n", cnt); fclose(out); return 0; }
+    for (int i = 0; i < cnt; i++) {
+        unsigned char *rec = *(unsigned char **)(arr + i * 16), *ctl = *(unsigned char **)(arr + i * 16 + 8);
+        if (!rec || !ctl || !readable(rec, 0x90) || !readable(ctl, 0x10)) continue;
+        if (*(int *)(rec + 0x80) != six) continue;
+        void *obj = uoWeak(rec + 0x80), *comp = uoWeak(rec + 0x88);
+        float aw = *(float *)(rec + 0x30); int ident = rec[0x34];
+        unsigned chars = comp && readable((char *)comp + 0xB0, 0x14) ? *(unsigned *)((char *)comp + 0xB0) : 0xFFFFFFFF;
+        unsigned chars2 = comp && readable((char *)comp + 0xB4, 4) ? *(unsigned *)((char *)comp + 0xB4) : 0xFFFFFFFF;
+        int ptype = comp && readable((char *)comp + 0xC0, 1) ? *((unsigned char *)comp + 0xC0) : -1;
+        unsigned types = *(unsigned *)(ta + 0x78), filt = *(unsigned *)(ta + 0x80); int pawns = *(int *)(ta + 0x7C);
+        int vis = ((VisFn)(base + 0x110A580))(rec) ? 1 : 0;
+        int tg = (obj && comp) ? (((TgtFn)(base + 0x110AC70))(ta, comp, obj) ? 1 : 0) : -1;
+        (*(int *)(ctl + 8))++;                               /* our copy for CandidateCheck (it releases it) */
+        unsigned char sp[16]; memcpy(sp, arr + i * 16, 16);
+        int cc = ((CandFn)(base + 0x10FB2C0))(ta, sp) ? 1 : 0;
+        int ncand0 = 0; rd32(ta + 0xD0, &ncand0);
+        int added = 0;
+        if (add && cc) {
+            int have = 0; unsigned char *ca = (unsigned char *)rdp(ta, 0xC8);
+            for (int k = 0; ca && k < ncand0 && k < 64; k++) { unsigned char *cr = *(unsigned char **)(ca + k * 16); if (cr == rec) have = 1; }
+            if (!have) { (*(int *)(ctl + 8))++; memcpy(sp, arr + i * 16, 16); ((IdFn)(base + 0x110EBF0))(ta, sp); added = 1; }
+        }
+        int ncand1 = 0; rd32(ta + 0xD0, &ncand1);
+        fprintf(out, "OK запись: осв %.2f опозн %d объект %s комп %s | признаки %u (+B4 %u) тип %d | цель: типы %u маска %d фильтр %u | видна %d можно_целить %d проверка_кандидата %d | кандидатов %d->%d %s\n",
+                aw, ident, obj ? "жив" : "НЕТ", comp ? "жив" : "НЕТ", chars, chars2, ptype, types, pawns, filt, vis, tg, cc, ncand0, ncand1, added ? "добавлена" : "");
+        fclose(out); return 0;
+    }
+    fprintf(out, "NOREC записи Шестой нет (записей %d)\n", cnt); fclose(out); return 0;
+}

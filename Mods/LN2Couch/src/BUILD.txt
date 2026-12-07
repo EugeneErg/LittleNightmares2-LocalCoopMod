@@ -1,4 +1,4 @@
-Исходник родной библиотеки LN2Couch: ln2couch.c -> native\ln2couch28.dll (одна на всё; номер в имени растёт,
+Исходник родной библиотеки LN2Couch: ln2couch.c -> native\ln2couch29.dll (одна на всё; номер в имени растёт,
 пока запущенная игра держит прежний файл).
 
   ln2_who    «кто игрок»: ближайший герой + журнал, кто спрашивает (native\who_log.txt)
@@ -14,11 +14,13 @@
   ln2_stream подгрузка частей уровня для второго героя (не прятать/не выгружать нужные ему)
   ln2_pe     вызов UFunction через ProcessEvent с готовым буфером параметров (зеркало подписок на доску героя, v8.20)
   ln2_chalk  записи подписок на доску героя (глубокая копия ключа игрой) и их повтор на доске Шестой (v8.22)
+  ln2_retarget  сбросить и выбрать цель врага заново (exe+0x110B8C0, +0x11137A0) (v8.45)
+  ln2_addcand   проверки игры по записи восприятия Шестой у врага и передача её в кандидаты цели (v8.59)
 
 Запрос — native\<x>_req.txt, ответ — native\<x>_out.txt; Lua: package.loadlib(путь, "<функция>")().
 
 Сборка (mingw-w64):
-  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch28.dll ln2couch.c -Wl,--kill-at
+  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch29.dll ln2couch.c -Wl,--kill-at
 
 Старые отдельные исходники (ln2couch_input.c, ln2couch_split*.c, ln2couch_who.c, ln2couch_peek.c, ln2couch_poke.c,
 ln2couch_ext.c, ln2couch_aud.c) оставлены для истории; правки — только в ln2couch.c.

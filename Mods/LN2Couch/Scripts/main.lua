@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.58"
+local VERSION = "v8.59"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v8.58"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch28.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch29.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch28.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch29.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -2459,7 +2459,7 @@ STRN = STRN or { fn = nil, err = false, hooked = false, sig = nil }
 function streamNative(line)
   if not STRN.fn and not STRN.err then
     local fn, e = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch28.dll", "ln2_stream") end
+    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch29.dll", "ln2_stream") end
     if fn then STRN.fn = fn else STRN.err = true; log("подгрузка (игра): библиотека не загружена: %s", tostring(e)) end
   end
   if not STRN.fn then return nil end
@@ -3890,9 +3890,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch28.dll"
-EXT_DLL = DIR .. "native/ln2couch28.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch28.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch29.dll"
+EXT_DLL = DIR .. "native/ln2couch29.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch29.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -12659,7 +12659,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch28.dll"
+POKE_DLL = DIR .. "native/ln2couch29.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -13951,6 +13951,25 @@ end
 -- (журнал 05:15:56) и держал его, сколько бы Шестая ни стояла рядом. Равноправие: если цель — один герой, а другой
 -- замечен врагом и ближе на 1,5 м, на один такт тип текущей цели убирается из «можно целить» — враг сам выбирает
 -- заново из замеченных; затем маска возвращается
+-- v8.59: ЗАМЕЧЕНА, НО НЕ КАНДИДАТ. Все условия цели из Lua в порядке, а в кандидатах (+0xC8) Шестой нет. Нативно
+-- (ln2_addcand): по записи восприятия Шестой у этого врага — проверки самой игры по отдельности (видна exe+0x110A580,
+-- можно целить exe+0x110AC70, проверка кандидата exe+0x10FB2C0) и, если игра согласна, передача записи анализатору
+-- целей так же, как это делает событие восприятия (OnObjectIdentified exe+0x110EBF0)
+function enemyAddCand(en, ta, si)
+  if not ENRT.ac then pcall(function() ENRT.ac = package.loadlib(NATIVE_DLL, "ln2_addcand") end) end
+  if not ENRT.ac then return "нет ln2_addcand" end
+  local pa = nil
+  for _, x in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
+    if valid(x) and addrOf(x.mPawnSelf) == addrOf(en) then pa = x end
+  end
+  if not valid(pa) then return "нет анализатора восприятия" end
+  local rt, rp = refOf(ta), refOf(pa)
+  if not (rt and rp) then return "нет ссылок" end
+  local f = io.open(DIR .. "native/ac_req.txt", "w"); f:write(string.format("%x %d %x %d %d 1\n", rt.a, rt.i, rp.a, rp.i, si)); f:close()
+  ENRT.ac()
+  local r = "?"; pcall(function() local o = io.open(DIR .. "native/ac_out.txt", "r"); r = o:read("*l") or "?"; o:close() end)
+  return r
+end
 function enemyResetSixRecord(en, own)
   local six = P2PAWN(); if not (valid(six) and valid(en)) then return end
   local si = PK_i32(peekRun({ { six:GetAddress() + 0xC, 4 } })[1], 0)
@@ -14037,6 +14056,11 @@ function enemyRetargetTick()
         local okTrait = true
         if other == si then pcall(function() okTrait = (p2.mPawnProperties.mCharacteristics % 2) == 1 end) end
         if other == si and okTrait and (ta.mTargetablePawns & 4) ~= 0 then
+          -- v8.59: прогнать проверки игры на записи Шестой (нативно, exe-функции) и отдать её анализатору целей
+          local acRes = nil
+          pcall(function() acRes = enemyAddCand(en, ta, si) end)
+          if acRes then log("враг %s: Шестая в кандидаты (проверки игры): %s", cname(en), acRes) end
+          if acRes and acRes:find("добавлена") then return end
           pcall(enemyResetSixRecord, en)
           local dm2, ds2 = "?", "?"
           pcall(function() dm2 = tostring(S.mono.mPawnProperties.mDynamicCharacteristics) end)
@@ -15364,7 +15388,7 @@ ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была �
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch28.dll", "ln2_order") end
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch29.dll", "ln2_order") end
     if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
   end
   if not ORL.fn then return nil end

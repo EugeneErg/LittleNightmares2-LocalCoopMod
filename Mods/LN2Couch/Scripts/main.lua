@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.88"
+local VERSION = "v8.89"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17583,12 +17583,49 @@ end
 -- её ИИ (hoistOrder: включены поведения поддержки, зона места раздута), отпустил — снова у игрока 2.
 -- Поведения ИИ при выходе не выключаем (у Шестой-игрока ИИ должен остаться рабочим для сюжета) — только расстояния,
 -- приказы и ввод
+function ljRestore(why)
+  local n = 0
+  for _, x in ipairs(SIXP.ljList or {}) do
+    if x.was and refAlive(x.r) then pcall(function() x.r.o:SetEnabled(true, 0) end); n = n + 1 end
+  end
+  SIXP.ljList = nil
+  log("Шестая-игрок: места ловли — прежнее состояние (%s), включено снова %d", why, n)
+end
 function sixPlayerSupportTick()
   local held = false
   pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; held = (st and st.rt and st.rt > 0.5) or false end)
+  -- v8.89: место ловли, выключенное при отпускании, — снова включить, когда Шестая у ИИ не ради поддержки (сюжет, Back/F9)
+  -- (не сразу: после отпускания Шестая ещё ~1 с у ИИ, пока мод её не возьмёт — ждём 10 с)
+  if SIXP.ljList and not SIXP.support and not SIXP.on and S.frames - (SIXP.ljAt or 0) > 300 then
+    pcall(ljRestore, "Шестая у ИИ")
+  end
   if SIXP.support then
     if held then return end
     pcall(restoreDistances); pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
+    -- v8.89: ЛОВЛЯ ДЕРЖИТ ШЕСТУЮ. Журнал 23:02:39–23:03:58: курок отпущен (23:02:45), а её ИИ остался в позе ловли
+    -- (поведение GoUseBestSmartPoint включено, место LongJumpPlayerInteraction ждёт прыжка Моно) — «анимация Custom State»,
+    -- мод ждал её конца минуту, управление не вернулось. Отпустил — место ловли выключаем (SmartPoint.SetEnabled(false),
+    -- как у люка): ИИ бросает позу, Шестая возвращается игроку 2. Включаем снова при следующей поддержке или когда она у ИИ
+    if SIXP.support.pat == "GoUseBestSmartPoint" then
+      -- SetEnabled(Enabled, Delay) — два параметра (мост spf3); у мест mInterruptBehaviorsWhenDisabled = true — выключение
+      -- прерывает поведение ИИ у них. Выключаем все места ловли рядом (их два: LongJumpPrepare и LongJumpPlayerInteraction),
+      -- прежнее состояние каждого запоминаем: сценарий уровня сам включает и выключает эти места
+      SIXP.ljList = {}
+      local res = {}
+      pcall(function()
+        for _, e in ipairs(smartNear(S.six, 600)) do
+          if e.name:find("LongJump") then
+            local r = refOf(e.o); local was = nil
+            pcall(function() was = e.o:IsEnabled() end)
+            local okd, er = pcall(function() e.o:SetEnabled(false, 0) end)
+            SIXP.ljList[#SIXP.ljList + 1] = { r = r, was = was }
+            res[#res + 1] = string.format("%s (было %s): %s", e.name:match("PersistentLevel%.([^%.]+)") or "?", tostring(was), okd and "ok" or ("ошибка " .. tostring(er)))
+          end
+        end
+      end)
+      SIXP.ljAt = S.frames
+      log("Шестая-игрок: места ловли выключены, пока Шестая у игрока 2: %s", #res > 0 and table.concat(res, "; ") or "не найдены")
+    end
     log("Шестая-игрок: поддержка отпущена — вернётся к игроку 2 (была %.1f с)", (S.frames - SIXP.support.at) / 30)
     SIXP.support = nil
     return
@@ -17624,10 +17661,11 @@ function sixPlayerSupportTick()
   end)
   if not pt then return end
   local ai = SIXP.ai
+  if SIXP.ljList then pcall(ljRestore, "новая поддержка") end
   sixPlayerRelease("поддержка: " .. what)
   pcall(function() if valid(ai) then S.ai = ai end end)
   if hoistOrder(pt.o, pat) then
-    SIXP.support = { at = S.frames, pat = pat }
+    SIXP.support = { at = S.frames, pat = pat, }
     log("Шестая-игрок: поддержка — держит хват, её ИИ встаёт к точке %s (%.0f см)", tostring(pt.name), pt.d or -1)
   else
     log("Шестая-игрок: поддержка не включилась (%s) — вернётся к игроку 2", what)

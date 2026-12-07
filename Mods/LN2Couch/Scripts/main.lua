@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.90"
+local VERSION = "v8.91"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8893,88 +8893,95 @@ end
 -- движения» (EMovementRestriction): 1 — без движения (так мод и вызывал),
 -- 3 — только движение из анимации. Для ловли передаём 3.
 local MR_ROOT_MOTION_ONLY = 3
-function monoCatchTick()
-  if not (valid(S.mono) and valid(S.six)) then return end
+function catchTickFor(MC, C, J, p1, pc, CN, JN)
+  if not (valid(C) and valid(J)) then return end
   if MS and MS.state then return end
-  local p1 = (PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger")
   local p1edge = p1 and not MC.p1prev; MC.p1prev = p1
   if MC.state == nil then
     if not p1edge or S.hoisting then return end
-    local ml = S.mono:K2_GetActorLocation()
-    local best, bd, bl, bdir = nil, 150, nil, nil
+    local ml = C:K2_GetActorLocation()
+    local best, bd, bl, bdir = nil, 250, nil, nil
+    local nearD, nearZ = nil, nil
     -- (FindAllOf не отдаёт наследников — ищем среди актёров по имени класса; только на нажатие)
     for _, o in ipairs(FindAllOf("Actor") or {}) do
       pcall(function()
         if not o:IsValid() or not cname(o):find("LongJump") then return end
         local L, D = {}, {}; o:GetInitiatorVectors(L, D)
-        if L.X then local d = d2(L, ml); if d < bd and math.abs(L.Z - ml.Z) < 120 then best, bd, bl, bdir = o, d, L, D end end
+        if L.X then
+          local d = d2(L, ml)
+          if not nearD or d < nearD then nearD, nearZ = d, L.Z - ml.Z end
+          if d < bd and math.abs(L.Z - ml.Z) < 120 then best, bd, bl, bdir = o, d, L, D end
+        end
       end)
     end
-    if not best then return end
+    if not best then
+      if nearD and nearD < 1500 then log("%s: «схватить» — место ловли в %.0f см (по высоте %+.0f), нужно ближе 250 и по высоте до 120", CN, nearD, nearZ or 0) end
+      return
+    end
     MC.o, MC.loc, MC.dir = best, { X = bl.X, Y = bl.Y, Z = bl.Z }, { X = bdir.X or 0, Y = bdir.Y or 0 }
     local L2, D2 = {}, {}
     pcall(function() best:GetInteractorVectors(L2, D2) end)
     MC.L2, MC.D2 = { X = L2.X or 0, Y = L2.Y or 0, Z = L2.Z or 0 }, { X = D2.X or 0, Y = D2.Y or 0 }
-    pcall(function() S.pc1:SetIgnoreMoveInput(true) end)
+    pcall(function() pc:SetIgnoreMoveInput(true) end)
     MC.state = "approach"; MC.at = S.frames
-    log("Моно идёт ловить к %s (до места %.0f см; место пойманного: %.0f см от ловца, по высоте %.0f)", cname(best), bd, d2(MC.L2, MC.loc), MC.L2.Z - MC.loc.Z)
+    log(CN .. " идёт ловить к %s (до места %.0f см; место пойманного: %.0f см от ловца, по высоте %.0f)", cname(best), bd, d2(MC.L2, MC.loc), MC.L2.Z - MC.loc.Z)
     return
   end
   if MC.state == "approach" or MC.state == "ready" then
     if not p1 then
-      msStop(S.mono); pcall(function() S.pc1:SetIgnoreMoveInput(false) end)
-      MC.state = nil; log("Моно: ловля отменена"); return
+      msStop(C); pcall(function() pc:SetIgnoreMoveInput(false) end)
+      MC.state = nil; log(CN .. ": ловля отменена"); return
     end
   end
   if MC.state == "approach" then
-    local ml = S.mono:K2_GetActorLocation()
+    local ml = C:K2_GetActorLocation()
     local dx, dy = MC.loc.X - ml.X, MC.loc.Y - ml.Y
     local dist = math.sqrt(dx * dx + dy * dy)
     if dist > 6 and S.frames - MC.at < 45 then
       local ux, uy = dx / dist, dy / dist
-      pcall(function() S.mono:AddMovementInput({ X = ux, Y = uy, Z = 0 }, 1.0, true) end)
+      pcall(function() C:AddMovementInput({ X = ux, Y = uy, Z = 0 }, 1.0, true) end)
       local st = math.min(dist, 7)
-      pcall(function() S.mono:K2_SetActorLocation({ X = ml.X + ux * st, Y = ml.Y + uy * st, Z = ml.Z }, true, {}, false) end)
+      pcall(function() C:K2_SetActorLocation({ X = ml.X + ux * st, Y = ml.Y + uy * st, Z = ml.Z }, true, {}, false) end)
       return
     end
-    pcall(function() S.mono:K2_SetActorLocationAndRotation({ X = MC.loc.X, Y = MC.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = yawOf(MC.dir), Roll = 0 }, false, {}, true) end)
+    pcall(function() C:K2_SetActorLocationAndRotation({ X = MC.loc.X, Y = MC.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = yawOf(MC.dir), Roll = 0 }, false, {}, true) end)
     local a, ain = mcReadyAnim(MC.o)
     local ok
     MC.loopAt = nil
     if ain and a then
       -- сначала «встать в позу» один раз, потом держать позу по кругу
-      ok = msOverride(S.mono, ain, 1, false)
+      ok = msOverride(C, ain, 1, false)
       local len = 0.5; pcall(function() len = ain:GetPlayLength() end)
       MC.loopAt = os.clock() + math.max(0.1, len - 0.05)
     else
-      ok = a and msOverride(S.mono, a, 1, true) or false
+      ok = a and msOverride(C, a, 1, true) or false
     end
     MC.state = "ready"; MC.at = S.frames
-    log("Моно встаёт ловить (%s%s: %s)", ain and (animName(ain) .. " → ") or "", animName(a), ok and "ok" or "нет позы")
+    log(CN .. " встаёт ловить (%s%s: %s)", ain and (animName(ain) .. " → ") or "", animName(a), ok and "ok" or "нет позы")
     return
   end
   if MC.state == "ready" and MC.loopAt and os.clock() >= MC.loopAt then
     MC.loopAt = nil
     local a = mcReadyAnim(MC.o)
-    local ok = a and msOverride(S.mono, a, 1, true) or false
-    log("Моно в позе ловца (%s: %s)", animName(a), ok and "ok" or "ошибка")
+    local ok = a and msOverride(C, a, 1, true) or false
+    log(CN .. " в позе ловца (%s: %s)", animName(a), ok and "ok" or "ошибка")
   end
   if MC.state == "ready" then
     -- Шестая в прыжке долетела до места пойманного
-    local xl = S.six:K2_GetActorLocation()
-    local mm = 0; pcall(function() mm = S.six.CharacterMovement.MovementMode end)
+    local xl = J:K2_GetActorLocation()
+    local mm = 0; pcall(function() mm = J.CharacterMovement.MovementMode end)
     -- v2.08: место пойманного — перед Моно (GetInteractorVectors давало точку за 10 м)
     MC.L2 = { X = MC.loc.X + MC.dir.X * 70, Y = MC.loc.Y + MC.dir.Y * 70, Z = MC.loc.Z - 40 }
     MC.D2 = { X = -MC.dir.X, Y = -MC.dir.Y }
     local d = math.sqrt((xl.X - MC.L2.X) ^ 2 + (xl.Y - MC.L2.Y) ^ 2)
     local dz = xl.Z - MC.L2.Z
-    if (MC.dbgAt or 0) < S.frames and mm == 3 then MC.dbgAt = S.frames + 10; log("  ловля Моно: Шестая в воздухе, до места пойманного %.0f см, по высоте %+.0f", d, dz) end
+    if (MC.dbgAt or 0) < S.frames and mm == 3 then MC.dbgAt = S.frames + 10; log("  ловля (" .. CN .. "): пойманный в воздухе, до места пойманного %.0f см, по высоте %+.0f", d, dz) end
     if mm == 3 and d < 160 and dz > -250 and dz < 150 then
       local ai, aj = nil, nil
       pcall(function() ai = MC.o.InitiatorAnim end)
       pcall(function() aj = MC.o.InteractorAnim end)
-      pcall(function() S.six.CharacterMovement:StopMovementImmediately() end)
-      pcall(function() S.six.CharacterMovement:SetMovementMode(5, 0) end)   -- «полёт»: без тяжести, пока ловят
+      pcall(function() J.CharacterMovement:StopMovementImmediately() end)
+      pcall(function() J.CharacterMovement:SetMovementMode(5, 0) end)   -- «полёт»: без тяжести, пока ловят
       -- v2.13: МЕСТО ПОЙМАННОГО — КАК В ИГРЕ. Код игры (GenericPlayerInteraction_
       -- Placeable.GetInteractorVectors, снят из памяти): пойманный ставится в
       -- точку mInteractionLocation (+ ZOffset) со сдвигом на то, насколько ловец
@@ -8982,7 +8989,7 @@ function monoCatchTick()
       -- mInteractionLocation. Ловец — в SmartPoint + ZOffset (это MC.loc).
       -- Вызвать GetInteractorVectors нельзя: игра считает сдвиг от своего
       -- ловца (mInitiator), а ловит Моно — считаем по той же формуле от Моно.
-      local ml = S.mono:K2_GetActorLocation()
+      local ml = C:K2_GetActorLocation()
       MC.L2, MC.D2 = nil, nil
       pcall(function()
         local c = MC.o.mInteractionLocation
@@ -8992,10 +8999,10 @@ function monoCatchTick()
         MC.D2 = { X = f.X, Y = f.Y }
       end)
       if not MC.L2 then
-        log("  ловля Моно: место пойманного не прочитать — ставлю к ловцу")
+        log("  ловля (" .. CN .. "): место пойманного не прочитать — ставлю к ловцу")
         MC.L2, MC.D2 = { X = MC.loc.X, Y = MC.loc.Y, Z = ml.Z }, { X = MC.dir.X, Y = MC.dir.Y }
       end
-      log("  ловля Моно: место пойманного (игра) в %.0f см от Моно, по высоте %+.0f, поворот %.0f° (ловец %.0f°)",
+      log("  ловля (" .. CN .. "): место пойманного (игра) в %.0f см от ловца, по высоте %+.0f, поворот %.0f° (ловец %.0f°)",
         d2(MC.L2, ml), MC.L2.Z - ml.Z, yawOf(MC.D2), yawOf(MC.dir))
       -- v2.16: ВЫСОТА ПОЙМАННОГО. По формуле игры Шестая начинала на высоте
       -- Моно и в конце затаскивания стояла на 50 см выше пола (вися ногами над
@@ -9008,26 +9015,28 @@ function monoCatchTick()
         local len = aj:GetPlayLength()
         local t = lib:ExtractRootMotion(aj, 0, len, false)
         local rz = t.Translation.Z
-        local hh6, hhM = S.six.CapsuleComponent:GetScaledCapsuleHalfHeight(), S.mono.CapsuleComponent:GetScaledCapsuleHalfHeight()
+        local hh6, hhM = J.CapsuleComponent:GetScaledCapsuleHalfHeight(), C.CapsuleComponent:GetScaledCapsuleHalfHeight()
         local z = ml.Z - hhM + hh6 - rz
-        log("  ловля Моно: анимация Шестой поднимает её на %+.0f см (сдвиг %.0f, %.0f); начало по высоте %+.0f вместо %+.0f", rz, t.Translation.X, t.Translation.Y, z - ml.Z, MC.L2.Z - ml.Z)
+        log("  ловля (" .. CN .. "): анимация пойманного поднимает его на %+.0f см (сдвиг %.0f, %.0f); начало по высоте %+.0f вместо %+.0f", rz, t.Translation.X, t.Translation.Y, z - ml.Z, MC.L2.Z - ml.Z)
         if math.abs(rz) < 400 then MC.L2.Z = z end
       end)
-      pcall(function() S.six:SetActorEnableCollision(false) end)
-      pcall(function() S.six:K2_SetActorLocationAndRotation({ X = MC.L2.X, Y = MC.L2.Y, Z = MC.L2.Z }, { Pitch = 0, Yaw = yawOf(MC.D2), Roll = 0 }, false, {}, true) end)
-      pcall(function() log("  ловля Моно: движение в анимациях — Моно %s, Шестая %s", tostring(ai.bEnableRootMotion), tostring(aj.bEnableRootMotion)) end)
-      local ok1 = msOverride(S.mono, ai, MR_ROOT_MOTION_ONLY, false)
-      local ok2 = msOverride(S.six, aj, MR_ROOT_MOTION_ONLY, false)
+      pcall(function() J:SetActorEnableCollision(false) end)
+      pcall(function() J:K2_SetActorLocationAndRotation({ X = MC.L2.X, Y = MC.L2.Y, Z = MC.L2.Z }, { Pitch = 0, Yaw = yawOf(MC.D2), Roll = 0 }, false, {}, true) end)
+      pcall(function() log("  ловля (" .. CN .. "): движение в анимациях — ловец %s, пойманный %s", tostring(ai.bEnableRootMotion), tostring(aj.bEnableRootMotion)) end)
+      local ok1 = msOverride(C, ai, MR_ROOT_MOTION_ONLY, false)
+      local ok2 = msOverride(J, aj, MR_ROOT_MOTION_ONLY, false)
       local len = 2.5; pcall(function() len = math.max(aj:GetPlayLength(), ai:GetPlayLength()) end)
       -- снять всё, что мод делал с ней перед прыжком (хват, подъём, навигатор)
-      pcall(stopOrdersG); pcall(stopNav)
-      pcall(function() S.anim:BlueprintStopAction({ mSectionKeyPath = "/FlowControl/Grab" }) end)
-      pcall(function() S.anim:BlueprintStopAction({ mSectionKeyPath = "/FlowControl/Climb" }) end)
-      S.climbUntil = nil; S.jumpRun = nil
+      if J == S.six then
+        pcall(stopOrdersG); pcall(stopNav)
+        pcall(function() S.anim:BlueprintStopAction({ mSectionKeyPath = "/FlowControl/Grab" }) end)
+        pcall(function() S.anim:BlueprintStopAction({ mSectionKeyPath = "/FlowControl/Climb" }) end)
+        S.climbUntil = nil; S.jumpRun = nil
+      end
       MC.state = "catch"; MC.at = S.frames; MC.t0 = os.clock(); MC.len = len
       MC.aj, MC.z0, MC.lift = aj, MC.L2.Z, 0
-      S.msLift = S.frames + math.floor(len * 30) + 10
-      log("Моно ловит Шестую (Моно %s: %s, Шестая %s: %s, %.1f с; Шестая была в %.0f см от места)", animName(ai), ok1 and "ok" or "ошибка", animName(aj), ok2 and "ok" or "ошибка", len, d)
+      if J == S.six then S.msLift = S.frames + math.floor(len * 30) + 10 end
+      log(CN .. " ловит " .. JN .. " (ловец %s: %s, пойманный %s: %s, %.1f с; был в %.0f см от места)", animName(ai), ok1 and "ok" or "ошибка", animName(aj), ok2 and "ok" or "ошибка", len, d)
     end
     return
   end
@@ -9047,44 +9056,61 @@ function monoCatchTick()
       pcall(function()
         local lib = StaticFindObject("/Script/Helios.Default__HeliosAnimationBlueprintLibrary")
         local rz = lib:ExtractRootMotion(MC.aj, 0, math.min(el, MC.len), false).Translation.Z
-        local p = S.six:K2_GetActorLocation()
+        local p = J:K2_GetActorLocation()
         local want = MC.z0 + rz
         if math.abs(p.Z - want) > 1 then
           if math.abs(p.Z - want) > math.abs(MC.lift) then MC.lift = p.Z - want end
-          S.six:K2_SetActorLocation({ X = p.X, Y = p.Y, Z = want }, false, {}, true)
+          J:K2_SetActorLocation({ X = p.X, Y = p.Y, Z = want }, false, {}, true)
         end
       end)
       if (MC.trAt or 0) < os.clock() then
         MC.trAt = os.clock() + 0.5
-        local p = S.six:K2_GetActorLocation()
-        local m = S.mono:K2_GetActorLocation()
-        log("  ловля Моно: Шестая в %.0f см от Моно, по высоте %+.0f; Моно сдвинулся на %.0f см (%.1f с)", d2(p, m), p.Z - m.Z, d2(m, MC.loc), os.clock() - MC.t0)
+        local p = J:K2_GetActorLocation()
+        local m = C:K2_GetActorLocation()
+        log("  ловля (" .. CN .. "): пойманный в %.0f см от ловца, по высоте %+.0f; ловец сдвинулся на %.0f см (%.1f с)", d2(p, m), p.Z - m.Z, d2(m, MC.loc), os.clock() - MC.t0)
       end
       return
     end
     -- конец: капсулу Шестой ставим под её тело, где его оставила анимация
     -- (корневая кость меша); совпадает с капсулой — оставляем, где есть
-    local cur = S.six:K2_GetActorLocation()
+    local cur = J:K2_GetActorLocation()
     local up = { X = cur.X, Y = cur.Y, Z = cur.Z + 5 }
     pcall(function()
-      local m = S.six.Mesh
+      local m = J.Mesh
       local r = m:GetSocketLocation(m:GetBoneName(0))
       local p = m:GetSocketLocation(m:GetBoneName(1))
-      log("  ловля Моно: в конце анимации корень %s (%.0f, %.0f, %.0f), %s (%.0f, %.0f, %.0f); место ловца (%.0f, %.0f, %.0f)",
+      log("  ловля (" .. CN .. "): в конце анимации корень %s (%.0f, %.0f, %.0f), %s (%.0f, %.0f, %.0f); место ловца (%.0f, %.0f, %.0f)",
         m:GetBoneName(0):ToString(), r.X, r.Y, r.Z, m:GetBoneName(1):ToString(), p.X, p.Y, p.Z, MC.loc.X, MC.loc.Y, MC.loc.Z)
-      log("  ловля Моно: капсула Шестой (%.0f, %.0f, %.0f)", cur.X, cur.Y, cur.Z)
+      log("  ловля (" .. CN .. "): капсула пойманного (%.0f, %.0f, %.0f)", cur.X, cur.Y, cur.Z)
       local dxy = math.sqrt((r.X - cur.X) ^ 2 + (r.Y - cur.Y) ^ 2)
-      if dxy > 20 and dxy < 400 then up = { X = r.X, Y = r.Y, Z = math.max(cur.Z, S.mono:K2_GetActorLocation().Z) + 5 } end
+      if dxy > 20 and dxy < 400 then up = { X = r.X, Y = r.Y, Z = math.max(cur.Z, C:K2_GetActorLocation().Z) + 5 } end
     end)
-    log("  ловля Моно: высоту Шестой поправлял по анимации, наибольшее расхождение %+.0f см", MC.lift or 0)
-    msStop(S.six); msStop(S.mono)
-    pcall(function() S.six:SetActorEnableCollision(true) end)
-    local yaw = yawOf(MC.dir); pcall(function() yaw = S.six:K2_GetActorRotation().Yaw end)
-    pcall(function() S.six:K2_SetActorLocationAndRotation(up, { Pitch = 0, Yaw = yaw, Roll = 0 }, false, {}, true) end)
-    pcall(function() S.six.CharacterMovement:SetMovementMode(3, 0) end)   -- падение: сама встанет на пол
-    pcall(function() S.pc1:SetIgnoreMoveInput(false) end)
-    MC.state = nil; S.msLift = nil
-    log("  ловля Моно закончилась: Шестая наверху")
+    log("  ловля (" .. CN .. "): высоту пойманного поправлял по анимации, наибольшее расхождение %+.0f см", MC.lift or 0)
+    msStop(J); msStop(C)
+    pcall(function() J:SetActorEnableCollision(true) end)
+    local yaw = yawOf(MC.dir); pcall(function() yaw = J:K2_GetActorRotation().Yaw end)
+    pcall(function() J:K2_SetActorLocationAndRotation(up, { Pitch = 0, Yaw = yaw, Roll = 0 }, false, {}, true) end)
+    pcall(function() J.CharacterMovement:SetMovementMode(3, 0) end)   -- падение: сама встанет на пол
+    pcall(function() pc:SetIgnoreMoveInput(false) end)
+    MC.state = nil; if J == S.six then S.msLift = nil end
+    log("  ловля (" .. CN .. ") закончилась: " .. JN .. " наверху")
+  end
+end
+-- v8.91: ЛОВЛЯ ДЛЯ ОБОИХ (как подсадка: тот же способ для Моно и для Шестой-игрока). Пользователь: «тут абсолютно тот же
+-- принцип и мы это уже делали». Ловля Моно (v2.03) сделана модом: курок у места ловли → ловец идёт на место ловца
+-- (GetInitiatorVectors), встаёт в позу (CoOpJumpReadyHold → LoopHold), второй герой в прыжке долетает — парная анимация
+-- места. Шестая-игрок ловила через своего ИИ (v7.57, «поддержка»): ИИ шёл к месту игры, а место выключено сценарием моста
+-- (журнал v8.89/v8.90) — ни позы, ни ловли, Шестая убегала. Теперь Шестая ловит той же функцией, что Моно: курок игрока 2
+SCATCH = SCATCH or { state = nil }
+function monoCatchTick()
+  if not (valid(S.mono) and valid(S.six)) then return end
+  local p1 = (PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger")
+  if not SCATCH.state then catchTickFor(MC, S.mono, S.six, p1, S.pc1, "Моно", "Шестая") end
+  if SIXP and SIXP.on and not MC.state then
+    local p2 = false
+    pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; p2 = (st and st.rt and st.rt > 0.5) or false end)
+    local pc2 = nil; pcall(function() pc2 = S.six.Controller end)
+    if valid(pc2) then catchTickFor(SCATCH, S.six, S.mono, p2, pc2, "Шестая", "Моно") end
   end
 end
 function sixHangState()
@@ -14758,10 +14784,10 @@ function lvlEnemyTick()
 end
 P2REP = P2REP or {}
 function p2RepulsionTick()
-  if S.frames % 30 ~= 17 and not (MC and MC.state and P2REP.a) then return end
+  if S.frames % 30 ~= 17 and not (((MC and MC.state) or (SCATCH and SCATCH.state)) and P2REP.a) then return end
   -- v8.56: пока Моно ловит Шестую (MC.state) — толкание как в игре: парная анимация ловли ставит героев вплотную,
   -- равное толкание (v8.30) расталкивало бы их
-  local six = (SIXP and SIXP.on and SIX_PLAYER and not (MC and MC.state)) and P2PAWN() or nil
+  local six = (SIXP and SIXP.on and SIX_PLAYER and not ((MC and MC.state) or (SCATCH and SCATCH.state))) and P2PAWN() or nil
   if valid(six) and valid(S.mono) then
     pcall(function()
       local rc, mr = six.CharacterRepulsion, S.mono.CharacterRepulsion
@@ -17661,7 +17687,7 @@ function sixPlayerSupportTick()
       local en = true; pcall(function() en = e.o:IsEnabled() end)
       if en then
         if e.name:find("Hoist") then pt, pat, what = e, "Hoist", "подсадка"; break end
-        if e.name:find("LongJump") then pt, pat, what = e, "GoUseBestSmartPoint", "ловля в прыжке"; break end
+        -- v8.91: ловля — не через ИИ, а как у Моно (catchTickFor)
       elseif (e.name:find("Hoist") or e.name:find("LongJump")) and not SIXP.supOffSaid then
         SIXP.supOffSaid = true
         log("Шестая-игрок: место %s рядом, но выключено сценарием — поддержки нет", e.name:match("PersistentLevel%.([^%.]+)") or "?")

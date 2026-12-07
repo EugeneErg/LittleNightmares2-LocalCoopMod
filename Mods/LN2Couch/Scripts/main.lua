@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.29"
+local VERSION = "v8.30"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v8.29"
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch24.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch25.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,7 +862,7 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch24.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch25.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
@@ -2434,7 +2434,7 @@ STRN = STRN or { fn = nil, err = false, hooked = false, sig = nil }
 function streamNative(line)
   if not STRN.fn and not STRN.err then
     local fn, e = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch24.dll", "ln2_stream") end
+    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch25.dll", "ln2_stream") end
     if fn then STRN.fn = fn else STRN.err = true; log("подгрузка (игра): библиотека не загружена: %s", tostring(e)) end
   end
   if not STRN.fn then return nil end
@@ -2577,7 +2577,7 @@ function forgetLevelRefs(why)
   if ORDR then ORDR.cur = nil end
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
-  if ENSEE then ENSEE.orig = {} end; if ENIGN then ENIGN.rec = {} end   -- v8.21: восприятие врагов — новые объекты
+  if ENSEE then ENSEE.orig = {} end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
   if P2TRAIT then P2TRAIT.a, P2TRAIT.pp = nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
@@ -3235,6 +3235,7 @@ function curtainTick()
   pcall(chalkSixTick)
   pcall(enemyPlayerHook)
   pcall(enemySeeSixTick)
+  pcall(p2RepulsionTick)
   pcall(chalkHooksInit)
   pcall(p2FallTick)
   pcall(armHooksTick)
@@ -3859,9 +3860,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch24.dll"
-EXT_DLL = DIR .. "native/ln2couch24.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch24.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch25.dll"
+EXT_DLL = DIR .. "native/ln2couch25.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch25.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -12613,7 +12614,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch24.dll"
+POKE_DLL = DIR .. "native/ln2couch25.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -13851,6 +13852,29 @@ end
 -- обнаружений сенсоров (USensoryComponent+0x110) Шестую поэтому не содержал, до проверки маски дело не доходило.
 -- Теперь: пока Шестая у игрока 2 — во всех сенсорах всех восприятий (системно, любой враг) её место в списке
 -- «не видеть» занимает сам владелец сенсора (себя он и так не видит); отдали ИИ — Шестая возвращается в список
+-- v8.30: ШЕСТАЯ ТОЛКАЕТ МОНО, А ОН ЕЁ НЕТ. Мост bk64: у обоих UCharacterRepulsionComponent друг от друга
+-- (Моно маска 4 «от Шестой», Шестая 2 «от игрока»; CanBeRepulsedBy — да в обе стороны, разбор exe+0x1162B80), но
+-- mRepulsionPriority у Шестой 1, у Моно 0: игра задумала, что ИИ-компаньон толкает и не уступает. Равноправие:
+-- пока Шестая у игрока 2 — её приоритет как у Моно; отдали ИИ — прежний
+P2REP = P2REP or {}
+function p2RepulsionTick()
+  if S.frames % 30 ~= 17 then return end
+  local six = (SIXP and SIXP.on and SIX_PLAYER) and P2PAWN() or nil
+  if valid(six) and valid(S.mono) then
+    pcall(function()
+      local rc, mr = six.CharacterRepulsion, S.mono.CharacterRepulsion
+      local want = mr.mRepulsionPriority
+      if type(want) == "number" and rc.mRepulsionPriority ~= want then
+        if P2REP.a ~= addrOf(six) then P2REP.a, P2REP.orig, P2REP.rc = addrOf(six), rc.mRepulsionPriority, rc end
+        rc.mRepulsionPriority = want
+        log("толкание: приоритет Шестой %s → %s (как у Моно) — толкают друг друга одинаково", tostring(P2REP.orig), tostring(want))
+      end
+    end)
+  elseif P2REP.a then
+    pcall(function() if valid(P2REP.rc) then P2REP.rc.mRepulsionPriority = P2REP.orig end end)
+    P2REP.a, P2REP.orig, P2REP.rc = nil, nil, nil
+  end
+end
 ENIGN = ENIGN or { rec = {} }
 function enemyIgnoreSixTick(want)
   local six = want and P2PAWN() or nil
@@ -14851,7 +14875,7 @@ ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была �
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch24.dll", "ln2_order") end
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch25.dll", "ln2_order") end
     if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
   end
   if not ORL.fn then return nil end

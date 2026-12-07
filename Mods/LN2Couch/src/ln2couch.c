@@ -85,6 +85,13 @@ static void *g_six = 0;
 static struct { void *a; int f; } g_pin[PIN_MAX]; static int g_npin = 0;
 static int pinFlags(void *actor) { if (!actor) return 0; for (int i = 0; i < g_npin; i++) if (g_pin[i].a == actor) return g_pin[i].f; return 0; }
 static void *g_mono = 0, *g_clone = 0, *g_monoCls = 0, *g_cloneCls = 0;
+/* v8.30: things for two (the hatch PP_DoublePushHatch etc.) ask both "player" and "partner". When the game itself
+   answers "partner" with the hero of player 2 (Six-player mode: the real Six), such a thing must get "player" = Mono —
+   otherwise both roles are Six and Mono's push is not read. Only pointers are compared (never dereferenced) */
+#define DUO_MAX 32
+static void *g_duo[DUO_MAX]; static int g_nduo = 0, g_duoPos = 0;
+static int duoHas(void *a) { if (!a) return 0; for (int i = 0; i < g_nduo; i++) if (g_duo[i] == a) return 1; return 0; }
+static void duoAdd(void *a) { if (!a || duoHas(a)) return; g_duo[g_duoPos] = a; g_duoPos = (g_duoPos + 1) % DUO_MAX; if (g_nduo < DUO_MAX) g_nduo++; }
 static int g_monoIdx = -1, g_cloneIdx = -1;
 static unsigned char *g_uoa = 0; static int g_uoaOk = 0;   /* GUObjectArray (moved up: heroOk uses it) */   /* index in GUObjectArray, taken while the hero is alive */
 static void *cActor = 0, *cComp = 0, *cScene = 0;
@@ -102,9 +109,9 @@ static FNameToStringFn g_toStr = 0;
 
 /* ---- log of who asks ---- */
 enum { R_OFF, R_KEEP, R_NOCALLER, R_NOACTOR, R_OWNCLONE, R_OWNMONO, R_EXCL, R_NOLOC_ACT, R_NOLOC_HERO, R_FAR,
-       R_NEARMONO, R_NEARCLONE, R_PLAYPAL, R_SIX, R_PIN, R_COUNT };
+       R_NEARMONO, R_NEARCLONE, R_PLAYPAL, R_SIX, R_PIN, R_DUO, R_COUNT };
 static const char *R_NAMES[R_COUNT] = { "выкл", "уже решено", "нет вызывающего", "не вещь в мире", "часть клона",
-    "часть Моно", "исключение", "нет места вещи", "нет места героев", "далеко", "ближе Моно", "ближе клон", "напарник?", "сама Шестая", "привязан моду" };
+    "часть Моно", "исключение", "нет места вещи", "нет места героев", "далеко", "ближе Моно", "ближе клон", "напарник?", "сама Шестая", "привязан моду", "вещь на двоих" };
 typedef struct {
     int fn;                   /* 0 player, 1 playpal */
     int reason;
@@ -314,6 +321,7 @@ static void decide(int fn, unsigned char *stack, void *result)
     }
     if (actor == g_mono) { st_own++; st_mono++; spy(fn, R_OWNMONO, cur, caller, actor, -1, -1); return; }
     if (g_six && actor == g_six) { spy(fn, R_SIX, cur, caller, actor, -1, -1); return; }   /* the real Six (offstage) — as in the game */
+    if (duoHas(actor)) { spy(fn, R_DUO, cur, caller, actor, -1, -1); return; }   /* v8.30: a thing for two — "player" stays Mono */
     for (int i = 0; i < nExcl; i++) if (isA(actor, cExcl[i])) { st_excl++; spy(fn, R_EXCL, cur, caller, actor, -1, -1); return; }
     if (classExcluded(actor)) { st_excl++; spy(fn, R_EXCL, cur, caller, actor, -1, -1); return; }
     float la[3], lm[3], lc[3];
@@ -340,6 +348,7 @@ static void thunkPP(void *ctx, unsigned char *stack, void *result)
     void *actor = 0;
     void *caller = findCaller(stack, &actor);
     if (g_npin && actor && (pinFlags(actor) & 2) && heroOk(g_clone, g_cloneCls)) { *(void **)result = g_clone; spy(1, R_PIN, g_clone, caller, actor, -1, -1); return; }
+    if (actor && *(void **)result == g_clone && g_clone && actor != g_clone && actor != g_mono) duoAdd(actor);   /* v8.30 */
     spy(1, R_PLAYPAL, *(void **)result, caller, actor, -1, -1);
 }
 
@@ -444,7 +453,7 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "owner")) g_ownerRule = atoi(v);
         else if (!strcmp(k, "radius")) g_radius = atof(v);
         else if (!strcmp(k, "mono")) { g_mono = hexp(v); g_monoCls = g_mono && readable(g_mono, 0x20) ? rdp(g_mono, OFF_CLASS) : 0; g_monoIdx = g_mono && readable((char *)g_mono + 0xC, 4) ? *(int *)((char *)g_mono + 0xC) : -1; }
-        else if (!strcmp(k, "clone")) { g_clone = hexp(v); g_cloneCls = g_clone && readable(g_clone, 0x20) ? rdp(g_clone, OFF_CLASS) : 0; g_cloneIdx = g_clone && readable((char *)g_clone + 0xC, 4) ? *(int *)((char *)g_clone + 0xC) : -1; }
+        else if (!strcmp(k, "clone")) { if (hexp(v) != g_clone) { g_nduo = 0; g_duoPos = 0; } g_clone = hexp(v); g_cloneCls = g_clone && readable(g_clone, 0x20) ? rdp(g_clone, OFF_CLASS) : 0; g_cloneIdx = g_clone && readable((char *)g_clone + 0xC, 4) ? *(int *)((char *)g_clone + 0xC) : -1; }
         else if (!strcmp(k, "six")) g_six = hexp(v);
         else if (!strcmp(k, "unpinall")) g_npin = 0;
         else if (!strcmp(k, "pin")) {   /* pin=<address hex>,<flags> */
@@ -456,6 +465,7 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "comp")) cComp = hexp(v);
         else if (!strcmp(k, "scene")) cScene = hexp(v);
         else if (!strcmp(k, "exclclear")) nExcl = 0;
+        else if (!strcmp(k, "duoclear")) { g_nduo = 0; g_duoPos = 0; }
         else if (!strcmp(k, "excl")) { if (nExcl < 16) cExcl[nExcl++] = hexp(v); }
         else if (!strcmp(k, "offroot")) offRoot = atoi(v);
         else if (!strcmp(k, "offrel")) offRel = atoi(v);

@@ -90,6 +90,7 @@ static void *g_mono = 0, *g_clone = 0, *g_monoCls = 0, *g_cloneCls = 0;
    otherwise both roles are Six and Mono's push is not read. Only pointers are compared (never dereferenced) */
 #define DUO_MAX 32
 static void *g_duo[DUO_MAX]; static int g_nduo = 0, g_duoPos = 0;
+static void *g_duoCls = 0;   /* v8.32: only parts of puzzles (APuzzlePieceActor) — enemies ask "partner" too */
 static int duoHas(void *a) { if (!a) return 0; for (int i = 0; i < g_nduo; i++) if (g_duo[i] == a) return 1; return 0; }
 static void duoAdd(void *a) { if (!a || duoHas(a)) return; g_duo[g_duoPos] = a; g_duoPos = (g_duoPos + 1) % DUO_MAX; if (g_nduo < DUO_MAX) g_nduo++; }
 static int g_monoIdx = -1, g_cloneIdx = -1;
@@ -348,7 +349,7 @@ static void thunkPP(void *ctx, unsigned char *stack, void *result)
     void *actor = 0;
     void *caller = findCaller(stack, &actor);
     if (g_npin && actor && (pinFlags(actor) & 2) && heroOk(g_clone, g_cloneCls)) { *(void **)result = g_clone; spy(1, R_PIN, g_clone, caller, actor, -1, -1); return; }
-    if (actor && *(void **)result == g_clone && g_clone && actor != g_clone && actor != g_mono) duoAdd(actor);   /* v8.30 */
+    if (actor && g_duoCls && *(void **)result == g_clone && g_clone && actor != g_clone && actor != g_mono && isA(actor, g_duoCls)) duoAdd(actor);   /* v8.30/8.32 */
     spy(1, R_PLAYPAL, *(void **)result, caller, actor, -1, -1);
 }
 
@@ -466,6 +467,7 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "scene")) cScene = hexp(v);
         else if (!strcmp(k, "exclclear")) nExcl = 0;
         else if (!strcmp(k, "duoclear")) { g_nduo = 0; g_duoPos = 0; }
+        else if (!strcmp(k, "duocls")) { g_duoCls = hexp(v); g_nduo = 0; g_duoPos = 0; }
         else if (!strcmp(k, "excl")) { if (nExcl < 16) cExcl[nExcl++] = hexp(v); }
         else if (!strcmp(k, "offroot")) offRoot = atoi(v);
         else if (!strcmp(k, "offrel")) offRel = atoi(v);

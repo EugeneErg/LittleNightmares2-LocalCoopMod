@@ -18,7 +18,7 @@
 Запрос — native\<x>_req.txt, ответ — native\<x>_out.txt; Lua: package.loadlib(путь, "<функция>")().
 
 Сборка (mingw-w64):
-  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch25.dll ln2couch.c -Wl,--kill-at
+  x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch26.dll ln2couch.c -Wl,--kill-at
 
 Старые отдельные исходники (ln2couch_input.c, ln2couch_split*.c, ln2couch_who.c, ln2couch_peek.c, ln2couch_poke.c,
 ln2couch_ext.c, ln2couch_aud.c) оставлены для истории; правки — только в ln2couch.c.

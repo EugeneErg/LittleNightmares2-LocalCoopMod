@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.36"
+local VERSION = "v8.37"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -13799,6 +13799,14 @@ function enemyPlayerHook()
       ENP.latch[k] = on
       log("враг %s: «игрок» для его поведений — %s (до клона %.0f, до Моно %.0f)", cname(en), on and "КЛОН" or "Моно", dc, dm)
     end
+    -- v8.37 (разбор): кто из поведений врага спрашивает «игрока» и что получает — раз в 2 с на поведение
+    ENP.diag = ENP.diag or {}
+    local pn = "?"; pcall(function() pn = pattern:get():GetClass():GetFName():ToString() end)
+    local dk = tostring(k) .. pn
+    if S.frames - (ENP.diag[dk] or -1000) > 60 then
+      ENP.diag[dk] = S.frames
+      log("враг %s (разбор): поведение %s спрашивает «игрока» → %s (до Шестой %.0f, до Моно %.0f)", cname(en), pn, on and "Шестая" or "Моно", dc, dm)
+    end
     if on then return en, dc, p2 end
     return nil
   end
@@ -13906,6 +13914,9 @@ function enemyIgnoreSixTick(want)
               if valid(x) and addrOf(x) == sa then
                 e:set(ps)
                 ENIGN.rec[addrOf(sn) .. ":" .. j] = { s = sn, j = j, six = sa, own = addrOf(ps) }
+                -- v8.37: охотник (BP_Hunter.ReceiveBeginPlay) вместе со списком «не видеть» ставит и «проходить сквозь»
+                -- напарника (Capsule.IgnoreActorWhenMoving) — снимаем тоже
+                pcall(function() ps.CapsuleComponent:IgnoreActorWhenMoving(six, false) end)
                 log("враги: %s — зрение %s больше не игнорирует Шестую", cname(ps), sn:GetFName():ToString())
               end
             end)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v8.86"
+local VERSION = "v8.87"
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14439,10 +14439,28 @@ end
 SHOTHK = SHOTHK or { done = {} }
 function shName(a) local r = "-"; pcall(function() local o = a:get(); if valid(o) then
   r = (valid(S.mono) and addrOf(o) == addrOf(S.mono)) and "Моно" or ((valid(S.six) and addrOf(o) == addrOf(S.six)) and "Шестая" or cname(o)) end end); return r end
+NOISEL = NOISEL or { at = {}, n = {} }
+function noiseLog(fn, a1)
+  NOISEL.n[fn] = (NOISEL.n[fn] or 0) + 1
+  if S.frames - (NOISEL.at[fn] or -1000) < 9 then return end
+  NOISEL.at[fn] = S.frames
+  local who = shName(a1)
+  if who == "-" or who == "?" then
+    local six = P2PAWN()
+    pcall(function() local o = a1:get(); if valid(o) and valid(six) and addrOf(o) == addrOf(six) then who = "Шестая" end end)
+  end
+  log("ШУМ: %s от %s (всего %d)", fn, who, NOISEL.n[fn])
+end
 function shotHooksInit()
   if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then return end
   local list = {
     { "/Script/Helios.WorldEventsLibrary:SendDamageEvent", function(ctx, a1) log("УРОН: SendDamageEvent → %s", shName(a1)) end },
+    -- v8.87: ШУМ. Сарай (журнал v8.86 22:16:33–37): прыжки Шестой охотник не слышит, заметил только вплотную. Шум в игре —
+    -- WorldEventsLibrary.BroadcastNoiseEvent/At/By (exe+0x12D0AE0/B20/B60); у By без живого источника игра подставляет
+    -- игрока (exe+0x125A920). Кто шумит и от чьего имени — в журнал (не чаще раза в 0.3 с на функцию)
+    { "/Script/Helios.WorldEventsLibrary:BroadcastNoiseEvent", function(ctx, a1) noiseLog("BroadcastNoiseEvent", a1) end },
+    { "/Script/Helios.WorldEventsLibrary:BroadcastNoiseEventAt", function(ctx, a1) noiseLog("BroadcastNoiseEventAt", a1) end },
+    { "/Script/Helios.WorldEventsLibrary:BroadcastNoiseEventBy", function(ctx, a1) noiseLog("BroadcastNoiseEventBy", a1) end },
     { "/Game/Characters/Hunter/BP_Hunter.BP_Hunter_C:AutoShootAt", function(ctx, a1) log("ВЫСТРЕЛ: AutoShootAt (сценарий, попадание наверняка) → %s", shName(a1)) end },
     { "/Game/Characters/Hunter/BP_Hunter.BP_Hunter_C:AimAndShoot", function(ctx, a1) log("ВЫСТРЕЛ: AimAndShoot (сценарий) → %s", shName(a1)) end },
     { "/Game/Characters/Hunter/BP_Hunter.BP_Hunter_C:AimAndShootAtLocation", function(ctx) log("ВЫСТРЕЛ: AimAndShootAtLocation (сценарий, в точку)") end },

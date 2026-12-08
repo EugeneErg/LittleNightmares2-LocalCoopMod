@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.40"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.41"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -9272,33 +9272,63 @@ function hatchPlayersTick()
     -- v0.9.40: не 0, а почти 0. Журнал v0.9.39: через ~0,3 с после GlobalAnimRateScale = 0 анимация сцены у Шестой
     -- оборвалась (режим 6 → 1), нажатие дало обычный прыжок. Догадка (не проверено): при нулевом шаге анимации
     -- компонент подмен считает её законченной. 0,0005 — за минуту ожидания сцена продвинется на 0,03 с
-    local function freeze(on)
-      local r = on and 0.0005 or 1
-      for _, hh in ipairs(heroes) do pcall(function() hh.p.Mesh.GlobalAnimRateScale = r end) end
+    -- v0.9.41: ПОДСАЖИВАЮЩИЙ НА ПАУЗЕ — СВОБОДЕН. Пользователь: «когда Моно висит на ручке, Шестая должна прыгнуть и
+    -- зажать „схватить“, но до этого не доходит — все застывают». Журнал v0.9.40: пауза держит сцену (36 с режим 6 у обоих),
+    -- но подсаживающий тоже застыл и прыгнуть не мог. Теперь на 3,7 с замирают висящий, ручка и люк, а подсаживающий
+    -- выходит из сцены и снова у игрока: сам прыгает к висящему и в воздухе держит «схватить» (≤1,6 м от него) — тогда
+    -- он ставится на место сцены, его анимация сцены запускается заново, и все трое за один такт «доматываются» до
+    -- 4,5 с (разбег/прыжок за ноги) повышенной скоростью анимации (UE запуска с середины не даёт), дальше — 1
+    local PAUSE_AT, RESUME_AT = 3.7, 4.5
+    local function setRate(list, r) for _, c in ipairs(list) do pcall(function() c.GlobalAnimRateScale = r end) end end
+    local function sceneMeshes(withHoister)
+      local l = {}
+      for _, hh in ipairs(heroes) do if withHoister or hh.who ~= (HT.st and HT.st.who) then pcall(function() l[#l + 1] = hh.p.Mesh end) end end
       pcall(function()
-        local cls = StaticFindObject("/Script/Engine.SkeletalMeshComponent")
-        local arr = hatch:K2_GetComponentsByClass(cls)
-        for i = 1, #arr do pcall(function() arr[i].GlobalAnimRateScale = r end) end
+        local arr = hatch:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent"))
+        for i = 1, #arr do l[#l + 1] = arr[i] end
       end)
-      pcall(function() hatch.SKM_HangingHandle.GlobalAnimRateScale = r end)
+      pcall(function() l[#l + 1] = hatch.SKM_HangingHandle end)
+      return l
     end
-    if not HT.cinePaused and not HT.cineGo and now - (HT.cineT or now) >= 3.7 then
-      freeze(true); HT.cinePaused = now
-      log("люк (игроки): %s висит на ручке — %s, прыжок или «схватить», чтобы запрыгнуть ему на ноги", HT.st and HT.st.who == "Моно" and "Шестая" or "Моно", HT.st and HT.st.who or "?")
+    local function freeze(on) setRate(sceneMeshes(true), on and 0.0005 or 1) end
+    local dtT = now - (HT.cineLastNow or now); HT.cineLastNow = now
+    if HT.cineFF then
+      -- такт «доматывания» прошёл — всем обычная скорость
+      if S.frames > HT.cineFF then
+        setRate(sceneMeshes(true), 1); HT.cineFF = nil
+        log("люк (игроки): сцена дальше с прыжка за ноги (шаг %.3f с)", dtT)
+      end
+      return
+    end
+    if not HT.cinePaused and not HT.cineGo and now - (HT.cineT or now) >= PAUSE_AT then
+      setRate(sceneMeshes(false), 0.0005); HT.cinePaused = now
+      if hd then msStop(hd.p); msLock(hd.pc, false); capIgnore(hd.p, false); pcall(function() hd.p.Mesh.GlobalAnimRateScale = 1 end) end
+      log("люк (игроки): %s висит на ручке (сцена ждёт) — %s свободен: прыгни к нему и в прыжке держи «схватить»", HT.st and HT.st.who == "Моно" and "Шестая" or "Моно", hd and hd.who or "?")
       return
     end
     if HT.cinePaused then
-      -- разбор: живы ли анимации сцены у героев во время паузы (режим 6 — идёт подмена анимации)
-      if S.frames % 15 == 0 then
-        local t = {}
-        for _, hh in ipairs(heroes) do local md = -1; pcall(function() md = hh.p.CharacterMovement.MovementMode end); local rs = -1; pcall(function() rs = hh.p.Mesh.GlobalAnimRateScale end); t[#t + 1] = string.format("%s режим %d скорость %.4f", hh.who, md, rs) end
-        log("люк (игроки): пауза %.1f с — %s", now - HT.cinePaused, table.concat(t, ", "))
-      end
-      if hd and (hd.aEdge or hd.gEdge) then
-        freeze(false)
-        HT.cineT = HT.cineT + (now - HT.cinePaused)   -- конец сцены сдвигается на время паузы
-        HT.cinePaused = nil; HT.cineGo = true
-        log("люк (игроки): %s прыгает за ноги — сцена дальше", hd.who)
+      if hd then
+        local hang = (heroes[1].who == hd.who) and heroes[2] or heroes[1]
+        local mm = 0; pcall(function() mm = hd.p.CharacterMovement.MovementMode end)
+        local dd = 1e9
+        pcall(function() local a1, b1 = hd.p:K2_GetActorLocation(), hang.p:K2_GetActorLocation(); dd = math.sqrt((a1.X - b1.X)^2 + (a1.Y - b1.Y)^2) end)
+        if S.frames % 30 == 0 then log("люк (игроки): ждём прыжок за ноги — %s режим %d, до висящего %.0f см, «схватить» %s", hd.who, mm, dd, tostring(hd.g)) end
+        if mm == 3 and hd.g and dd < 160 then
+          -- обратно в сцену: место и поворот сцены, анимация сцены с начала, «доматываем» до RESUME_AT
+          msLock(hd.pc, true)
+          pcall(function() hd.p.CharacterMovement:StopMovementImmediately() end)
+          local L = HT.L; local yw = math.deg(math.atan(HT.D.Y, HT.D.X)) + 180
+          pcall(function() local l = hd.p:K2_GetActorLocation(); hd.p:K2_SetActorLocationAndRotation({ X = L.X, Y = L.Y, Z = HT.stZ or l.Z }, { Pitch = 0, Yaw = yw, Roll = 0 }, false, {}, true) end)
+          pcall(function() hd.p.CharacterMovement:SetMovementMode(1, 0) end)
+          capIgnore(hd.p, true)
+          msOverride(hd.p, htAnim("hoistSix"), 1, false)
+          local step = (dtT > 0.005 and dtT < 0.3) and dtT or 0.07
+          pcall(function() hd.p.Mesh.GlobalAnimRateScale = RESUME_AT / step end)
+          setRate(sceneMeshes(false), (RESUME_AT - PAUSE_AT) / step)
+          HT.cineT = now - RESUME_AT   -- конец сцены — от точки продолжения
+          HT.cinePaused = nil; HT.cineGo = true; HT.cineFF = S.frames
+          log("люк (игроки): %s прыгнул за ноги (до висящего %.0f см) — сцена дальше", hd.who, dd)
+        end
       end
       return
     end
@@ -9383,7 +9413,7 @@ function hatchPlayersTick()
         local okP = msOverride(ot.p, aP, 1, false)
         pcall(function() hatch:OpenHatch() end)
         pcall(function() HT.sp:SetEnabled(false) end)
-        HT.state = "cine"; HT.at = S.frames; HT.cineT = now; HT.cinePaused = nil; HT.cineGo = nil
+        HT.state = "cine"; HT.at = S.frames; HT.cineT = now; HT.cinePaused = nil; HT.cineGo = nil; HT.cineFF = nil; HT.cineLastNow = nil
         HT.cineLen = 12.5; pcall(function() HT.cineLen = math.max(aS:GetPlayLength(), aP:GetPlayLength()) end)
         log("люк (игроки): сцена подсадки игры — %s подсаживает (%s), %s прыгает к ручке (%s), люк открывается (%.1f с)", hd.who, okS and "ok" or "нет", ot.who, okP and "ok" or "нет", HT.cineLen)
         return
@@ -9422,6 +9452,7 @@ function hatchPlayersTick()
         local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
         local ok = msOverride(h.p, a, 1, true)
         HT.state, HT.st = "stance", h
+        pcall(function() HT.stZ = h.p:K2_GetActorLocation().Z end)
         log("люк (игроки): %s — стойка подсадки (%s); второй — «схватить» или прыжок рядом", h.who, ok and "ok" or "нет анимации")
         return
       end

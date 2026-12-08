@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.19"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.20"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -6453,12 +6453,17 @@ function p2SpecHook()
   P2SPEC.hooked = true
   local ok, e = pcall(function()
     RegisterHook("/Script/Engine.GameModeBase:HandleStartingNewPlayer", function(ctx, np)
-      if not (P2SPEC.on and SIX_PLAYER) then return end
       pcall(function()
         local c = np:get()
         if not (c and c:IsValid()) then return end
         local cid = -1; pcall(function() cid = c.Player.ControllerId end)
-        if cid ~= 1 then return end
+        if cid == 0 then
+          -- v0.9.20: игрок 1 начинает только в новом мире (загрузка, выход в меню) — ссылки на прежний мир забыть сразу,
+          -- не дожидаясь такта: перехваты (затемнение и др.) срабатывают раньше него
+          S.pc1 = nil; pcall(forgetLevelRefs, "новый мир (игрок 1 начал)")
+          return
+        end
+        if cid ~= 1 or not (P2SPEC.on and SIX_PLAYER) then return end
         local ps = c.PlayerState
         if ps and ps:IsValid() then
           ps.bOnlySpectator = true
@@ -22593,11 +22598,17 @@ function fadeHooks()
   if FADEM.hooked then return end
   FADEM.hooked = true
   local function other(ctx)
-    if not (S.coop and SPL and SPL.on and SPL.pc and S.pc1) then return nil end
+    if not (S.coop and SPL and SPL.on) then return nil end
+    -- v0.9.20: ТОЛЬКО СВЕЖИЕ ОБЪЕКТЫ. Фатал 23:20:34 (выход в меню): UE4SS.dll+0x2AB89D — проверка объекта по
+    -- освобождённой памяти. Затемнение пришло уже в мире меню, а S.pc1 / SPL.pc ещё указывали на контроллеры прежнего
+    -- мира (S.pc1 обновляется раз в 120 тактов). Контроллеры берём из мира самого менеджера камер
     local cm = ctx:get()
     local cm1, cm2 = nil, nil
-    pcall(function() cm1 = S.pc1.PlayerCameraManager end)
-    pcall(function() cm2 = SPL.pc.PlayerCameraManager end)
+    pcall(function()
+      local gs = UEHelpers.GetGameplayStatics()
+      cm1 = gs:GetPlayerController(cm, 0).PlayerCameraManager
+      cm2 = gs:GetPlayerController(cm, 1).PlayerCameraManager
+    end)
     if not (valid(cm1) and valid(cm2)) or addrOf(cm) ~= addrOf(cm1) or addrOf(cm1) == addrOf(cm2) then return nil end
     return cm2
   end

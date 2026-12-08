@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.29"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.30"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3194,6 +3194,11 @@ CRANK_SPEED_MUL = 2.0   -- v8.09: множитель скорости ворот
 -- направлением, куда идёт точка хвата при повороте (касательная к кругу вокруг оси); какое направление касательной
 -- «вперёд» — мод узнаёт сам по первому сдвигу (точка хвата до/после); 2) пока держит — mIdleBehaviour = Stay (0),
 -- отпустила — как было (ворот раскрутится, как в игре); 3) движение — InterpolateProgressOverTime (плавно, кадрами игры)
+-- v0.9.30: КАК ИИ КРУТИТ (exe, разбор): такт поведения ворота AIPuzzleInteraction (exe+0x1150910): если у ворота
+-- mAITargetProgress (+0x34C) ≠ запомненной цели (+0x448) — exe+0x114E950: запомнить цель, «идёт» (+0x44C) = 1,
+-- ворот:InterpolateProgressOverTime(с текущего, 0, цель, mAITimeToReachTargetProgress (+0x350), по доле хода);
+-- дошёл (положение = цель) и mAICanDisengage (+0x354) — поведение завершено, ИИ отпускает. Значит цель ворота — и есть
+-- родной сигнал ИИ «крути туда»; на время управления mAICanDisengage = false, иначе ИИ бросает ворот, дойдя до цели.
 -- v0.9.29: СТИК ИГРОКА 2 → ЦЕЛЬ ВОРОТА ДЛЯ ИИ. Пользователь: «я управляю вторым игроком стиком, а ты конвертируй это в
 -- сигналы для ИИ». Шестая держит ворот под ИИ (её анимации), а куда и как быстро крутить — решает стик: мод каждый такт
 -- ставит вороту mAITargetProgress (ИИ-ворот идёт к ней за mAITimeToReachTargetProgress, v8.02) по круговому движению
@@ -3209,7 +3214,9 @@ function crankAIStickTick(I)
     pcall(function() I.tg0 = cr.mAITargetProgress; I.tt0 = cr.mAITimeToReachTargetProgress end)
     I.range = 720; pcall(function() local r = cr.mAngleRange.Max - cr.mAngleRange.Min; if r > 0 then I.range = r end end)
     I.speed = 200; pcall(function() local x = cr.mPlayerMovementParams.MaxSpeed; if type(x) == "number" and x > 0 then I.speed = x end end)
-    pcall(function() cr.mAITimeToReachTargetProgress = 0.15 end)
+    pcall(function() I.dis0 = cr.mAICanDisengage end)
+    pcall(function() cr.mAITimeToReachTargetProgress = 0.15; cr.mAICanDisengage = false end)
+    log("ворот (ИИ Шестой): управляю ИИ через цель (было: цель %s, время %s, «может отпустить» %s)", tostring(I.tg0), tostring(I.tt0), tostring(I.dis0))
   end
   local hp = nil; pcall(function() hp = S.six.PlayerLeverGrabInterface.mGrabbedGrabHelper end)
   local c, ax, p, prog = nil, nil, nil, nil
@@ -3241,7 +3248,8 @@ function crankAIStickTick(I)
     end)
   end
   if math.abs(along) < 0.2 then
-    I.goal = prog   -- стик не крутит — держит, где есть
+    -- стик не крутит — цель не трогаем: ИИ доводит до неё и держит (отпустить не может: mAICanDisengage = false)
+    if math.abs(I.goal - prog) > 0.1 then I.goal = prog end
   else
     I.goal = math.max(0, math.min(1, I.goal + along * (I.sign or 1) * I.speed * CRANK_SPEED_MUL / I.range * dt))
   end
@@ -18456,6 +18464,7 @@ function sixPlayerInsertTick()
     if not held or age > 3600 then
       pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
       if I.tg0 ~= nil then pcall(function() I.slot.mAITargetProgress = I.tg0; I.slot.mAITimeToReachTargetProgress = I.tt0 end) end
+      if I.dis0 ~= nil then pcall(function() I.slot.mAICanDisengage = I.dis0 end) end
       pcall(function() I.slot.isUsableByAI = false end)   -- поведение ИИ не схватит снова
       SIXP.crkBlock = refOf(I.slot)
       sixReleaseGrabAll()

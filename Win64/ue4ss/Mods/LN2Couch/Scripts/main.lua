@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.37"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.38"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -9117,7 +9117,10 @@ function hatchPlayersTick()
   -- выключена)» — по файлу special_done.txt и выключенной точке места. Но точка подсадки у люка выключена и ДО сцены
   -- (игра включает её после срыва Шестой), а этот признак выключал здесь весь люк: ни виса, ни подсадки. Отработано —
   -- только когда люк открыт (HatchStates ≥ 3, как после OpenHatch)
-  if SHDONE and SHDONE[oa] then
+  -- v0.9.38: снимать только отметку из файла (прошлые прохождения). Журнал 01:08:37: люк открыт в этой игре, а в
+  -- следующем такте HatchStates ещё 2 (анимация люка меняет состояние позже) — v0.9.36 сняла свежую отметку, и
+  -- подсадка прошла второй раз («подсадили, уронили лестницу, ещё раз подсадили»)
+  if SHDONE and SHDONE[oa] and not (HT.liveDone and HT.liveDone[oa]) then
     local hs0 = 0
     pcall(function() local hh = FindFirstOf("BP_AtticHatchAndLadder_C"); local v = hh["ANIM BP Ladder"].HatchStates; if type(v) == "number" then hs0 = v end end)
     if hs0 < 3 then
@@ -17761,6 +17764,7 @@ end
 local function shSpEnabled(o) local e = nil; pcall(function() e = o.SmartPoint.mIsEnabled end); return e end
 function shMarkDone(o, oa)
   SHDONE[oa] = true
+  HT = HT or {}; HT.liveDone = HT.liveDone or {}; HT.liveDone[oa] = true   -- v0.9.38: отработано в этой игре
   shLoad()
   local fn = nil; pcall(function() fn = o:GetFullName() end)
   if fn and not SHFILE[fn] then SHFILE[fn] = true; shSave() end

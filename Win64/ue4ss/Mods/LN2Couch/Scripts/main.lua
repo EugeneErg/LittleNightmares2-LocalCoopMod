@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.30"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.31"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3203,6 +3203,22 @@ CRANK_SPEED_MUL = 2.0   -- v8.09: множитель скорости ворот
 -- сигналы для ИИ». Шестая держит ворот под ИИ (её анимации), а куда и как быстро крутить — решает стик: мод каждый такт
 -- ставит вороту mAITargetProgress (ИИ-ворот идёт к ней за mAITimeToReachTargetProgress, v8.02) по круговому движению
 -- стика в плоскости экрана игрока 2 (как sixCrankDriveTick). Стик отпущен — цель = текущее положение (держит)
+-- v0.9.31: «схватить» игрока 2 — с защитой от рваного чтения. Журнал 00:0x: после нажатия мод уже через 1–2 такта
+-- видел «отпущен» (pads.txt читается, пока помощник его пишет: строки второго геймпада нет) → Шестая возвращалась,
+-- ИИ держал ворот, мод забирал её с хватом — и дальше крутил старый способ. Нет данных о геймпаде — прежнее значение;
+-- «отпущен» — только 5 тактов подряд
+P2RT = P2RT or { v = false, off = 0 }
+function p2RtHeld()
+  local st = nil
+  pcall(function() local sl = pickP2Slot(); st = sl and PADS_REF.slots[sl] end)
+  if st and st.rt then
+    if st.rt > 0.5 then P2RT.v, P2RT.off = true, 0
+    else P2RT.off = P2RT.off + 1; if P2RT.off >= 5 then P2RT.v = false end end
+  end
+  return P2RT.v
+end
+CRANK_SIGN = CRANK_SIGN or { PP_SlotCrankTemplate_C = -1 }   -- v0.9.31: «вперёд» по касательной — запоминаем по классу ворота
+CRANK_STICK_RATIO = 1.0   -- круг стика = круг ворота (как у Моно)
 function crankAIStickTick(I)
   local cr = I.slot
   local function v3(x, y, z) return { X = x, Y = y, Z = z } end
@@ -3235,24 +3251,36 @@ function crankAIStickTick(I)
   end
   I.pp, I.prog, I.tgv = p, prog, tg
   I.goal = I.goal or prog
-  local lx, ly = 0, 0
+  -- v0.9.31: КРУГ СТИКА, А НЕ ПРОЕКЦИЯ. Пользователь: «справа крутится быстро, слева медленно; начинаю крутить — то
+  -- против часовой, то после…». Проекция стика на касательную зависела от того, где стоишь и где сейчас рукоятка, а
+  -- «вперёд» узнавалось заново при каждом хвате (первые миги — наугад). Теперь: скорость — угловая скорость стика
+  -- (круг стика = круг ворота), направление — как вращение ворота видно на экране игрока 2 (ось вращения точки хвата
+  -- к камере или от неё); «вперёд» по касательной помнится по классу ворота
+  local lx, ly, along = 0, 0, 0
   pcall(function() local sl = pickP2Slot(); local st = sl and PADS_REF.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
-  local along = 0
-  if lx * lx + ly * ly >= 0.09 then
+  local key = cname(cr)
+  if I.sign and CRANK_SIGN[key] ~= I.sign then CRANK_SIGN[key] = I.sign end
+  local sgn = I.sign or CRANK_SIGN[key] or 1
+  local mag = math.sqrt(lx * lx + ly * ly)
+  local w = 0
+  if mag >= 0.5 then
+    local ang = math.atan(ly, lx)
+    if I.pa then w = ang - I.pa; if w > math.pi then w = w - 2 * math.pi elseif w < -math.pi then w = w + 2 * math.pi end end
+    I.pa = ang
+  else I.pa = nil end
+  if w ~= 0 then
+    local sense = 1
     pcall(function()
-      local pc2 = sixpPC2()
-      local rot = pc2.PlayerCameraManager:GetCameraRotation()
-      local km = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
-      local rt, up = km:GetRightVector(rot), km:GetUpVector(rot)
-      along = vdot(v3(rt.X * lx + up.X * ly, rt.Y * lx + up.Y * ly, rt.Z * lx + up.Z * ly), tg)
+      local rot = sixpPC2().PlayerCameraManager:GetCameraRotation()
+      local cf = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):GetForwardVector(rot)
+      local f = vcross(r, v3(tg.X * sgn, tg.Y * sgn, tg.Z * sgn))   -- ось вращения точки хвата при «вперёд»
+      sense = (vdot(f, cf) < 0) and 1 or -1                         -- к зрителю = против часовой на экране
     end)
+    -- стик против часовой (w > 0) крутит ворот против часовой на экране
+    I.goal = math.max(0, math.min(1, I.goal + w * sense / (2 * math.pi) * (360 / I.range) * CRANK_STICK_RATIO))
   end
-  if math.abs(along) < 0.2 then
-    -- стик не крутит — цель не трогаем: ИИ доводит до неё и держит (отпустить не может: mAICanDisengage = false)
-    if math.abs(I.goal - prog) > 0.1 then I.goal = prog end
-  else
-    I.goal = math.max(0, math.min(1, I.goal + along * (I.sign or 1) * I.speed * CRANK_SPEED_MUL / I.range * dt))
-  end
+  if math.abs(I.goal - prog) > 0.15 then I.goal = prog + (I.goal > prog and 0.15 or -0.15) end
+  along = w
   pcall(function() cr.mAITargetProgress = I.goal end)
   I.n = (I.n or 0) + 1
   if I.n % 30 == 1 then local rd = -1; pcall(function() rd = cr.mAITargetProgress end); log("ворот (ИИ Шестой): стик (%.2f, %.2f), вдоль %.2f → цель %.2f (прочитано %.2f), положение %.2f", lx, ly, along, I.goal, rd, prog) end
@@ -3302,8 +3330,13 @@ function sixCrankDriveTick()
   -- Теперь: нажатие «схватить» у ворота → хват снят, ворот снова «для ИИ», Шестая — ИИ без приказа (её поведение
   -- берёт ворот само; не взялось за 2 с — тогда приказ, запасной путь). Отпустил — ворот закрыт для ИИ
   -- (isUsableByAI = false, иначе поведение сразу хватает снова), хват снят, Шестая — игроку 2
-  if CRANK_NATIVE and valid(cr) and not SIXP.ins and SIXP.crkEdgeAt and S.frames - SIXP.crkEdgeAt < 20 then
-    SIXP.crkEdgeAt = nil
+  if CRANK_NATIVE and valid(cr) and not SIXP.ins and not p2RtHeld() then
+    -- v0.9.31: держит ворот, а «схватить» не зажат (Шестую забрали у ИИ вместе с хватом) — отпустить, не крутить
+    sixReleaseGrabAll()
+    if not SIXP.crkLetSaid or S.frames - SIXP.crkLetSaid > 90 then SIXP.crkLetSaid = S.frames; log("ворот (Шестая-игрок): держит ворот без «схватить» — отпускаю") end
+    return
+  end
+  if CRANK_NATIVE and valid(cr) and not SIXP.ins and p2RtHeld() then
     if CRK2.obj and valid(CRK2.obj) and CRK2.idle0 ~= nil then local o = CRK2.obj; pcall(function() o.mIdleBehaviour = CRK2.idle0 end) end
     CRK2 = {}
     pcall(function() cr.isUsableByAI = true end); SIXP.crkBlock = nil
@@ -18454,17 +18487,23 @@ end
 -- с вещью в руках у пустого гнезда (до 1,6 м) — на время вставки её ведёт ИИ, вставила — снова у игрока 2
 INS_SIX_UUID = 7301
 function sixPlayerInsertTick()
+  if SIXP.crkDis and S.frames - SIXP.crkDis.at > 60 then   -- v0.9.31: ИИ отпустил — «может отпустить» как было у ворота
+    local d = SIXP.crkDis; SIXP.crkDis = nil
+    if d.v ~= nil and refAlive(d.r) then pcall(function() d.r.o.mAICanDisengage = d.v end) end
+  end
   if SIXP.ins and SIXP.ins.crank then
     local I = SIXP.ins
-    local held = false
-    pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; held = (st and st.rt and st.rt > 0.5) or false end)
+    local held = p2RtHeld()
     local age = S.frames - I.at
     local pr = -1; pcall(function() pr = I.slot:GetPieceProgress() end)
     local ls = sixLeverState()
     if not held or age > 3600 then
       pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
-      if I.tg0 ~= nil then pcall(function() I.slot.mAITargetProgress = I.tg0; I.slot.mAITimeToReachTargetProgress = I.tt0 end) end
-      if I.dis0 ~= nil then pcall(function() I.slot.mAICanDisengage = I.dis0 end) end
+      -- v0.9.31: «держать ворот — только пока держу захват, потом сразу отпускать». Родной путь: цель = текущее
+      -- положение и «может отпустить» — поведение ИИ (exe+0x1150910) само завершается и отпускает ворот
+      pcall(function() I.slot.mAITargetProgress = pr; I.slot.mAICanDisengage = true end)
+      if I.tt0 ~= nil then pcall(function() I.slot.mAITimeToReachTargetProgress = I.tt0 end) end
+      SIXP.crkDis = { r = refOf(I.slot), v = I.dis0, at = S.frames }
       pcall(function() I.slot.isUsableByAI = false end)   -- поведение ИИ не схватит снова
       SIXP.crkBlock = refOf(I.slot)
       sixReleaseGrabAll()

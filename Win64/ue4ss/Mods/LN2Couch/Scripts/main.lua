@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.28"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.29"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3194,6 +3194,61 @@ CRANK_SPEED_MUL = 2.0   -- v8.09: множитель скорости ворот
 -- направлением, куда идёт точка хвата при повороте (касательная к кругу вокруг оси); какое направление касательной
 -- «вперёд» — мод узнаёт сам по первому сдвигу (точка хвата до/после); 2) пока держит — mIdleBehaviour = Stay (0),
 -- отпустила — как было (ворот раскрутится, как в игре); 3) движение — InterpolateProgressOverTime (плавно, кадрами игры)
+-- v0.9.29: СТИК ИГРОКА 2 → ЦЕЛЬ ВОРОТА ДЛЯ ИИ. Пользователь: «я управляю вторым игроком стиком, а ты конвертируй это в
+-- сигналы для ИИ». Шестая держит ворот под ИИ (её анимации), а куда и как быстро крутить — решает стик: мод каждый такт
+-- ставит вороту mAITargetProgress (ИИ-ворот идёт к ней за mAITimeToReachTargetProgress, v8.02) по круговому движению
+-- стика в плоскости экрана игрока 2 (как sixCrankDriveTick). Стик отпущен — цель = текущее положение (держит)
+function crankAIStickTick(I)
+  local cr = I.slot
+  local function v3(x, y, z) return { X = x, Y = y, Z = z } end
+  local function vsub(a, b) return v3(a.X - b.X, a.Y - b.Y, a.Z - b.Z) end
+  local function vdot(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
+  local function vcross(a, b) return v3(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X) end
+  local function vlen(a) return math.sqrt(vdot(a, a)) end
+  if I.tg0 == nil then
+    pcall(function() I.tg0 = cr.mAITargetProgress; I.tt0 = cr.mAITimeToReachTargetProgress end)
+    I.range = 720; pcall(function() local r = cr.mAngleRange.Max - cr.mAngleRange.Min; if r > 0 then I.range = r end end)
+    I.speed = 200; pcall(function() local x = cr.mPlayerMovementParams.MaxSpeed; if type(x) == "number" and x > 0 then I.speed = x end end)
+    pcall(function() cr.mAITimeToReachTargetProgress = 0.15 end)
+  end
+  local hp = nil; pcall(function() hp = S.six.PlayerLeverGrabInterface.mGrabbedGrabHelper end)
+  local c, ax, p, prog = nil, nil, nil, nil
+  pcall(function() c = cr:K2_GetActorLocation(); ax = cr:GetActorForwardVector() end)
+  pcall(function() p = hp:K2_GetComponentLocation() end)
+  pcall(function() prog = cr:GetPieceProgress() end)
+  if not (c and ax and p and prog) then return end
+  local now = 0; pcall(function() now = UEHelpers.GetGameplayStatics():GetTimeSeconds(S.six) end)
+  local dt = math.min(0.2, math.max(0.01, now - (I.t or now - 0.07))); I.t = now
+  local r = vsub(p, c); local ra = vdot(r, ax); r = v3(r.X - ax.X * ra, r.Y - ax.Y * ra, r.Z - ax.Z * ra)
+  local tg = vcross(ax, r); local tl = vlen(tg); if tl < 1 then return end
+  tg = v3(tg.X / tl, tg.Y / tl, tg.Z / tl)
+  if I.pp and I.prog and math.abs(prog - I.prog) > 0.004 then
+    local sd = vdot(vsub(p, I.pp), I.tgv or tg)
+    if math.abs(sd) > 0.5 then local ns = ((sd > 0) == (prog > I.prog)) and 1 or -1; if I.sign ~= ns then I.sign = ns; log("ворот (ИИ Шестой): «вперёд» — %s касательной", ns > 0 and "по" or "против") end end
+  end
+  I.pp, I.prog, I.tgv = p, prog, tg
+  I.goal = I.goal or prog
+  local lx, ly = 0, 0
+  pcall(function() local sl = pickP2Slot(); local st = sl and PADS_REF.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
+  local along = 0
+  if lx * lx + ly * ly >= 0.09 then
+    pcall(function()
+      local pc2 = sixpPC2()
+      local rot = pc2.PlayerCameraManager:GetCameraRotation()
+      local km = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+      local rt, up = km:GetRightVector(rot), km:GetUpVector(rot)
+      along = vdot(v3(rt.X * lx + up.X * ly, rt.Y * lx + up.Y * ly, rt.Z * lx + up.Z * ly), tg)
+    end)
+  end
+  if math.abs(along) < 0.2 then
+    I.goal = prog   -- стик не крутит — держит, где есть
+  else
+    I.goal = math.max(0, math.min(1, I.goal + along * (I.sign or 1) * I.speed * CRANK_SPEED_MUL / I.range * dt))
+  end
+  pcall(function() cr.mAITargetProgress = I.goal end)
+  I.n = (I.n or 0) + 1
+  if I.n % 30 == 1 then local rd = -1; pcall(function() rd = cr.mAITargetProgress end); log("ворот (ИИ Шестой): стик (%.2f, %.2f), вдоль %.2f → цель %.2f (прочитано %.2f), положение %.2f", lx, ly, along, I.goal, rd, prog) end
+end
 function sixCrankDriveTick()
   local function v3(x, y, z) return { X = x, Y = y, Z = z } end
   local function vsub(a, b) return v3(a.X - b.X, a.Y - b.Y, a.Z - b.Z) end
@@ -18400,6 +18455,7 @@ function sixPlayerInsertTick()
     local ls = sixLeverState()
     if not held or age > 3600 then
       pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
+      if I.tg0 ~= nil then pcall(function() I.slot.mAITargetProgress = I.tg0; I.slot.mAITimeToReachTargetProgress = I.tt0 end) end
       pcall(function() I.slot.isUsableByAI = false end)   -- поведение ИИ не схватит снова
       SIXP.crkBlock = refOf(I.slot)
       sixReleaseGrabAll()
@@ -18421,6 +18477,7 @@ function sixPlayerInsertTick()
       end)
       log("ворот (ИИ Шестой): за 2 с сама не взялась — приказ «головоломка» %s", okO and "дан" or tostring(eO))
     end
+    if ls >= 2 then pcall(crankAIStickTick, I) end
     if S.frames % 30 == 0 then
       local tg = "?"; pcall(function() tg = string.format("%.2f", I.slot.mAITargetProgress) end)
       log("ворот (ИИ Шестой): положение %.2f, цель ИИ %s, хват %d (%.1f с)", pr, tg, ls, age / 30)

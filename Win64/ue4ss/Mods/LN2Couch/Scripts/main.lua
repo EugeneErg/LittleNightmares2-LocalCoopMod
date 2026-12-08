@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.14"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.15"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17927,6 +17927,61 @@ function ljRestore(why)
   SIXP.ljList = nil
   log("Шестая-игрок: места ловли — прежнее состояние (%s), включено снова %d", why, n)
 end
+-- v0.9.15: СБРОС ЗАСТРЯВШЕЙ ОСИ СТИКА В ДВИЖКЕ. Журнал v0.9.14: после возврата ось у контроллера игрока 2 = (68.16, −9.62)
+-- 16 с подряд при стике 0, и SetIgnoreMoveInput/ClearMoveInput/StopMovementImmediately каждый кадр её не остановили (ушла
+-- на 11 м). Значение стоит в состоянии клавиши (UPlayerInput.KeyStateMap[Gamepad_LeftX/Y]: RawValue, Value) — пока у
+-- контроллера не было пешки, отклонения стика сложились; новых отсчётов нет (стик в покое), и движок держит сумму.
+-- Разбор мостом pi1–pi3: карта — массив по смещению в PlayerInput (у этой сборки +0x270), элемент 0x1E0 байт: +0 FName,
+-- +0x18 RawValue (FVector), +0x24 Value (FVector). Находим без жёстких чисел: перебираем массивы в объекте, элемент
+-- годится, только если его Value совпадает с тем, что отдаёт GetInputAnalogKeyState, — затем пишем нули в RawValue/Value
+P2AX = P2AX or { stride = 0x1E0 }
+function p2AxisReset(c)
+  local pi = nil; pcall(function() pi = c.PlayerInput end)
+  if not valid(pi) then return "нет PlayerInput" end
+  local pa = addrOf(pi)
+  local want = {}
+  for _, kn in ipairs({ "Gamepad_LeftX", "Gamepad_LeftY" }) do
+    local idx = nil; pcall(function() idx = FName(kn):GetComparisonIndex() end)
+    local v = 0; pcall(function() v = c:GetInputAnalogKeyState(key(kn)) end)
+    if idx then want[#want + 1] = { kn = kn, idx = idx, v = v } end
+  end
+  local q = peekRun({ { pa, 0x200 }, { pa + 0x200, 0x200 } })
+  if not q or q[1] == "ERR" or q[2] == "ERR" then return "память PlayerInput не прочиталась" end
+  local h = q[1] .. q[2]
+  local done = {}
+  for off = 0x28, 0x3F0, 8 do
+    local p, n, m = PK_u64(h, off), PK_i32(h, off + 8), PK_i32(h, off + 12)
+    if not done.ok and p > 0x10000000000 and p < 0x7FFFFFFFFFFF and n > 0 and n <= m and n <= 256 then
+      local rq = {}
+      for i = 0, n - 1 do rq[#rq + 1] = { p + i * P2AX.stride, 0x30 } end
+      local e = peekRun(rq)
+      -- массив годится, только если в нём ОБЕ оси и у каждой Value равно тому, что отдаёт движок (разбор pi4: при нулях
+      -- одна ось совпала и в другом массиве — поэтому обе вместе и в одном)
+      local hit = {}
+      for i = 1, #(e or {}) do
+        local eh = e[i]
+        if eh and eh ~= "ERR" then
+          local nm = PK_u32(eh, 0)
+          for _, w in ipairs(want) do
+            if nm == w.idx and not hit[w.kn] and math.abs(PK_f32(eh, 0x24) - w.v) < 0.01 then hit[w.kn] = p + (i - 1) * P2AX.stride end
+          end
+        end
+      end
+      local all = true; for _, w in ipairs(want) do if not hit[w.kn] then all = false end end
+      if all then
+        done.ok = true
+        for _, w in ipairs(want) do
+          local a = hit[w.kn]
+          local res = pokeRun({ { a + 0x18, 0 }, { a + 0x1C, 0 }, { a + 0x20, 0 }, { a + 0x24, 0 }, { a + 0x28, 0 }, { a + 0x2C, 0 } })
+          done[w.kn] = string.format("%s %.2f→0 (PlayerInput+0x%X: %s)", w.kn, w.v, off, res and res[1] or "?")
+        end
+      end
+    end
+  end
+  local t = {}
+  for _, w in ipairs(want) do t[#t + 1] = done[w.kn] or (w.kn .. " не найдена") end
+  return table.concat(t, "; ")
+end
 function sixPlayerPostWatch()
   local P = SIXP.post
   if not P then return end
@@ -17949,7 +18004,12 @@ function sixPlayerPostWatch()
         if not P.ignored then
           pcall(function() c:SetIgnoreMoveInput(true) end)
           P.ignored = c
-          log("после поддержки: ось движка игрока 2 накоплена (%.2f, %.2f) — ввод движения выключен, пока не придёт в норму", ax, ay)
+          local okR, r = pcall(p2AxisReset, c)
+          log("после поддержки: ось движка игрока 2 накоплена (%.2f, %.2f) — сброс: %s", ax, ay, okR and tostring(r) or ("ошибка " .. tostring(r)))
+        elseif (P.resetN or 0) < 3 and S.frames % 15 == 0 then
+          P.resetN = (P.resetN or 0) + 1
+          local okR, r = pcall(p2AxisReset, c)
+          log("после поддержки: ось всё ещё (%.2f, %.2f) — сброс ещё раз: %s", ax, ay, okR and tostring(r) or ("ошибка " .. tostring(r)))
         end
         pcall(function() c.mBodyAnimator:ClearMoveInput() end)
         pcall(function() S.six.CharacterMovement:StopMovementImmediately() end)
@@ -22738,6 +22798,13 @@ function sixPlayerTakeCore(c, six)
   if valid(cm) then pcall(function() cm:SetComponentTickEnabled(true) end) end
   SIXP.on, SIXP.six, SIXP.pc = true, addrOf(six), c
   pcall(function() if valid(SIXP.pc) then SIXP.pc.mBodyAnimator:ClearMoveInput() end end)   -- v0.9.12: без прежнего ввода
+  -- v0.9.15 (идея пользователя: «двигать никуда» сразу после возврата): ось стика, накопленную, пока у контроллера не было
+  -- пешки, — в ноль, если она вне нормы
+  pcall(function()
+    local c = SIXP.pc
+    local ax, ay = c:GetInputAnalogKeyState(key("Gamepad_LeftX")), c:GetInputAnalogKeyState(key("Gamepad_LeftY"))
+    if math.abs(ax) > 1.05 or math.abs(ay) > 1.05 then log("Шестая — второй игрок: ось стика накоплена (%.2f, %.2f) — сброс: %s", ax, ay, tostring(p2AxisReset(c))) end
+  end)
   log("Шестая — второй игрок: взял (Possess %s, связи %s, набор поверх %s)", okP and "ok" or "ошибка", w, valid(SIXP.set) and SIXP.set:GetFName():ToString() or "-")
   -- v7.41: зоны, которые ИИ Шестой прошёл, пока доигрывал сцену, сценарий мог ещё не ждать (журнал v7.39: Шестая под ИИ
   -- вошла в зоны у выхода из комнаты подвала за 1 с до конца шага ComeOut; дверь открылась, только когда их прошёл Моно).

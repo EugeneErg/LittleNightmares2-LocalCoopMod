@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.9"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.10"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17927,7 +17927,24 @@ function ljRestore(why)
   SIXP.ljList = nil
   log("Шестая-игрок: места ловли — прежнее состояние (%s), включено снова %d", why, n)
 end
+function sixPlayerPostWatch()
+  local P = SIXP.post
+  if not P then return end
+  if S.frames > P.till or not valid(S.six) then SIXP.post = nil; return end
+  if S.frames % 15 ~= 0 then return end
+  local l = nil; pcall(function() l = S.six:K2_GetActorLocation() end)
+  if not (l and P.p0) then return end
+  local run = {}
+  local rs = runningStatus()
+  for _, p in ipairs(sixPatterns()) do local st = nil; pcall(function() st = p:GetStatus() end); if st == rs then run[#run + 1] = cname(p) end end
+  local lx, ly = 0, 0
+  pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
+  local v = 0; pcall(function() local q = S.six:GetVelocity(); v = math.sqrt(q.X * q.X + q.Y * q.Y) end)
+  log("после поддержки: Шестая сдвинулась на %.0f см (скорость %.0f), у %s, режим %s, стик игрока 2 (%.2f, %.2f), ИИ ведёт [%s]",
+    math.sqrt((l.X - P.p0.X) ^ 2 + (l.Y - P.p0.Y) ^ 2), v, cname(S.six.Controller), tostring(S.six.CharacterMovement.MovementMode), lx, ly, table.concat(run, ","))
+end
 function sixPlayerSupportTick()
+  pcall(sixPlayerPostWatch)
   local held = false
   pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; held = (st and st.rt and st.rt > 0.5) or false end)
   -- v8.89: место ловли, выключенное при отпускании, — снова включить, когда Шестая у ИИ не ради поддержки (сюжет, Back/F9)
@@ -17991,6 +18008,9 @@ function sixPlayerSupportTick()
       log("Шестая-игрок: места ловли выключены, пока Шестая у игрока 2: %s", #res > 0 and table.concat(res, "; ") or "не найдены")
     end
     log("Шестая-игрок: поддержка отпущена — вернётся к игроку 2 (была %.1f с)", (S.frames - SIXP.support.at) / 30)
+    -- v0.9.10 (разбор «после отпускания убегает»): 5 с после отпускания — где она, кто ведёт, что идёт у ИИ, стик игрока 2
+    SIXP.post = { till = S.frames + 150, p0 = nil }
+    pcall(function() SIXP.post.p0 = S.six:K2_GetActorLocation() end)
     SIXP.support = nil
     return
   end

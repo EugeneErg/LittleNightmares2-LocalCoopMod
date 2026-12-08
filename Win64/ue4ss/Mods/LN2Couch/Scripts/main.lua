@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.13"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.14"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17930,7 +17930,39 @@ end
 function sixPlayerPostWatch()
   local P = SIXP.post
   if not P then return end
-  if S.frames > P.till or not valid(S.six) then SIXP.post = nil; return end
+  if (S.frames > P.till and not (P.ignored and S.frames < P.till + 300)) or not valid(S.six) then
+    if P.ignored then pcall(function() P.ignored:SetIgnoreMoveInput(false) end) end
+    SIXP.post = nil; return
+  end
+  -- v0.9.14: НАКОПЛЕННАЯ ОСЬ. Журнал v0.9.13 22:22:07 и 22:22:25: после возврата ось движка у контроллера игрока 2 —
+  -- (30.25, 92.93) и (−224.64, −49.21) при стике 0: пока Шестая была у ИИ (контроллер без пешки), движения стика (игрок
+  -- крутил им в позе) копились, а не сбрасывались; после возврата игра отдаёт эту сумму телу — Шестая бежит (последний
+  -- раз — в пропасть). Настоящая ось по модулю ≤ 1. Пока больше — ввод движения у контроллера выключен и тело стоит;
+  -- 3 кадра подряд в норме — включаем обратно
+  if SIXP.on then
+    local c = nil; pcall(function() c = S.six.Controller end)
+    if valid(c) and cname(c):find("PlayerPawnController") then
+      local ax, ay = 0, 0
+      pcall(function() ax, ay = c:GetInputAnalogKeyState(key("Gamepad_LeftX")), c:GetInputAnalogKeyState(key("Gamepad_LeftY")) end)
+      if math.abs(ax or 0) > 1.05 or math.abs(ay or 0) > 1.05 then
+        P.okN = 0
+        if not P.ignored then
+          pcall(function() c:SetIgnoreMoveInput(true) end)
+          P.ignored = c
+          log("после поддержки: ось движка игрока 2 накоплена (%.2f, %.2f) — ввод движения выключен, пока не придёт в норму", ax, ay)
+        end
+        pcall(function() c.mBodyAnimator:ClearMoveInput() end)
+        pcall(function() S.six.CharacterMovement:StopMovementImmediately() end)
+      elseif P.ignored then
+        P.okN = (P.okN or 0) + 1
+        if P.okN >= 3 then
+          pcall(function() P.ignored:SetIgnoreMoveInput(false) end)
+          P.ignored = nil
+          log("после поддержки: ось движка игрока 2 в норме (%.2f, %.2f) — ввод движения снова включён", ax, ay)
+        end
+      end
+    end
+  end
   -- v0.9.11: ЕДЕТ САМА У ИГРОКА 2. Журнал v0.9.10 22:10:53–59: Шестая уже у контроллера игрока 2, стик 0, у ИИ ничего
   -- не идёт, а она 5 с шла со скоростью ходьбы (210) и ушла на 9,5 м — её ведёт навигатор мозга ИИ (мозг связан с
   -- контроллером игрока 2): путь, проложенный во время приказа/позы, доезжает. Стик отпущен и она движется —

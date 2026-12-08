@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.31"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.32"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18493,42 +18493,76 @@ function sixPlayerInsertTick()
   end
   if SIXP.ins and SIXP.ins.crank then
     local I = SIXP.ins
-    local held = p2RtHeld()
     local age = S.frames - I.at
     local pr = -1; pcall(function() pr = I.slot:GetPieceProgress() end)
     local ls = sixLeverState()
-    if not held or age > 3600 then
-      pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
-      -- v0.9.31: «держать ворот — только пока держу захват, потом сразу отпускать». Родной путь: цель = текущее
-      -- положение и «может отпустить» — поведение ИИ (exe+0x1150910) само завершается и отпускает ворот
-      pcall(function() I.slot.mAITargetProgress = pr; I.slot.mAICanDisengage = true end)
-      if I.tt0 ~= nil then pcall(function() I.slot.mAITimeToReachTargetProgress = I.tt0 end) end
-      SIXP.crkDis = { r = refOf(I.slot), v = I.dis0, at = S.frames }
-      pcall(function() I.slot.isUsableByAI = false end)   -- поведение ИИ не схватит снова
-      SIXP.crkBlock = refOf(I.slot)
-      sixReleaseGrabAll()
-      log("ворот (ИИ Шестой): %s — ворот закрыт для ИИ, хват снят (положение %.2f → %.2f), Шестая вернётся к игроку 2", held and "дольше 2 мин" or "«схватить» отпущен", I.p0 or -1, pr)
+    -- v0.9.32: ОТПУСКАНИЕ — до конца. Журнал v0.9.31: после «отпущен» ИИ держал ворот ещё 2–3 с (мод ждал, пока она
+    -- «на земле»). Теперь фаза «отпускает»: каждый такт снимать хват, пока не снят (до 1,5 с), потом — к игроку 2
+    if I.phase == "rel" then
+      if ls ~= 0 and age - I.relAge < 45 then sixReleaseGrabAll(); return end
+      log("ворот (ИИ Шестой): хват %s за %.1f с — Шестая к игроку 2", ls == 0 and "снят" or ("НЕ снят (" .. ls .. ")"), (age - I.relAge) / 30)
       SIXP.ins = nil
       return
     end
-    if ls >= 2 and not I.grabAt then
-      I.grabAt = S.frames
-      local names = {}
-      local rs = runningStatus()
-      for _, p in ipairs(sixPatternsG()) do local st = nil; pcall(function() st = p:GetStatus() end); if st == rs then names[#names + 1] = cname(p) end end
-      log("ворот (ИИ Шестой): взялась за %.1f с (%s)%s", age / 30, table.concat(names, ","), I.ord and ", по приказу" or ", сама")
+    local held = p2RtHeld()
+    if not held or age > 3600 then
+      pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
+      -- «держать ворот — только пока держу захват, потом сразу отпускать»: цель = положение, «может отпустить»
+      -- (поведение exe+0x1150910 завершается), ворот закрыт для ИИ (не схватит снова), хват снимать каждый такт
+      pcall(function() I.slot.mAITargetProgress = pr; I.slot.mAICanDisengage = true end)
+      if I.tt0 ~= nil then pcall(function() I.slot.mAITimeToReachTargetProgress = I.tt0 end) end
+      SIXP.crkDis = { r = refOf(I.slot), v = I.dis0, at = S.frames }
+      pcall(function() I.slot.isUsableByAI = false end)
+      SIXP.crkBlock = refOf(I.slot)
+      sixReleaseGrabAll()
+      log("ворот (ИИ Шестой): %s — отпускает (положение %.2f → %.2f)", held and "дольше 2 мин" or "«схватить» отпущен", I.p0 or -1, pr)
+      I.phase, I.relAge = "rel", age
+      return
     end
-    if not I.grabAt and not I.ord and age > 60 then
+    -- v0.9.32: КРУТИТ ТОЛЬКО ПОВЕДЕНИЕ ПО ПРИКАЗУ. Журнал v0.9.31 (00:14:24–33): её собственное SolveNextPuzzle_C держало
+    -- ворот, мод менял цель 0,00→0,28, а положение стояло 0,13 — цель отслеживает GrabCrankLeverPuzzlePiece_C, а он идёт
+    -- под приказом (recon 21:18:41: GoUsePuzzlePieceAction GrabCrankLeverPuzzlePiece_C ProcessScriptedOrderAction; v0.9.26:
+    -- по приказу ворот шёл к цели и вставал). Поэтому приказ «головоломка» — сразу
+    if not I.ord then
       I.ord = true
       local okO, eO = pcall(function()
         aiLibG():AIPuzzleOrder(S.six, I.slot, 0, { Linkage = -1, UUID = INS_SIX_UUID + 1, ExecutionFunction = FName("None"), CallbackTarget = S.pc1 }, {}, {})
       end)
-      log("ворот (ИИ Шестой): за 2 с сама не взялась — приказ «головоломка» %s", okO and "дан" or tostring(eO))
+      log("ворот (ИИ Шестой): приказ «головоломка» %s", okO and "дан" or tostring(eO))
     end
-    if ls >= 2 then pcall(crankAIStickTick, I) end
+    local names = {}
+    if ls >= 2 and (not I.grabAt or S.frames % 30 == 0) then
+      local rs = runningStatus()
+      for _, p in ipairs(sixPatternsG()) do local st = nil; pcall(function() st = p:GetStatus() end); if st == rs then names[#names + 1] = cname(p) end end
+    end
+    if ls >= 2 and not I.grabAt then
+      I.grabAt = S.frames
+      log("ворот (ИИ Шестой): взялась за %.1f с (%s)", age / 30, table.concat(names, ","))
+    end
+    -- цель — только когда идёт поведение кручения (оно её и отслеживает)
+    local crankPat = false
+    if I.grabAt then
+      if #names > 0 then I.cp = false; for _, n in ipairs(names) do if n:find("GrabCrankLever") then I.cp = true end end end
+      crankPat = I.cp
+    end
+    if ls >= 2 and crankPat then pcall(crankAIStickTick, I) end
     if S.frames % 30 == 0 then
       local tg = "?"; pcall(function() tg = string.format("%.2f", I.slot.mAITargetProgress) end)
-      log("ворот (ИИ Шестой): положение %.2f, цель ИИ %s, хват %d (%.1f с)", pr, tg, ls, age / 30)
+      -- разбор поведения кручения: его поля (exe+0x1150910): +0x3B0/+0x3B1/+0x44C/+0x44D, цель +0x448, итог +0x32C
+      local dz = "-"
+      pcall(function()
+        for _, it in ipairs(FindAllOf("AIPuzzleInteraction") or {}) do
+          if valid(it) then
+            local pp = nil; pcall(function() pp = it.mPuzzlePiece end)
+            if valid(pp) and addrOf(pp) == addrOf(I.slot) then
+              local q = peekRun({ { it:GetAddress() + 0x32C, 2 }, { it:GetAddress() + 0x3B0, 2 }, { it:GetAddress() + 0x448, 8 } })
+              dz = string.format("%s 32C=%s 3B0=%s 448=%.2f 44C=%d 44D=%d st=%s", cname(it), tostring(q[1]), tostring(q[2]),
+                PK_f32(q[3], 0), PK_hx2bytes(q[3], 4), PK_hx2bytes(q[3], 5), tostring((function() local v; pcall(function() v = it:GetStatus() end); return v end)()))
+            end
+          end
+        end
+      end)
+      log("ворот (ИИ Шестой): положение %.2f, цель ИИ %s, хват %d (%.1f с) | идут: %s | поведение: %s", pr, tg, ls, age / 30, #names > 0 and table.concat(names, ",") or "?", dz)
     end
     return
   end

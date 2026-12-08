@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.12"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.13"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17969,8 +17969,13 @@ function sixPlayerPostWatch()
   local lx, ly = 0, 0
   pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
   local v = 0; pcall(function() local q = S.six:GetVelocity(); v = math.sqrt(q.X * q.X + q.Y * q.Y) end)
-  log("после поддержки: Шестая сдвинулась на %.0f см (скорость %.0f), у %s, режим %s, стик игрока 2 (%.2f, %.2f), ИИ ведёт [%s]",
-    math.sqrt((l.X - P.p0.X) ^ 2 + (l.Y - P.p0.Y) ^ 2), v, cname(S.six.Controller), tostring(S.six.CharacterMovement.MovementMode), lx, ly, table.concat(run, ","))
+  -- v0.9.13: откуда ввод — ось движка у её контроллера, ввод тела, ускорение движения
+  local ex = "?"
+  pcall(function() local c = S.six.Controller; ex = string.format("%.2f,%.2f", c:GetInputAnalogKeyState(key("Gamepad_LeftX")), c:GetInputAnalogKeyState(key("Gamepad_LeftY"))) end)
+  local mi = "?"; pcall(function() local q = S.six.Controller.mBodyAnimator:GetMoveInput(); mi = string.format("%.2f,%.2f", q.X, q.Y) end)
+  local ac = "?"; pcall(function() local q = S.six.CharacterMovement:GetCurrentAcceleration(); ac = string.format("%.0f,%.0f", q.X, q.Y) end)
+  log("после поддержки: Шестая сдвинулась на %.0f см (скорость %.0f), у %s, режим %s, стик игрока 2 (%.2f, %.2f), ось движка (%s), ввод тела (%s), ускорение (%s), ИИ ведёт [%s]",
+    math.sqrt((l.X - P.p0.X) ^ 2 + (l.Y - P.p0.Y) ^ 2), v, cname(S.six.Controller), tostring(S.six.CharacterMovement.MovementMode), lx, ly, ex, mi, ac, table.concat(run, ","))
 end
 function sixPlayerSupportTick()
   pcall(sixPlayerPostWatch)

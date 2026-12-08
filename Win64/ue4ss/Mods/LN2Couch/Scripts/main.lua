@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.38"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.39"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -9263,9 +9263,38 @@ function hatchPlayersTick()
     return
   end
   if HT.state == "cine" then
-    -- сцена идёт сама; по её концу — оба героя снова у игроков
-    local st = HT.st
+    -- v0.9.39: ШАГ 5 — ПО КНОПКЕ. Пользователь: «Шестая сама запрыгнула на ноги Моно, хотя я не нажимал прыжок и
+    -- „схватить“». В сцене игры (мост hat3, звуки на шкале): подсаживаемый хватается за ручку ~2,6 с, подсаживающий
+    -- шагает под него 3,0 и 3,6 с, разбег 4,4 с, хват за ноги 4,7 с, тянут 5,1 с, лестница падает 5,6 с, приземление 6,0 с.
+    -- Пауза на 3,7 с: замираем все четыре сетки (оба героя, ручка, люк — GlobalAnimRateScale = 0), пока подсаживающий
+    -- не нажмёт прыжок или «схватить»; потом сцена дальше с того же места
+    local hd = HT.st and heroOf(HT.st.who)
+    local function freeze(on)
+      local r = on and 0 or 1
+      for _, hh in ipairs(heroes) do pcall(function() hh.p.Mesh.GlobalAnimRateScale = r end) end
+      pcall(function()
+        local cls = StaticFindObject("/Script/Engine.SkeletalMeshComponent")
+        local arr = hatch:K2_GetComponentsByClass(cls)
+        for i = 1, #arr do pcall(function() arr[i].GlobalAnimRateScale = r end) end
+      end)
+      pcall(function() hatch.SKM_HangingHandle.GlobalAnimRateScale = r end)
+    end
+    if not HT.cinePaused and not HT.cineGo and now - (HT.cineT or now) >= 3.7 then
+      freeze(true); HT.cinePaused = now
+      log("люк (игроки): %s висит на ручке — %s, прыжок или «схватить», чтобы запрыгнуть ему на ноги", HT.st and HT.st.who == "Моно" and "Шестая" or "Моно", HT.st and HT.st.who or "?")
+      return
+    end
+    if HT.cinePaused then
+      if hd and (hd.aEdge or hd.gEdge) then
+        freeze(false)
+        HT.cineT = HT.cineT + (now - HT.cinePaused)   -- конец сцены сдвигается на время паузы
+        HT.cinePaused = nil; HT.cineGo = true
+        log("люк (игроки): %s прыгает за ноги — сцена дальше", hd.who)
+      end
+      return
+    end
     if now - (HT.cineT or now) >= (HT.cineLen or 12.5) + 0.2 then
+      freeze(false); HT.cineGo = nil
       for _, hh in ipairs(heroes) do msStop(hh.p); msLock(hh.pc, false); capIgnore(hh.p, false) end
       pcall(function() shMarkDone(o, oa) end)
       HT.state, HT.st = nil, nil
@@ -9345,7 +9374,7 @@ function hatchPlayersTick()
         local okP = msOverride(ot.p, aP, 1, false)
         pcall(function() hatch:OpenHatch() end)
         pcall(function() HT.sp:SetEnabled(false) end)
-        HT.state = "cine"; HT.at = S.frames; HT.cineT = now
+        HT.state = "cine"; HT.at = S.frames; HT.cineT = now; HT.cinePaused = nil; HT.cineGo = nil
         HT.cineLen = 12.5; pcall(function() HT.cineLen = math.max(aS:GetPlayLength(), aP:GetPlayLength()) end)
         log("люк (игроки): сцена подсадки игры — %s подсаживает (%s), %s прыгает к ручке (%s), люк открывается (%.1f с)", hd.who, okS and "ok" or "нет", ot.who, okP and "ok" or "нет", HT.cineLen)
         return

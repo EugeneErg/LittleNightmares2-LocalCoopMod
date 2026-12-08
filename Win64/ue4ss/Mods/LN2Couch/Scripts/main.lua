@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.7"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.8"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17959,6 +17959,7 @@ function sixPlayerSupportTick()
       return
     end
     pcall(restoreDistances); pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
+    if SIXP.support.r then pcall(orlUnrootAll, SIXP.support.r) end
     -- v8.89: ЛОВЛЯ ДЕРЖИТ ШЕСТУЮ. Журнал 23:02:39–23:03:58: курок отпущен (23:02:45), а её ИИ остался в позе ловли
     -- (поведение GoUseBestSmartPoint включено, место LongJumpPlayerInteraction ждёт прыжка Моно) — «анимация Custom State»,
     -- мод ждал её конца минуту, управление не вернулось. Отпустил — место ловли выключаем (SmartPoint.SetEnabled(false),
@@ -18051,6 +18052,39 @@ function sixPlayerSupportTick()
   end
   sixPlayerRelease("поддержка: " .. what)
   pcall(function() if valid(ai) then S.ai = ai end end)
+  -- v0.9.8: ЛОВЛЯ — приказом «к этой точке», а не поведением «к лучшей точке». Журнал v0.9.7 21:54:36: удержание,
+  -- поведение GoUseBestSmartPoint само выбрало ДРУГУЮ точку (место ловли только что отработало — занято/пауза
+  -- повтора) — Шестая убежала на 14 м вправо. Приказ AIScriptedSmartPointOrder к точке места ловли — как у сценариев
+  -- игры (их AISmartPointOrder); создаём его сами и выдаём через ln2_order queue (так эстафета приказа v7.16, без
+  -- вызова AISmartPointOrder из Lua — в v0.62 тот ронял игру). «К лучшей точке» на это время выключено (S.hoistPats)
+  if pat == "GoUseBestSmartPoint" then
+    local okL, why = pcall(function()
+      local cls = StaticFindObject("/Script/Helios.AIScriptedSmartPointOrder")
+      if not valid(cls) then error("нет класса приказа") end
+      local no = StaticConstructObject(cls, S.six)
+      if not valid(no) then error("приказ не создан") end
+      no.mSmartPoint = pt.o
+      local r = { name = "ловля", o = no, oa = addrOf(no) }
+      orlRoot(r, true)
+      S.hoistPats = {}
+      for _, p in ipairs(sixPatterns()) do
+        local cn = cname(p)
+        if cn:find("GoUseBestSmartPoint") or cn:find("GoStandbyForPlayer") then
+          local was = nil; pcall(function() was = p.mActive end)
+          S.hoistPats[#S.hoistPats + 1] = { r = refOf(p), was = was, cn = cn }
+          pcall(function() p.mActive = false end)
+          pcall(function() if p:GetStatus() == runningStatus() then p:Terminate(false) end end)
+        end
+      end
+      pcall(stopOrdersG)
+      local rs = orlNative(string.format("status %X 0", r.oa))
+      local rq = orlNative(string.format("queue %X %X", addrOf(S.six), r.oa))
+      SIXP.support = { at = S.frames, pat = pat, r = r }
+      log("Шестая-игрок: ловля — держит хват, её ИИ идёт к точке места ловли приказом (%.0f см; %s; %s)", pt.d or -1, tostring(rs), tostring(rq))
+    end)
+    if okL then return end
+    log("Шестая-игрок: приказ к месту ловли не вышел (%s) — как раньше, поведением ИИ", tostring(why))
+  end
   if hoistOrder(pt.o, pat) then
     SIXP.support = { at = S.frames, pat = pat, }
     log("Шестая-игрок: поддержка — держит хват, её ИИ встаёт к точке %s (%.0f см)", tostring(pt.name), pt.d or -1)

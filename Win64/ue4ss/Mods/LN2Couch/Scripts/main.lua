@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.25"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.26"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3176,6 +3176,13 @@ end
 -- mAngleRange = −360…360° (положение 0…1 = 720°): один круг стиком = 0,5 — как шаг ИИ. Пока Шестую ведёт игрок 2 и
 -- она держит ворот, цель ведёт стик игрока 2 (круговое движение), отпустила — поля ворота как были
 CRK2 = CRK2 or {}
+function sixReleaseGrabAll()
+  pcall(function() for _, c in ipairs(FindAllOf("FlowControlComponent") or {}) do if addrOf(c:GetOwner()) == addrOf(S.six) then c:ReleaseGrab() end end end)
+  for _, n in ipairs({ "PlayerLeverGrabInterface", "PlayerEntityGrabInterface", "PlayerDragInterface" }) do
+    pcall(function() local c = S.six[n]; if valid(c) and (c.mGrabbingState or 0) ~= 0 then c:ReleaseGrab(0) end end)
+  end
+end
+function sixLeverState() local v = -1; pcall(function() v = S.six.PlayerLeverGrabInterface.mGrabbingState or 0 end); return v end
 CRANK_NATIVE = true   -- v0.9.25: ворот Шестой-игрока крутит её ИИ (родной приказ игры)
 CRANK_SPEED_MUL = 2.0   -- v8.09: множитель скорости ворота у Шестой-игрока к MaxSpeed ворота
 -- v8.08: ВОРОТ — СТИК ОТНОСИТЕЛЬНО КАМЕРЫ, КАК У ИГРОКА. Пользователь (v8.07): крутит, но 1) стоя слева — по часовой
@@ -3215,19 +3222,27 @@ function sixCrankDriveTick()
   -- Шестая-игрок взялась за ворот → хват отпускаем, Шестую — ИИ с этим приказом, пока игрок 2 держит «схватить»;
   -- отпустил — приказ снят, Шестая снова у игрока 2 (sixPlayerInsertTick, SIXP.ins.crank). Старый способ (стик) — при
   -- CRANK_NATIVE = false
-  if CRANK_NATIVE and valid(cr) and not SIXP.ins then
-    local li = nil; pcall(function() li = S.six.PlayerLeverGrabInterface end)
-    pcall(function() li:ReleaseGrab(0) end)
+  -- v0.9.26: v0.9.25 зацикливалась (журнал 23:48:59–23:49:13): ИИ держал ворот, мод забирал Шестую игроку 2 вместе с
+  -- хватом → мод сразу снова отдавал её ИИ, хотя игрок ничего не жал; ReleaseGrab(0) хват не снимал, а приказ при
+  -- взятом вороте ничего не делал (положение 0,00 6 с). Теперь: только по НАЖАТИЮ «схватить» игроком 2 (фронт не
+  -- старше 20 тактов); сначала хват снимается (FlowControlComponent:ReleaseGrab), приказ — когда руки свободны;
+  -- ворот за 2,5 с не сдвинулся — ИИ этого не умеет: дальше старым способом (стик) до конца сеанса
+  if SIXP then
+    local hd = false
+    pcall(function() local sl = pickP2Slot(); local st = sl and PADS_REF.slots[sl]; hd = (st and st.rt and st.rt > 0.5) or false end)
+    if hd and not SIXP.crkRtPrev then SIXP.crkEdgeAt = S.frames end
+    SIXP.crkRtPrev = hd
+  end
+  if CRANK_NATIVE and not CRANK_NATIVE_FAIL and valid(cr) and not SIXP.ins and SIXP.crkEdgeAt and S.frames - SIXP.crkEdgeAt < 20 then
+    SIXP.crkEdgeAt = nil
+    sixReleaseGrabAll()
     local ai = SIXP.ai
     sixPlayerRelease("кручение ворота " .. cname(cr))
     pcall(function() if valid(ai) then S.ai = ai end end)
-    local okO, eO = pcall(function()
-      aiLibG():AIPuzzleOrder(S.six, cr, 0, { Linkage = -1, UUID = INS_SIX_UUID + 1, ExecutionFunction = FName("None"), CallbackTarget = S.pc1 }, {}, {})
-    end)
     local pr = -1; pcall(function() pr = cr:GetPieceProgress() end)
-    log("ворот (Шестая-игрок): взялась за %s (положение %.2f) — крутит её ИИ, приказ «головоломка» %s; держит, пока зажат «схватить»", cname(cr), pr, okO and "дан" or tostring(eO))
-    SIXP.ins = { slot = cr, crank = true, at = S.frames, p0 = pr }
+    SIXP.ins = { slot = cr, crank = true, phase = "release", at = S.frames, p0 = pr }
     CRK2 = {}
+    log("ворот (Шестая-игрок): игрок 2 взялся за %s (положение %.2f) — отдаю ИИ: сначала отпустить хват, потом приказ", cname(cr), pr)
     return
   end
   if not valid(cr) then
@@ -18209,6 +18224,11 @@ function sixPlayerSupportTick()
     end
     pcall(restoreDistances); pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
     if SIXP.support.r then pcall(orlUnrootAll, SIXP.support.r) end
+    -- v0.9.26: место подсадки, включённое модом на время удержания, — снова выключить, как было у сценария
+    if SIXP.hoistForced then
+      local hf = SIXP.hoistForced; SIXP.hoistForced = nil
+      if refAlive(hf) then pcall(function() hf.o:SetEnabled(false, 0) end); log("Шестая-игрок: место подсадки снова выключено, как у сценария") end
+    end
     -- v8.89: ЛОВЛЯ ДЕРЖИТ ШЕСТУЮ. Журнал 23:02:39–23:03:58: курок отпущен (23:02:45), а её ИИ остался в позе ловли
     -- (поведение GoUseBestSmartPoint включено, место LongJumpPlayerInteraction ждёт прыжка Моно) — «анимация Custom State»,
     -- мод ждал её конца минуту, управление не вернулось. Отпустил — место ловли выключаем (SmartPoint.SetEnabled(false),
@@ -18277,6 +18297,13 @@ function sixPlayerSupportTick()
       local en = true; pcall(function() en = e.o:IsEnabled() end)
       -- v0.9.5: место ловли LongJumpPlayerInteraction, выключенное сценарием (мост в Wilderness включает его только в конце
       -- своей сцены, а в коопе сцена так не идёт), — включаем сами на время удержания, после — снова выключаем
+      -- v0.9.26: и место ПОДСАДКИ. Пользователь: «место подсадки должно работать всегда» (журнал 23:42:52, 23:49:54:
+      -- HoistPlayerInteraction_FirstDresserHoist на чердаке выключено сценарием после первой подсадки — подсадить Моно
+      -- на комод второй раз было нельзя). Включаем на время удержания, после — снова выключаем
+      if not en and e.name:find("Hoist") then
+        local okE = pcall(function() e.o:SetEnabled(true, 0) end)
+        if okE then en = true; SIXP.hoistForced = refOf(e.o); log("Шестая-игрок: место подсадки %s было выключено сценарием — включил на время удержания", e.name:match("PersistentLevel%.([^%.]+)") or "?") end
+      end
       if not en and e.name:find("LongJumpPlayerInteraction") then
         local okE = pcall(function() e.o:SetEnabled(true, 0) end)
         if okE then en = true; SIXP.ljForced = refOf(e.o); log("Шестая-игрок: место ловли %s было выключено сценарием — включил на время удержания", e.name:match("PersistentLevel%.([^%.]+)") or "?") end
@@ -18361,18 +18388,33 @@ function sixPlayerInsertTick()
     local held = false
     pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; held = (st and st.rt and st.rt > 0.5) or false end)
     local age = S.frames - I.at
-    if S.frames % 30 == 0 then
-      local pr = -1; pcall(function() pr = I.slot:GetPieceProgress() end)
-      local cn = "-"; pcall(function() local g = S.six.PlayerLeverGrabInterface; cn = tostring(g.mGrabbingState) end)
-      log("ворот (ИИ Шестой): положение %.2f, хват %s, «схватить» %s (%.1f с)", pr, cn, held and "зажат" or "отпущен", age / 30)
-    end
-    if not held or age > 3600 then
-      local pr = -1; pcall(function() pr = I.slot:GetPieceProgress() end)
+    local pr = -1; pcall(function() pr = I.slot:GetPieceProgress() end)
+    local function finish(why)
       pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
-      pcall(function() local g = S.six.PlayerLeverGrabInterface; if (g.mGrabbingState or 0) ~= 0 then g:ReleaseGrab(0) end end)
-      log("ворот (ИИ Шестой): %s — приказ снят (положение %.2f → %.2f), Шестая вернётся к игроку 2", held and "дольше 2 мин" or "«схватить» отпущен", I.p0 or -1, pr)
+      sixReleaseGrabAll()   -- ИИ не должен остаться держать ворот (иначе мод заберёт Шестую с хватом)
+      log("ворот (ИИ Шестой): %s — приказ снят (положение %.2f → %.2f), Шестая вернётся к игроку 2", why, I.p0 or -1, pr)
       SIXP.ins = nil
     end
+    if not held then finish("«схватить» отпущен"); return end
+    if age > 3600 then finish("дольше 2 мин"); return end
+    if I.phase == "release" then
+      local ls = sixLeverState()
+      if ls ~= 0 and age < 20 then if age % 5 == 0 then sixReleaseGrabAll() end; return end
+      local ua = "?"; pcall(function() ua = tostring(I.slot.isUsableByAI); if I.slot.isUsableByAI == false then I.slot.isUsableByAI = true end end)
+      local okO, eO = pcall(function()
+        aiLibG():AIPuzzleOrder(S.six, I.slot, 0, { Linkage = -1, UUID = INS_SIX_UUID + 1, ExecutionFunction = FName("None"), CallbackTarget = S.pc1 }, {}, {})
+      end)
+      I.phase, I.ordAt, I.pOrd = "order", S.frames, pr
+      log("ворот (ИИ Шестой): хват %s (%.1f с), для ИИ %s — приказ «головоломка» %s", ls == 0 and "снят" or ("НЕ снят: " .. ls), age / 30, ua, okO and "дан" or tostring(eO))
+      return
+    end
+    if S.frames % 30 == 0 then log("ворот (ИИ Шестой): положение %.2f, хват ворота %d (%.1f с)", pr, sixLeverState(), age / 30) end
+    if S.frames - I.ordAt > 75 and math.abs(pr - (I.pOrd or pr)) < 0.02 and not I.moved then
+      CRANK_NATIVE_FAIL = true
+      finish("ИИ за 2,5 с ворот не сдвинул — родной приказ здесь не работает, дальше старым способом (стик)")
+      return
+    end
+    if math.abs(pr - (I.pOrd or pr)) >= 0.02 then I.moved = true end
     return
   end
   if SIXP.ins then

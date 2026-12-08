@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.20"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.21"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -22353,7 +22353,14 @@ function heroSpawnGuard(G, pawn, who)
     -- упал ниже места больше чем на 60 см — вернуть на место и держать ещё (до 5 раз), пока игра покажет часть
     if G.relAt and S.frames - G.relAt < 60 and G.loc and (G.back or 0) < 5 then
       local fell = false
-      pcall(function() local l = pawn:K2_GetActorLocation(); fell = l.Z < G.loc.Z - 60 end)
+      -- v0.9.21: ПАДЕНИЕ ТОЛЬКО ОТВЕСНОЕ. Журнал 23:25:02–24: после смерти Моно появился у обрыва, игрок
+      -- сходил/прыгал вниз — сторож 5 раз принимал это за «пола нет» и возвращал на точку (пользователь: «застрял в точке
+      -- респауна»). Без пола герой падает прямо вниз; ушёл вбок больше чем на 50 см — это игрок, не трогаем
+      pcall(function()
+        local l = pawn:K2_GetActorLocation()
+        local dx, dy = l.X - G.loc.X, l.Y - G.loc.Y
+        fell = l.Z < G.loc.Z - 60 and (dx * dx + dy * dy) < 50 * 50
+      end)
       if fell then
         G.back = (G.back or 0) + 1; G.done = false; G.okN = -30; G.relAt = nil; G.at = S.frames
         pcall(function() pawn:K2_SetActorLocation(G.loc, false, {}, true); G.cm.Velocity = { X = 0, Y = 0, Z = 0 } end)

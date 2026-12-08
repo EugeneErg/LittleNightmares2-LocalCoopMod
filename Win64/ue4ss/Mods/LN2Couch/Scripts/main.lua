@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.10"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.11"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17931,6 +17931,35 @@ function sixPlayerPostWatch()
   local P = SIXP.post
   if not P then return end
   if S.frames > P.till or not valid(S.six) then SIXP.post = nil; return end
+  -- v0.9.11: ЕДЕТ САМА У ИГРОКА 2. Журнал v0.9.10 22:10:53–59: Шестая уже у контроллера игрока 2, стик 0, у ИИ ничего
+  -- не идёт, а она 5 с шла со скоростью ходьбы (210) и ушла на 9,5 м — её ведёт навигатор мозга ИИ (мозг связан с
+  -- контроллером игрока 2): путь, проложенный во время приказа/позы, доезжает. Стик отпущен и она движется —
+  -- останавливаем навигатор (её ИИ и контроллера игрока 2) и ввод тела; в журнал — один раз
+  if S.frames % 5 == 0 and SIXP.on then
+    local lx, ly = 0, 0
+    pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; if st then lx, ly = st.lx or 0, st.ly or 0 end end)
+    local v = 0; pcall(function() local q = S.six:GetVelocity(); v = math.sqrt(q.X * q.X + q.Y * q.Y) end)
+    local onGround = false; pcall(function() onGround = S.six.CharacterMovement.MovementMode == 1 end)
+    if math.abs(lx) < 0.2 and math.abs(ly) < 0.2 and v > 60 and onGround then
+      P.drift = (P.drift or 0) + 1
+      if P.drift >= 2 then
+        local navs = {}
+        for _, c in ipairs({ SIXP.ai, S.ai, S.six.Controller }) do
+          pcall(function()
+            local nav = c.mBrain and c.mBrain.mNavigator
+            if not valid(nav) then nav = c.mNavigator end
+            if valid(nav) then nav:Stop(true); navs[#navs + 1] = cname(c) end
+          end)
+          pcall(function() c:StopMovement() end)
+        end
+        pcall(function() S.six.Controller.mBodyAnimator:ClearMoveInput() end)
+        pcall(function() S.anim:ClearMoveInput() end)
+        if not P.stopSaid then P.stopSaid = true; log("после поддержки: Шестая шла сама (скорость %.0f, стик 0) — навигатор остановлен (%s)", v, table.concat(navs, ",")) end
+      end
+    else
+      P.drift = 0
+    end
+  end
   if S.frames % 15 ~= 0 then return end
   local l = nil; pcall(function() l = S.six:K2_GetActorLocation() end)
   if not (l and P.p0) then return end

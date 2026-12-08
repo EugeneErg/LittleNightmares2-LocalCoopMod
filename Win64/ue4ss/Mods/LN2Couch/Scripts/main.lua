@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.15"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.16"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4003,7 +4003,7 @@ function splitShow(on)
   SPT("показ: камера Моно")
   -- v3.18: и в кооперативе с клоном: точка интереса — у настоящей Шестой,
   -- а она за кулисами стоит там же, где клон
-  pcall(function() if camPOI then camPOI(not on and (not S.p2ai or P2borrow())) end end)
+  pcall(function() if camPOI then camPOI(not on and poiWantSix()) end end)
   SPT("показ: готово")
 end
 -- где Шестая на экране Моно (0..1), nil — не удалось посчитать
@@ -4056,7 +4056,7 @@ function SPL.forget(reason)
   SPL.pcAddr, SPL.camAddr, SPL.monoAddr = nil, nil, nil
   SPL.borrowed = false
   pcall(SPL.aspect, false)   -- второй вид уже удалён — вернёт пропорции только игроку 1 и живым камерам
-  pcall(function() if camPOI then camPOI(not S.p2ai) end end)
+  pcall(function() if camPOI then camPOI(poiWantSix()) end end)
 end
 -- безопасно выключить: если объекты живы — убрать по-хорошему, иначе забыть
 function SPL.safeOff(reason)
@@ -6423,6 +6423,21 @@ function poiToClone(c, on)
     end
     CAM.poiObj, CAM.poiParent, CAM.poiComp = nil, nil, nil
   end
+end
+-- v0.9.16: нужна ли точка интереса Шестой (общая камера тянется к ней). Пользователь: «Шестая не создаёт точку интереса
+-- при общем экране». Журнал 22:29:00: «экран общий» → «камера: как в игре» — объединение звало camPOI(not S.p2ai), а в
+-- режиме «Шестая — второй игрок» признак S.p2ai остаётся от старого режима (истина) — точку выключало. В этом режиме
+-- точка нужна, пока Шестой управляет игрок 2 (или идёт его подсадка/ловля/вставка); у ИИ — нет (как было: ИИ мог
+-- увести камеру на уступ)
+function poiWantSix()
+  if SIX_PLAYER and SIXP then return (SIXP.on or SIXP.support or SIXP.ins) and true or false end
+  return not S.p2ai or (P2borrow and P2borrow()) or false
+end
+-- такт: общий экран — точка по poiWantSix (меняется при взятии/отдаче Шестой), разделённый — выключена
+function poiSixTick()
+  if not (S.coop and SIX_PLAYER and valid(S.six)) or S.frames % 15 ~= 7 then return end
+  local want = (not SPL.on) and poiWantSix()
+  if want ~= CAM.sixWant then CAM.sixWant = want; pcall(camPOI, want) end
 end
 function camPOI(on)
   if not valid(S.six) then pcall(poiToClone, nil, false); return end
@@ -18071,6 +18086,7 @@ function sixPlayerPostWatch()
 end
 function sixPlayerSupportTick()
   pcall(sixPlayerPostWatch)
+  pcall(poiSixTick)
   local held = false
   pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; held = (st and st.rt and st.rt > 0.5) or false end)
   -- v8.89: место ловли, выключенное при отпускании, — снова включить, когда Шестая у ИИ не ради поддержки (сюжет, Back/F9)

@@ -9120,7 +9120,9 @@ function hatchPlayersTick()
   -- v0.9.38: снимать только отметку из файла (прошлые прохождения). Журнал 01:08:37: люк открыт в этой игре, а в
   -- следующем такте HatchStates ещё 2 (анимация люка меняет состояние позже) — v0.9.36 сняла свежую отметку, и
   -- подсадка прошла второй раз («подсадили, уронили лестницу, ещё раз подсадили»)
-  if SHDONE and SHDONE[oa] and not (HT.liveDone and HT.liveDone[oa]) then
+  -- отметка этой игры действует 10 с (потом люк уже в состоянии 3; после загрузки прежней точки люк снова закрыт —
+  -- отметку снимаем как обычно)
+  if SHDONE and SHDONE[oa] and not (HT.liveDone and HT.liveDone[oa] and S.frames - HT.liveDone[oa] < 300) then
     local hs0 = 0
     pcall(function() local hh = FindFirstOf("BP_AtticHatchAndLadder_C"); local v = hh["ANIM BP Ladder"].HatchStates; if type(v) == "number" then hs0 = v end end)
     if hs0 < 3 then
@@ -17764,7 +17766,7 @@ end
 local function shSpEnabled(o) local e = nil; pcall(function() e = o.SmartPoint.mIsEnabled end); return e end
 function shMarkDone(o, oa)
   SHDONE[oa] = true
-  HT = HT or {}; HT.liveDone = HT.liveDone or {}; HT.liveDone[oa] = true   -- v0.9.38: отработано в этой игре
+  HT = HT or {}; HT.liveDone = HT.liveDone or {}; HT.liveDone[oa] = S.frames   -- v0.9.38: отработано в этой игре (кадр)
   shLoad()
   local fn = nil; pcall(function() fn = o:GetFullName() end)
   if fn and not SHFILE[fn] then SHFILE[fn] = true; shSave() end

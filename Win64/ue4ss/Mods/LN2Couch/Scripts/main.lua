@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.2"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.3"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -6173,6 +6173,171 @@ function watchTick()
     local h, z = vel(six)
     local h1 = vel(mono)
     if h > 5 or math.abs(z) > 5 then wlog("скорость: Шестая %.0f (верт %.0f), Моно %.0f", h, z, h1) end
+  end
+end
+
+------------------------------------------------------------------ наблюдение за ИИ Шестой (разработчику)
+-- v0.9.3: как игра сама командует Шестой (подсадка, ловля, рукоятка, люк) — чтобы Шестой игрока 2 давать
+-- те же команды. Работает, только если рядом с модом есть файл ai_watch.txt (в выпуск не входит) и Шестая
+-- под ИИ (кооператив выключен или игрок 2 отдал её ИИ). Пишет в ai_watch_log.txt (дописывает) только изменения:
+-- поведения ИИ, которые сейчас идут; приказ, который ИИ выполняет; вызовы приказов из сценариев уровня
+-- (AIBlueprintLibrary) и действий тела (AIAnimator) с параметрами; анимации и режим движения обоих героев;
+-- места рядом с Шестой (умные точки); что жмёт игрок 1. Свойства живых объектов целиком не читаем — только поля по имени.
+AIW = AIW or { on = nil, f = nil, last = {}, set = nil, six = nil, scanAt = -9999, hooked = false, calls = {}, lastCall = {} }
+function aiwOn()
+  if AIW.on == nil or S.frames % 300 == 0 then
+    local f = io.open(DIR .. "ai_watch.txt", "r"); AIW.on = f ~= nil; if f then f:close() end
+  end
+  return AIW.on
+end
+function aiwLog(fmt, ...)
+  if not AIW.f then
+    AIW.f = io.open(DIR .. "ai_watch_log.txt", "a")
+    if AIW.f then AIW.f:write("\n######## " .. os.date("%Y-%m-%d %H:%M:%S") .. " " .. VERSION .. "\n") end
+  end
+  if AIW.f then AIW.f:write(os.date("%H:%M:%S "), string.format("%06d ", S.frames), string.format(fmt, ...), "\n"); AIW.f:flush() end
+end
+function aiwHooks()
+  if AIW.hooked then return end
+  AIW.hooked = true
+  local list = {
+    "/Script/Helios.AIBlueprintLibrary:AIControlOrder", "/Script/Helios.AIBlueprintLibrary:AIMoveOrder", "/Script/Helios.AIBlueprintLibrary:AIMoveOrder_Simple",
+    "/Script/Helios.AIBlueprintLibrary:AILocomotionModeOrder", "/Script/Helios.AIBlueprintLibrary:AIPuzzleOrder", "/Script/Helios.AIBlueprintLibrary:AISmartPointOrder",
+    "/Script/Helios.AIBlueprintLibrary:AIItemOrder", "/Script/Helios.AIBlueprintLibrary:AIAnimStateOrder",
+    "/Script/Helios.AIAnimator:BlueprintStartAction", "/Script/Helios.AIAnimator:BlueprintHoldAction", "/Script/Helios.AIAnimator:BlueprintStopAction",
+    "/Script/Helios.AIAnimator:PlayActionAnimation", "/Script/Helios.AIAnimator:PlayAnimationState", "/Script/Helios.AIAnimator:BlueprintPlayCustomAnimation",
+  }
+  local n = 0
+  for _, fn in ipairs(list) do
+    local short = fn:match(":(.+)$")
+    -- функции с параметром-делегатом не перехватываем (правило проекта: перехват таких ронял игру)
+    local uf = nil; pcall(function() uf = StaticFindObject(fn) end)
+    local sig, bad = {}, nil
+    if valid(uf) then
+      pcall(function() uf:ForEachProperty(function(pr)
+        local pt = "?"; pcall(function() pt = pr:GetClass():GetFName():ToString() end)
+        sig[#sig + 1] = pr:GetFName():ToString() .. ":" .. pt
+        if pt:find("Delegate") then bad = pt end
+      end) end)
+    end
+    aiwLog("функция %s(%s)%s", short, table.concat(sig, ", "), not valid(uf) and " — нет в игре" or (bad and " — есть делегат, не перехватываю" or ""))
+    local ok = valid(uf) and not bad and pcall(function()
+      RegisterHook(fn, function(ctx, a1, a2, a3, a4, a5)
+        if not aiwOn() then return end
+        local who = "?"
+        pcall(function()
+          local o = ctx:get()
+          if o and o:IsValid() then
+            who = o:GetFName():ToString()
+            local pw = nil; pcall(function() pw = o:GetOuter().Pawn end)
+            if valid(pw) then who = who .. "@" .. cname(pw) end
+          end
+        end)
+        local k = short .. "|" .. who
+        AIW.calls[k] = (AIW.calls[k] or 0) + 1
+        if short:find("Hold") and (AIW.lastCall[k] or -999) + 30 > S.frames then return end
+        AIW.lastCall[k] = S.frames
+        aiwLog("ВЫЗОВ %s на %s (%s, %s, %s, %s, %s) [%d]", short, who, argStr(a1), argStr(a2), argStr(a3), argStr(a4), argStr(a5), AIW.calls[k])
+      end)
+    end)
+    if ok then n = n + 1 end
+  end
+  aiwLog("перехват: %d из %d функций", n, #list)
+end
+function aiwPatterns(six)
+  local sixA = addrOf(six)
+  if AIW.six ~= sixA or S.frames - AIW.scanAt > 600 then
+    AIW.set = {}; AIW.six = sixA; AIW.scanAt = S.frames
+    local brainA = nil; pcall(function() brainA = addrOf(six.Controller.mBrain) end)
+    for _, p in ipairs(FindAllOf("AIBaseReactivePattern") or {}) do
+      if valid(p) then
+        local b, pw = nil, nil
+        pcall(function() b = addrOf(p.mBrain) end); pcall(function() pw = addrOf(p.mPawnSelf) end)
+        if (brainA and b == brainA) or (sixA and pw == sixA) then AIW.set[addrOf(p)] = true end
+      end
+    end
+  end
+  local out = {}
+  for _, p in ipairs(FindAllOf("AIBaseReactivePattern") or {}) do
+    local a = addrOf(p); if a and AIW.set[a] then out[#out + 1] = p end
+  end
+  return out
+end
+function aiwMontage(p)
+  local n = "-"; pcall(function() local m = p.Mesh:GetAnimInstance():GetCurrentActiveMontage(); if valid(m) then n = m:GetFName():ToString() end end)
+  return n
+end
+function aiwBody(p)
+  local t = {}
+  pcall(function() t[#t + 1] = "движ " .. tostring(p.CharacterMovement.MovementMode) .. "/" .. tostring(p.CharacterMovement.CustomMovementMode) end)
+  pcall(function() t[#t + 1] = "ход " .. tostring(p.Controller.mBodyAnimator.mCurrentLocomotionMode.mLocomotionName:ToString()) end)
+  t[#t + 1] = "монтаж " .. aiwMontage(p)
+  return table.concat(t, ", ")
+end
+function aiwPos(p) local v = nil; pcall(function() v = p:K2_GetActorLocation() end); return v end
+function aiWatchTick()
+  if S.coop and not S.p2ai then return end
+  if S.frames % 10 ~= 0 then return end
+  local mono, six = findHeroes()
+  if not (valid(mono) and valid(six)) then return end
+  if not AIW.started then AIW.started = true; aiwLog("начало наблюдения: Моно %s, Шестая %s, ИИ %s", cname(mono), cname(six), cname(six.Controller)); aiwHooks() end
+  -- поведения ИИ, которые сейчас идут, и приказ в работе
+  local run, ord = {}, nil
+  local rs = runningStatus()
+  for _, p in ipairs(aiwPatterns(six)) do
+    local st = nil; pcall(function() st = p:GetStatus() end)
+    if st == rs then
+      local cn = cname(p); run[#run + 1] = cn
+      if cn:find("ProcessScriptedOrders") then pcall(function() local o = p.mOrderBeingProcessed; if valid(o) then ord = o end end) end
+    end
+  end
+  table.sort(run)
+  local rsx = table.concat(run, " ")
+  if rsx ~= AIW.last.run then AIW.last.run = rsx; aiwLog("ИИ ведёт: %s", rsx == "" and "-" or rsx) end
+  local os_ = "-"
+  if valid(ord) then
+    os_ = cname(ord)
+    for _, f in ipairs({ "heldCommand", "mSmartPoint", "mPuzzlePiece", "mPiece", "mItem", "targetActor", "mTargetActor", "mAnimState", "mState" }) do
+      pcall(function() local v = ord[f]; if v ~= nil then os_ = os_ .. " " .. f .. "=" .. argStr(v) end end)
+    end
+  end
+  if os_ ~= AIW.last.ord then AIW.last.ord = os_; aiwLog("приказ: %s", os_) end
+  -- тела героев
+  local b6, b1 = aiwBody(six), aiwBody(mono)
+  if b6 ~= AIW.last.b6 then AIW.last.b6 = b6; aiwLog("ШЕСТАЯ %s", b6) end
+  if b1 ~= AIW.last.b1 then AIW.last.b1 = b1; aiwLog("МОНО   %s", b1) end
+  -- кнопки игрока 1
+  local btn = {}
+  local pc1 = nil; pcall(function() pc1 = mono.Controller end)
+  if valid(pc1) then
+    for _, k in ipairs({ "Gamepad_FaceButton_Bottom", "Gamepad_FaceButton_Right", "Gamepad_FaceButton_Left", "Gamepad_FaceButton_Top", "Gamepad_RightShoulder", "Gamepad_LeftShoulder", "SpaceBar", "LeftShift", "LeftControl", "E", "LeftMouseButton" }) do
+      if isDown(pc1, k) then btn[#btn + 1] = (k:gsub("Gamepad_", "")) end
+    end
+    local rt, lt = 0, 0
+    pcall(function() rt = pc1:GetInputAnalogKeyState(key("Gamepad_RightTriggerAxis")) end)
+    pcall(function() lt = pc1:GetInputAnalogKeyState(key("Gamepad_LeftTriggerAxis")) end)
+    if (rt or 0) > 0.3 then btn[#btn + 1] = "RT" end
+    if (lt or 0) > 0.3 then btn[#btn + 1] = "LT" end
+  end
+  local bs = table.concat(btn, "+")
+  if bs ~= AIW.last.btn then AIW.last.btn = bs; aiwLog("игрок 1 жмёт: %s", bs == "" and "-" or bs) end
+  -- раз в секунду: места рядом с Шестой и расстояние между героями
+  if S.frames % 30 == 0 then
+    local near = {}
+    for _, e in ipairs(smartNear(six, 350)) do
+      local nm = e.name:match("([^%.:]+%.[^%.:]+)$") or e.name
+      near[#near + 1] = string.format("%s(%.0f)", nm, e.d)
+    end
+    table.sort(near)
+    local ns = table.concat(near, " ")
+    local nk = ns:gsub("%(%d+%)", "")
+    if nk ~= AIW.last.near then AIW.last.near = nk; aiwLog("места рядом с Шестой: %s", ns == "" and "-" or ns) end
+    local a, b = aiwPos(six), aiwPos(mono)
+    if a and b then
+      local d = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
+      local dk = math.floor(d / 100)
+      if dk ~= AIW.last.d then AIW.last.d = dk; aiwLog("Шестая (%.0f %.0f %.0f), до Моно %.0f см, по высоте %.0f", a.X, a.Y, a.Z, d, a.Z - b.Z) end
+    end
   end
 end
 
@@ -24191,6 +24356,7 @@ local function Tick()
   end
   -- включаемся сами, когда оба героя на месте (если игрок не выключил F9)
   if WATCH_AI and SOLO_RECON and not S.coop then watchTick() end
+  if aiwOn() then if not AIW.hooked and S.frames > 300 then pcall(aiwHooks) end; local okA, eA = pcall(aiWatchTick); if not okA and not AIW.err then AIW.err = true; aiwLog("ошибка наблюдения: %s", tostring(eA)) end end
   -- v3.14: кооператив с клоном включается «-» на втором геймпаде (или F9)
   -- ОДИН раз: желание помнится через смерти, перезапуски точек и уровни —
   -- мод сам включает кооператив снова, как только оба героя на месте

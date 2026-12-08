@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.5"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.6"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -5182,11 +5182,17 @@ function hoistOrder(point, pat)
   pcall(stopOrdersG)
   pcall(function() S.anim:ClearMoveInput() end)
   local names = ""
+  -- v0.9.5: прежнее mActive включённых поведений запоминаем и возвращаем при отпускании (restoreDistances). Журнал
+  -- 21:41:02: «к лучшей точке» оставалось включённым после отпускания — пока мод возвращал Шестую игроку 2, её ИИ
+  -- выбрал другую точку (LongJumpPrepare — прыжок через пропасть) и побежал туда
+  S.hoistPats = {}
   for _, p in ipairs(sixPatterns()) do
     local cn = cname(p)
     if cn:find(pat) then
+      local was = nil; pcall(function() was = p.mActive end)
+      S.hoistPats[#S.hoistPats + 1] = { r = refOf(p), was = was, cn = cn }
       pcall(function() p.mActive = true end)
-      names = names .. " " .. cn
+      names = names .. " " .. cn .. "(было " .. tostring(was) .. ")"
     end
   end
   if names == "" then log("  поддержка: у ИИ Шестой нет поведения %s", pat); return false end
@@ -5243,6 +5249,17 @@ function widenDistances(o)
   end
 end
 function restoreDistances()
+  for _, e in ipairs(S.hoistPats or {}) do
+    if e.was ~= nil and e.r and refAlive(e.r) then
+      pcall(function() e.r.o.mActive = e.was end)
+      if e.was == false then
+        -- выключили идущее поведение — прервать его (как patternsSet): иначе ИИ досмотрит начатое
+        pcall(function() if e.r.o:GetStatus() == runningStatus() then e.r.o:Terminate(false) end end)
+      end
+      log("  поддержка: поведение %s снова %s", e.cn, e.was and "включено" or "выключено")
+    end
+  end
+  S.hoistPats = nil
   for _, e in ipairs(S.hoistSaved or {}) do if valid(e.o) then pcall(function() e.o[e.pn] = e.v end) end end
   S.hoistSaved = {}
   if S.hoistVol and valid(S.hoistVol.c) then pcall(function() S.hoistVol.c:SetRelativeScale3D(S.hoistVol.sc) end) end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.18"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.19"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -6430,7 +6430,24 @@ end
 -- Ставим его второму игроку (ControllerId 1) в перехвате HandleStartingNewPlayer — до того, как режим решит. В режиме
 -- «Шестая — второй игрок» герой ему не нужен: он сразу берёт Шестую (Possess). Пользователь: второй Моно тормозит,
 -- виден на месте первого, иногда удалялся не тот Моно
-P2SPEC = P2SPEC or { on = false, hooked = false, n = 0 }   -- v0.9.18: ВЫКЛ — с ним фатал (23:04:40, при пробуждении Шестой), разбор
+P2SPEC = P2SPEC or { on = true, hooked = false, n = 0 }
+-- v0.9.18: был выключен — фатал 23:04:40. v0.9.19: ПРИЧИНА НАЙДЕНА (дамп UE4CC-…0E1151ED, exe+0x110744F, чтение 0x0):
+-- APlayerController::OnPossess у «только зрителя» штатно НЕ ставит пешку, а игровой APlayerPawnController после него
+-- настраивает свой мозг (mBrain +0x5B8 → exe+0x1107410): mPawnController = контроллер, mPawnSelf = контроллер.Pawn (+0x258)
+-- = NULL → вызов по таблице пешки → фатал. Поэтому на время Possess признак снимаем, после — возвращаем (p2Possess):
+-- пока он стоит, игра не создаст второму игроку Моно и при перезапуске с контрольной точки (PlayerCanRestart)
+function p2Possess(c, pawn)
+  local ps, was = nil, false
+  pcall(function() ps = c.PlayerState; was = ps and ps:IsValid() and ps.bOnlySpectator == true end)
+  if was then pcall(function() ps.bOnlySpectator = false end) end
+  local ok, e = pcall(function() c:Possess(pawn) end)
+  if was then
+    pcall(function() ps.bOnlySpectator = true end)
+    local got = false; pcall(function() got = valid(c.Pawn) and addrOf(c.Pawn) == addrOf(pawn) end)
+    log("второй игрок «только зритель»: признак снят на время Possess(%s) — взял: %s", cname(pawn), tostring(got))
+  end
+  return ok, e
+end
 function p2SpecHook()
   if P2SPEC.hooked then return end
   P2SPEC.hooked = true
@@ -22686,7 +22703,7 @@ function sixPlayerExp(mode)
     pcall(function() c:UnPossess() end)
     pcall(function() if valid(SIXP.ai) then SIXP.ai:Possess(six) end end)
     pcall(function() if SIXP.animCls then six.Mesh:SetAnimInstanceClass(SIXP.animCls) end end)
-    pcall(function() if valid(SIXP.old) then c:Possess(SIXP.old) end end)
+    pcall(function() if valid(SIXP.old) then p2Possess(c, SIXP.old) end end)
     SIXP.on = false
     log("опыт Шестая-игрок: выключен — Шестая снова у ИИ")
     return "выключен"
@@ -22727,7 +22744,7 @@ function sixPlayerExp(mode)
       ra = "Моно (" .. cname(ni) .. ") + набор Шестой " .. (okO and "да" or "нет")
     end)
   end
-  local okP = pcall(function() c:Possess(six) end)
+  local okP = p2Possess(c, six)
   -- при создании второго игрока мод выключает такт его контроллера «до готовности героя» — включаем
   pcall(function() c:SetActorTickEnabled(true) end); EP.tickOff = nil
   local w = sixpWire(c, six)
@@ -22813,7 +22830,7 @@ function sixPlayerTakeCore(c, six)
   end
   EP.placed = EP.placed or {}; EP.placed[addrOf(six)] = true
   pcall(function() c:UnPossess() end)
-  local okP = pcall(function() c:Possess(six) end)
+  local okP = p2Possess(c, six)
   pcall(function() c:SetActorTickEnabled(true) end); EP.tickOff = nil
   pcall(p1Listener, "Шестая взята вторым игроком")   -- v8.14: как при клоне («герой игрока 2 взят»)
   -- v7.70: ЛИШНЕЕ ТЕЛО ВТОРОГО ИГРОКА — УДАЛИТЬ. Его создаёт движок (GameModeBase.SpawnDefaultPawnFor) каждому

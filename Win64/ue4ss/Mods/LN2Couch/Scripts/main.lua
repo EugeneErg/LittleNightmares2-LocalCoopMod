@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.32"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.33"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3330,6 +3330,23 @@ function sixCrankDriveTick()
   -- Теперь: нажатие «схватить» у ворота → хват снят, ворот снова «для ИИ», Шестая — ИИ без приказа (её поведение
   -- берёт ворот само; не взялось за 2 с — тогда приказ, запасной путь). Отпустил — ворот закрыт для ИИ
   -- (isUsableByAI = false, иначе поведение сразу хватает снова), хват снят, Шестая — игроку 2
+  -- v0.9.33: ЗАЛИПШЕЕ «СХВАТИТЬ». Пользователь: «нажал и отпустил — Шестая хватается, кручу, закончить не удаётся».
+  -- Мост crk4: у Шестой-игрока mGrabRequested (BaseGrabberInterface +0x192) = 1 («зажато»), у Моно в покое — 2, при
+  -- том что кнопка отпущена. Как с осью стика (v0.9.15): кнопку отпустили, пока контроллер игрока 2 был без героя
+  -- (Шестая у ИИ), — отпускание до героя не дошло, и хват держится сам (mCanAutoGrab = true). Кнопка не зажата —
+  -- запрос хвата у всех её хватов «отпущен»
+  if SIX_PLAYER and SIXP and SIXP.on and valid(S.six) and not SIXP.ins and not p2RtHeld() then
+    for _, n in ipairs({ "PlayerLeverGrabInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "PlayerPickupInterface" }) do
+      pcall(function()
+        local c = S.six[n]
+        if valid(c) and c.mGrabRequested == 1 then
+          c.mGrabRequested = 2
+          SIXP.grqN = (SIXP.grqN or 0) + 1
+          if SIXP.grqN <= 20 then log("Шестая-игрок: «схватить» залип у %s (кнопка отпущена) — снял", n) end
+        end
+      end)
+    end
+  end
   if CRANK_NATIVE and valid(cr) and not SIXP.ins and not p2RtHeld() then
     -- v0.9.31: держит ворот, а «схватить» не зажат (Шестую забрали у ИИ вместе с хватом) — отпустить, не крутить
     sixReleaseGrabAll()
@@ -18540,10 +18557,21 @@ function sixPlayerInsertTick()
       log("ворот (ИИ Шестой): взялась за %.1f с (%s)", age / 30, table.concat(names, ","))
     end
     -- цель — только когда идёт поведение кручения (оно её и отслеживает)
+    -- v0.9.33: GrabCrankLeverPuzzlePiece_C — действие внутри ProcessScriptedOrdersPattern (в списке поведений его нет,
+    -- журнал v0.9.32: «идут: ProcessScriptedOrdersPattern», а разбор нашёл его с +0x3B0=0101, +0x44D=1 — цель
+    -- отслеживается). Ищем по вороту: есть такое действие у этого ворота — управляем целью
     local crankPat = false
     if I.grabAt then
-      if #names > 0 then I.cp = false; for _, n in ipairs(names) do if n:find("GrabCrankLever") then I.cp = true end end end
-      crankPat = I.cp
+      if not I.ia or S.frames % 15 == 0 then
+        I.ia = nil
+        pcall(function()
+          for _, it in ipairs(FindAllOf("GrabCrankLeverPuzzlePiece_C") or {}) do
+            local pp = nil; pcall(function() pp = it.mPuzzlePiece end)
+            if valid(it) and valid(pp) and addrOf(pp) == addrOf(I.slot) then I.ia = it end
+          end
+        end)
+      end
+      crankPat = I.ia ~= nil
     end
     if ls >= 2 and crankPat then pcall(crankAIStickTick, I) end
     if S.frames % 30 == 0 then

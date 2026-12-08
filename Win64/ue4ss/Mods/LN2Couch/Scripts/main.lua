@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.3"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.4"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -6234,10 +6234,13 @@ function aiwHooks()
           end
         end)
         local k = short .. "|" .. who
+        if short:find("Action") then local okk, kp = pcall(keyPath, a1); if okk and kp then k = k .. "|" .. tostring(kp) end end
         AIW.calls[k] = (AIW.calls[k] or 0) + 1
         if short:find("Hold") and (AIW.lastCall[k] or -999) + 30 > S.frames then return end
         AIW.lastCall[k] = S.frames
-        aiwLog("ВЫЗОВ %s на %s (%s, %s, %s, %s, %s) [%d]", short, who, argStr(a1), argStr(a2), argStr(a3), argStr(a4), argStr(a5), AIW.calls[k])
+        local a1s = argStr(a1)
+        if short:find("Action") then local okk, kp = pcall(keyPath, a1); if okk and kp then a1s = "ключ " .. tostring(kp) end end
+        aiwLog("ВЫЗОВ %s на %s (%s, %s, %s, %s, %s) [%d]", short, who, a1s, argStr(a2), argStr(a3), argStr(a4), argStr(a5), AIW.calls[k])
       end)
     end)
     if ok then n = n + 1 end
@@ -9354,6 +9357,20 @@ function sixFallRescueTick()
   local ok, err = pcall(function() lib:SendDamageEvent(six, six, 1, 2, 100, { X = prev.X, Y = prev.Y, Z = prev.Z }, { X = 0, Y = 0, Z = -1 }) end)
   if not ok then log("смерть: урон «падение» Шестой — ошибка %s", tostring(err)) end
 end
+-- v0.9.4: включённое место ловли в прыжке рядом с героем (≤250 см) — там Шестую-игрока ведёт её ИИ (sixPlayerSupportTick),
+-- сборка ловли модом (catchTickFor) для неё не нужна
+function nativeCatchPoint(p)
+  local hit = nil
+  pcall(function()
+    for _, e in ipairs(smartNear(p, 250)) do
+      if e.name:find("LongJumpPlayerInteraction") then
+        local en = true; pcall(function() en = e.o:IsEnabled() end)
+        if en then hit = e; return end
+      end
+    end
+  end)
+  return hit
+end
 function monoCatchTick()
   if not (valid(S.mono) and valid(S.six)) then return end
   local p1 = (PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger")
@@ -9362,7 +9379,18 @@ function monoCatchTick()
     local p2 = false
     pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; p2 = (st and st.rt and st.rt > 0.5) or false end)
     local pc2 = nil; pcall(function() pc2 = S.six.Controller end)
-    if valid(pc2) then catchTickFor(SCATCH, S.six, S.mono, p2, pc2, "Шестая", "Моно") end
+    -- v0.9.4: у включённого места ловли ловит ИИ Шестой (родная поза, sixPlayerSupportTick) — сборку не начинаем.
+    -- Решение — на нажатии; пока держат, сборку не зовём, но её «прошлое нажатие» ведём, чтобы не было ложного нажатия
+    if valid(pc2) then
+      local edge = p2 and not SCATCH.npPrev; SCATCH.npPrev = p2
+      if edge and SCATCH.state == nil then
+        local np = nativeCatchPoint(S.six)
+        SCATCH.native = np ~= nil
+        if np then log("Шестая: «схватить» у места ловли %s — ловит её ИИ", np.name:match("PersistentLevel%.([^%.]+)") or "?") end
+      end
+      if not p2 then SCATCH.native = nil end
+      if SCATCH.native then SCATCH.p1prev = p2 else catchTickFor(SCATCH, S.six, S.mono, p2, pc2, "Шестая", "Моно") end
+    end
   end
 end
 function sixHangState()
@@ -17877,8 +17905,21 @@ function sixPlayerSupportTick()
   if SIXP.ljList and not SIXP.support and not SIXP.on and S.frames - (SIXP.ljAt or 0) > 300 then
     pcall(ljRestore, "Шестая у ИИ")
   end
+  -- v0.9.4: Шестая снова у игрока 2 (её ИИ не ведёт) — места ловли можно вернуть сразу: позу держал только ИИ
+  if SIXP.ljList and not SIXP.support and SIXP.on and S.frames - (SIXP.ljAt or 0) > 30 then
+    pcall(ljRestore, "Шестая у игрока 2")
+  end
   if SIXP.support then
-    if held then return end
+    if held then SIXP.support.relAt = nil; return end
+    -- v0.9.4: отпустили посреди самой подсадки/ловли (Шестая в связке с Моно — режим движения 6) — не обрываем:
+    -- ждём конца связки (до 10 с), потом возвращаем
+    -- (связка — оба героя в режиме 6; одна Шестая в режиме 6 — это ещё поза ожидания, её отпускаем сразу)
+    local inLink = false; pcall(function() inLink = S.six.CharacterMovement.MovementMode == 6 and S.mono.CharacterMovement.MovementMode == 6 end)
+    SIXP.support.relAt = SIXP.support.relAt or S.frames
+    if inLink and S.frames - SIXP.support.relAt < 300 then
+      if not SIXP.support.linkSaid then SIXP.support.linkSaid = true; log("Шестая-игрок: «схватить» отпущено посреди связки с Моно — жду её конца") end
+      return
+    end
     pcall(restoreDistances); pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
     -- v8.89: ЛОВЛЯ ДЕРЖИТ ШЕСТУЮ. Журнал 23:02:39–23:03:58: курок отпущен (23:02:45), а её ИИ остался в позе ловли
     -- (поведение GoUseBestSmartPoint включено, место LongJumpPlayerInteraction ждёт прыжка Моно) — «анимация Custom State»,
@@ -17939,7 +17980,10 @@ function sixPlayerSupportTick()
       local en = true; pcall(function() en = e.o:IsEnabled() end)
       if en then
         if e.name:find("Hoist") then pt, pat, what = e, "Hoist", "подсадка"; break end
-        -- v8.91: ловля — не через ИИ, а как у Моно (catchTickFor)
+        -- v0.9.4: ловля в прыжке — родным поведением ИИ, как у игры (наблюдение 2026-12-08: GoUseBestSmartPointPattern
+        -- ведёт её на точку LongJumpPlayerInteraction…, Моно прыгает с «схватить» — поймала). Место выключено
+        -- сценарием — ловлю собирает мод (catchTickFor, v8.91)
+        if e.name:find("LongJumpPlayerInteraction") then pt, pat, what = e, "GoUseBestSmartPoint", "ловля в прыжке"; break end
       elseif (e.name:find("Hoist") or e.name:find("LongJump")) and not SIXP.supOffSaid then
         SIXP.supOffSaid = true
         log("Шестая-игрок: место %s рядом, но выключено сценарием — поддержки нет", e.name:match("PersistentLevel%.([^%.]+)") or "?")

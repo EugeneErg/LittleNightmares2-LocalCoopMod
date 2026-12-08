@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.33"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.34"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3183,7 +3183,14 @@ function sixReleaseGrabAll()
   end
 end
 function sixLeverState() local v = -1; pcall(function() v = S.six.PlayerLeverGrabInterface.mGrabbingState or 0 end); return v end
-CRANK_NATIVE = true   -- v0.9.28: ворот крутит ИИ Шестой её СОБСТВЕННЫМ поведением (как в игре), см. sixCrankDriveTick
+CRANK_NATIVE = false   -- v0.9.34: выкл (см. CRANK_GAME)
+-- v0.9.34: ВОРОТ КРУТИТ САМА ИГРА — как у Моно. Журналы v0.9.32 (00:24:27–44) и v0.9.33 (00:46:13–28): Шестая-игрок
+-- держала ворот обычным хватом игрока, и ворот шёл от стика игрока 2 0,01 → 0,44 → 1,00 → 0,89 («ручка крутилась
+-- отлично») — мод в это время его не трогал. Мешали только: залипший запрос хвата (v0.9.33) и вызовы ReleaseGrab мода
+-- (руки слетали с ручки). Опыт мостом crk6–crk12: ИИ по приказу из свободного состояния ворот не берёт вовсе.
+-- Теперь: держишь «схватить» — хват игры, крутит игра; отпустил — запрос хвата «отпущен», хват снимается
+CRANK_GAME = true
+CRANK_NATIVE_OLD = true   -- v0.9.28: ворот крутит ИИ Шестой её СОБСТВЕННЫМ поведением (как в игре), см. sixCrankDriveTick
 CRANK_SPEED_MUL = 2.0   -- v8.09: множитель скорости ворота у Шестой-игрока к MaxSpeed ворота
 -- v8.08: ВОРОТ — СТИК ОТНОСИТЕЛЬНО КАМЕРЫ, КАК У ИГРОКА. Пользователь (v8.07): крутит, но 1) стоя слева — по часовой
 -- стиком, а ворот против; 2) не кручу — ворот сам уходит к началу, а должен стоять; 3) трясётся.
@@ -3346,6 +3353,17 @@ function sixCrankDriveTick()
         end
       end)
     end
+  end
+  if CRANK_GAME then
+    if CRK2.obj then local o = CRK2.obj; if valid(o) and CRK2.idle0 ~= nil then pcall(function() o.mIdleBehaviour = CRK2.idle0 end) end; CRK2 = {} end
+    if valid(cr) and not p2RtHeld() then
+      sixReleaseGrabAll()
+      if not SIXP.crkLetSaid or S.frames - SIXP.crkLetSaid > 90 then SIXP.crkLetSaid = S.frames; log("ворот (Шестая-игрок): «схватить» отпущен — отпускает ворот") end
+    elseif valid(cr) and not SIXP.crkGameSaid then
+      SIXP.crkGameSaid = true; log("ворот (Шестая-игрок): держит %s хватом игры — крутит игра от стика игрока 2", cname(cr))
+    end
+    if not valid(cr) then SIXP.crkGameSaid = nil end
+    return
   end
   if CRANK_NATIVE and valid(cr) and not SIXP.ins and not p2RtHeld() then
     -- v0.9.31: держит ворот, а «схватить» не зажат (Шестую забрали у ИИ вместе с хватом) — отпустить, не крутить

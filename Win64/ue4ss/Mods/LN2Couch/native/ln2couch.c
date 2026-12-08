@@ -26,6 +26,303 @@
 #include <stdlib.h>
 #include <math.h>
 
+/* v0.9.0: УНИВЕРСАЛЬНЫЕ АДРЕСА (любая сборка Enhanced, не только Steam). Вместо жёстких адресов exe — образцы байтов
+ * («??» — любой байт: цели переходов и ссылки на данные, которые у сборок разные), найденные один раз в разделе кода
+ * игры. Образцы сделаны по сборке Steam Enhanced (exe 90 082 816 байт) инструментом mksig.py; у каждого там ровно одно
+ * совпадение, и начинается он на границе команды. kind: 0 — начало функции; 1 — место в коде (адрес = совпадение +
+ * off); 2 — функция по вызову (адрес = цель call, стоящего в совпадение + off); 3 — глобальная по ссылке (адрес =
+ * совпадение + off + nx + rel32 из совпадение + off). Чего нет — та возможность выключается, а в compat_report.txt
+ * пишется, что не нашлось, и похожие места (по ним мы добавим сборку игрока). */
+enum {
+    R_GETMODULE,
+    R_ACTIVATE,
+    R_WEAKSET,
+    R_SETUPIC,
+    R_CBGETINT,
+    R_EXT_START,
+    R_EXT_STOP,
+    R_AK_ADDLISTENER,
+    R_AK_DEVICE,
+    R_AK_SPATIALREG,
+    R_AK_SETTRACK,
+    R_AK_SETVOLUME,
+    R_ORDER_GIVE,
+    R_GUOBJ_NUM,
+    R_WEAKGET,
+    R_AUD_SITE1,
+    R_AUD_SITE2,
+    R_AUD_MUTE,
+    R_AUD_REFRESH,
+    R_LVL_SETVIS,
+    R_LVL_SITE_HIDE,
+    R_LVL_SITE_UNLOAD,
+    R_TA_DROP,
+    R_TA_CHOOSE,
+    R_TA_CANDCHECK,
+    R_TA_IDENTIFIED,
+    R_TA_TARGETABLE,
+    R_PR_VISIBLE,
+    R_GETPLAYERPAWN,
+    R_AUTOHIT_SITE,
+    R_CH_RDBOOL,
+    R_CH_RDOBJ,
+    R_CH_RDFLOAT,
+    R_OV_PAWN,
+    R_OV_PAWN2,
+    R_PP_1,
+    R_PP_2,
+    R_PP_3,
+    R_PP_4,
+    R_PP_5,
+    R_PP_6,
+    R_PP_7,
+    R_PP_8,
+    R_PP_9,
+    R_PP_10,
+    R_PP_11,
+    R_PP_12,
+    R_PP_13,
+    R_PP_14,
+    R_PP_15,
+    R_PP_16,
+    R_PP_17,
+    R_GP_1,
+    R_GP_2,
+    R_GP_3,
+    R_PP2_1,
+    R_FA_SHOOT,
+    R_FA_SHOOTAH,
+    R_FA_AIMAT,
+    R_SIGS,                                    /* дальше — не по образцам */
+    R_GUOBJ_CHUNKS = R_SIGS,                   /* FUObjectArray.Objects = NumElements - 0x14 (движок 4.26) */
+    R_KEY_HASTARGET, R_KEY_ACTORTARGET, R_KEY_TARGETDIST, R_KEY_LOCKED,   /* ключи доски — по именам */
+    RES_COUNT
+};
+typedef struct { const char *name; int kind; int off; int nx; unsigned rva; const char *pat; } SigDef;
+static const SigDef SIGS[R_SIGS] = {
+    { "GETMODULE", 0, 0, 0, 0x12577b0, "40 53 48 83 ec 20 41 b8 01 00 00 00 48 8d 15 ?? ?? ?? ?? 48 8d 4c 24 30 e8 ?? ?? ?? ?? 48 8b 18 e8 ?? ?? ?? ?? 48 8b d3 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 83 c4 20 5b c3 cc cc" },
+    { "ACTIVATE", 0, 0, 0, 0x1252940, "4c 8b dc 56 48 81 ec 90 00 00 00 4c 63 c2 48 8b" },
+    { "WEAKSET", 0, 0, 0, 0x1697520, "40 53 48 83 ec 20 48 8b d9 48 85 d2 74 1a 8b 52" },
+    { "SETUPIC", 0, 0, 0, 0x1225e20, "40 55 57 48 8b ec 48 83 ec 58 48 8b f9 e8 ?? ??" },
+    { "CBGETINT", 2, 11, 0, 0x10e30f0, "48 83 ec 20 48 8b 49 28 48 8b da e8 ?? ?? ?? ?? 48 8b c3 48 83 c4 20 5b c3 cc cc cc cc cc 48 8b c4 48 89 58 18 48 89 68 20 56 48" },
+    { "EXT_START", 0, 0, 0, 0xa309a0, "48 89 5c 24 20 55 56 57 48 8d 6c 24 90 48 81 ec 70 01 00 00 44 0f 29 a4" },
+    { "EXT_STOP", 0, 0, 0, 0xa30cc0, "48 89 5c 24 18 57 48 81 ec 40 01 00 00 44 0f 29" },
+    { "AK_ADDLISTENER", 0, 0, 0, 0x102c360, "40 55 53 41 55 41 56 48 8d 6c 24 c1 48 81 ec b8 00 00 00 4c 8b f2 4c 8b" },
+    { "AK_DEVICE", 0, 0, 0, 0x1034ab0, "48 83 ec 28 80 3d ?? ?? ?? ?? 00 75 7b 65 48 8b" },
+    { "AK_SPATIALREG", 0, 0, 0, 0x363e1b0, "40 53 48 83 ec 20 48 8b d9 e8 ?? ?? ?? ?? 48 8b 0d ?? ?? ?? ?? ba 37 00 00 00 44 0f b7 c0 41 83 c0 08 e8 ?? ?? ?? ?? c7 40 04 00 00 00 00 48 89" },
+    { "AK_SETTRACK", 0, 0, 0, 0x1040760, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b f9 48 8b da 48 81 c1 d8 03 00 00 e8 ?? ?? ??" },
+    { "AK_SETVOLUME", 0, 0, 0, 0x104a240, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b f2 48 8b f9 45 84 c0" },
+    { "ORDER_GIVE", 0, 0, 0, 0x1143800, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 30 48 8b e9 48 8b f2 b9 30 00 00 00 e8" },
+    { "GUOBJ_NUM", 3, 13, 4, 0x527003c, "e8 ?? ?? ?? ?? 48 8b f8 8b 40 0c 3b 05 ?? ?? ?? ?? 7d 2b 99 0f b7 d2 03 c2 8b c8" },
+    { "WEAKGET", 0, 0, 0, 0x169fac0, "44 8b 41 04 45 85 c0 74 4e 8b 01 85 c0 78 48 3b" },
+    { "AUD_SITE1", 1, 10, 0, 0x104ac20, "45 0f 57 c0 44 0f 29 4c 24 50 e8 ?? ?? ?? ?? 4c 8b f8 48 85 c0 74 2b 49 8d 8e" },
+    { "AUD_SITE2", 1, 10, 0, 0x104a2bf, "48 8b ec 48 83 ec 70 48 8b d9 e8 ?? ?? ?? ?? 4c 8b e8 48 85 c0 0f 84 ?? ?? ??" },
+    { "AUD_MUTE", 0, 0, 0, 0x104ab90, "88 54 24 10 55 41 56 48 8d 6c 24 b1 48 81 ec a8" },
+    { "AUD_REFRESH", 0, 0, 0, 0x104c3f0, "48 89 5c 24 10 48 89 74 24 18 55 57 41 55 41 56 41 57 48 8d 6c 24 c9 48 81 ec 90 00 00 00 45 33" },
+    { "LVL_SETVIS", 0, 0, 0, 0x2bade50, "40 53 48 83 ec 20 48 8b d9 0f b6 89 ba 00 00 00 0f b6 c1 c0 e8 04 24 01" },
+    { "LVL_SITE_HIDE", 1, 11, 0, 0x1291884, "e8 ?? ?? ?? ?? 48 8b 4f 30 33 d2 e8 ?? ?? ?? ?? 48 8b 5c 24 38 c6 47 28 01 48 83" },
+    { "LVL_SITE_UNLOAD", 1, 9, 0, 0x1291952, "48 8b 4f 30 33 d2 48 8b 01 ff 90 78 02 00 00 48 8b 5c 24 30 c6 47 28 01 48" },
+    { "TA_DROP", 0, 0, 0, 0x110b8c0, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 48 83 ec 40 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 44 24 38 48 8d b9 98 00" },
+    { "TA_CHOOSE", 0, 0, 0, 0x11137a0, "4c 8b dc 41 56 48 83 ec 70 83 b9 d0 00 00 00 00" },
+    { "TA_CANDCHECK", 0, 0, 0, 0x10fb2c0, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b f1 48 8b fa 48 8b 0a 48 83 e9 80 e8 ?? ?? ?? ?? 84 c0 0f 84 ?? ?? ?? ?? 48 8b 0f 48 81 c1 88 00 00 00 e8 ?? ?? ?? ?? 84 c0 0f 84 ?? ?? ?? ??" },
+    { "TA_IDENTIFIED", 0, 0, 0, 0x110ebf0, "40 53 56 41 56 41 57 48 83 ec 48 48 8b 5a 08 48" },
+    { "TA_TARGETABLE", 0, 0, 0, 0x110ac70, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48 89 7c 24 20 41 56 48 83 ec 20 48 8b f1 4d 8b f0 48 8b ca 48 8b fa e8 ??" },
+    { "PR_VISIBLE", 0, 0, 0, 0x110a580, "40 53 48 83 ec 20 80 79 28 00 48 8b d9 74 25 48" },
+    { "GETPLAYERPAWN", 0, 0, 0, 0x1259750, "40 53 48 83 ec 20 41 b8 01 00 00 00 48 8d 15 ?? ?? ?? ?? 48 8d 4c 24 30 e8 ?? ?? ?? ?? 48 8b 18 e8 ?? ?? ?? ?? 48 8b d3 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 8d 88 e0 00 00 00 e8" },
+    { "AUTOHIT_SITE", 1, 8, 0, 0x1171056, "40 38 6c 24 31 0f 45 d8 e8 ?? ?? ?? ?? 48 8b d0 48 8d 4c 24 38 e8 ?? ??" },
+    { "CH_RDBOOL", 2, 9, 0, 0x10e3650, "4d 8b f0 4c 8b fa 48 8b e9 e8 ?? ?? ?? ?? 41 0f b6 47 01 84 c0 0f 84 ?? ??" },
+    { "CH_RDOBJ", 2, 8, 0, 0x10e39a0, "48 8d 54 24 20 4c 8b e1 e8 ?? ?? ?? ?? 80 7c 24 40 00 0f 84 ?? ?? ?? ??" },
+    { "CH_RDFLOAT", 0, 0, 0, 0x10e32c0, "48 8b c4 48 89 58 18 48 89 68 20 56 48 81 ec e0" },
+    { "OV_PAWN", 0, 0, 0, 0x125a930, "48 81 c1 e0 00 00 00 e9 ?? ?? ?? ?? cc cc cc cc 4c 89 44 24 18 56 57 48" },
+    { "OV_PAWN2", 0, 0, 0, 0x125aac0, "48 81 c1 e8 00 00 00 e9 ?? ?? ?? ?? cc cc cc cc 4c 8b dc 49 89 53 10 55" },
+    { "PP_1", 1, 8, 0, 0x117b3c6, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 89 87 c8 03 00 00 48 8b cf 48" },
+    { "PP_2", 1, 8, 0, 0x117b592, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 89 83 c8 03 00 00 48 85 c0 0f" },
+    { "PP_3", 1, 8, 0, 0x117c6c3, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 8b bb 98 02 00 00 48 8b f0 48" },
+    { "PP_4", 1, 8, 0, 0x117cb16, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 48 8b f8 e8 ?? ?? ?? ?? 84 c0 0f 84 ?? ?? ?? ??" },
+    { "PP_5", 1, 8, 0, 0x10f5446, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 8b c8 48 8b f8 e8 ?? ?? ?? ?? 84 c0 74 5b 48 8b cf e8" },
+    { "PP_6", 1, 8, 0, 0x10f779c, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 89 87 70 05 00 00 48 85 c0 0f" },
+    { "PP_7", 1, 11, 0, 0x10f7bf5, "e8 ?? ?? ?? ?? 48 8b c8 4c 8b f8 e8 ?? ?? ?? ?? 48 8b d0 48 8d 8e dc 00 00 00 e8" },
+    { "PP_8", 1, 8, 0, 0x110f211, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 89 83 70 05 00 00 48 83 c4 20" },
+    { "PP_9", 1, 8, 0, 0x11171ea, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 8d 8f 18 04 00 00 48 8b d0 e8" },
+    { "PP_10", 1, 8, 0, 0x113cbdc, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 8b d0 48 8d 4c 24 40 e8 ?? ??" },
+    { "PP_11", 1, 8, 0, 0x1148c3e, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 4c 8b f0 48 85 c0 0f 84 ?? ?? ?? ?? 45 33 c0 48 c7 44 24" },
+    { "PP_12", 1, 8, 0, 0x11515c0, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 8b 8b f0 03 00 00 48 8b d0 48" },
+    { "PP_13", 1, 8, 0, 0x11704f8, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 39 47 20 75 2f 80 bb ec 03 00" },
+    { "PP_14", 1, 8, 0, 0x1183f4e, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 8b 8f b0 02 00 00 4c 8d 05 ??" },
+    { "PP_15", 1, 8, 0, 0x1199ef4, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 85 c0 75 e1 48 83 c4 20 5b c3" },
+    { "PP_16", 1, 9, 0, 0x11bdfd8, "74 07 e8 ?? ?? ?? ?? eb 05 e8 ?? ?? ?? ?? 41 80 7e 14 00 48 8b d8 74 1f 48" },
+    { "PP_17", 1, 9, 0, 0x11cb7c6, "74 07 e8 ?? ?? ?? ?? eb 05 e8 ?? ?? ?? ?? 48 8b 8f 28 01 00 00 4c 8b f8 c6" },
+    { "GP_1", 1, 9, 0, 0x111d299, "40 53 48 83 ec 20 48 8b d9 e8 ?? ?? ?? ?? 48 85 c0 74 13 e8 ?? ?? ?? ?? 48" },
+    { "GP_2", 1, 10, 0, 0x111d2a3, "e8 ?? ?? ?? ?? 48 85 c0 74 13 e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? b2 07 84" },
+    { "GP_3", 1, 13, 0, 0x1149c5e, "c7 45 9f 00 00 00 00 66 c7 45 a7 00 00 e8 ?? ?? ?? ?? f2 0f 10 05 ?? ?? ?? ?? 4c 8b f0" },
+    { "PP2_1", 1, 8, 0, 0x112c251, "e8 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 48 8b d0 48 8d 4c 24 50 e8 ?? ?? ?? ?? 48 8d 4c 24 50 e8 ?? ?? ?? ?? 84 c0 0f 84" },
+    { "FA_SHOOT", 0, 0, 0, 0x1205230, "48 8b c4 48 89 58 10 48 89 70 18 55 57 41 56 48 8d a8 48 ff ff ff 48 81" },
+    { "FA_SHOOTAH", 0, 0, 0, 0x1205630, "4c 8b dc 55 53 49 8d ab 98 fe ff ff 48 81 ec 58 02 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 85 00 01 00 00 49 89 73 18" },
+    { "FA_AIMAT", 0, 0, 0, 0x11e1d00, "f2 0f 10 02 8b 42 08 c7 81 20 02 00 00 ff ff ff" },
+};
+
+/* Ключи доски. Каждый файл игры держит свою копию ключа «/<раздел>/<имя>» (статическая переменная, собирается из
+ * строк при запуске), поэтому берём ту копию, что передаёт читателю доски сам код игры: lea r8,[rip+ключ] в месте
+ * вызова (образец, off — начало lea). Нет образца — запасной путь по строкам: инициализатор делает lea rdx,[L"/<раздел>"],
+ * через 0x17 байт lea rdx,[L"<имя>"] и ещё через 0x18 — mov [rip+ключ], rcx (48 89 0D); копии равноценны (из тех же строк). */
+typedef struct { const char *sec, *name; int id; int off; const char *pat; } KeyDef;
+static const KeyDef KEYS[] = {
+    { "/AI", "Has Target", R_KEY_HASTARGET, 10, "4c 89 44 24 28 e8 ?? ?? ?? ?? 4c 8d 05 ?? ?? ?? ?? 48 8b e8 48 8d 54 24 20 48" },
+    { "/AI", "Actor Target", R_KEY_ACTORTARGET, 10, "e8 ?? ?? ?? ?? 0f b6 4c 24 20 4c 8d 05 ?? ?? ?? ?? c6 07 01 48 8d 54 24 48 33" },
+    { "/AI", "Target Distance", R_KEY_TARGETDIST, 9, "48 39 1e 74 78 48 8b 4d 28 4c 8d 05 ?? ?? ?? ?? 48 8d 54 24 38 e8 ?? ?? ??" },
+    { "/Controller", "InputLockedCounter", R_KEY_LOCKED, 12, "48 8d 8b 44 06 00 00 e8 ?? ?? ?? ?? 4c 8d 05 ?? ?? ?? ?? 48 8d 54 24 24 48 8b 48 28" },
+};
+typedef struct { unsigned char b[160]; unsigned char m[160]; int n; } Pat;
+static unsigned char *g_res[RES_COUNT];
+static int g_resCount[RES_COUNT];
+static volatile LONG g_resState;               /* 0 — не начато, 1 — идёт, 2 — готово */
+static unsigned char *g_text, *g_textEnd, *g_img;
+static size_t g_imgSize;
+
+static int patParse(const char *s, Pat *p) {
+    p->n = 0;
+    while (*s && p->n < 160) {
+        while (*s == ' ') s++;
+        if (!*s) break;
+        if (s[0] == '?') { p->b[p->n] = 0; p->m[p->n] = 0; p->n++; s += 2; continue; }
+        unsigned v = 0; sscanf(s, "%2x", &v); p->b[p->n] = (unsigned char)v; p->m[p->n] = 1; p->n++; s += 2;
+    }
+    return p->n;
+}
+static int patAt(const unsigned char *q, const Pat *p) {
+    for (int i = 0; i < p->n; i++) if (p->m[i] && q[i] != p->b[i]) return 0;
+    return 1;
+}
+static int patScore(const unsigned char *q, const Pat *p, int *fixed) {
+    int s = 0, f = 0;
+    for (int i = 0; i < p->n; i++) if (p->m[i]) { f++; if (q[i] == p->b[i]) s++; }
+    if (fixed) *fixed = f;
+    return s;
+}
+static void resolveText(void) {
+    unsigned char *base = (unsigned char *)GetModuleHandleW(NULL);
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    g_img = base; g_imgSize = nt->OptionalHeader.SizeOfImage;
+    for (int s = 0; s < nt->FileHeader.NumberOfSections; s++)
+        if (!memcmp(sec[s].Name, ".text", 5)) { g_text = base + sec[s].VirtualAddress; g_textEnd = g_text + sec[s].Misc.VirtualSize; }
+}
+static void resolveAll(void) {
+    resolveText();
+    if (!g_text) return;
+    static Pat pats[R_SIGS];
+    for (int i = 0; i < R_SIGS; i++) patParse(SIGS[i].pat, &pats[i]);
+    /* один проход: каждое место кода сверяется с образцами, у которых совпадает первый байт */
+    static int bucket[256][R_SIGS], nb[256];
+    for (int i = 0; i < R_SIGS; i++) if (pats[i].m[0]) { int c = pats[i].b[0]; bucket[c][nb[c]++] = i; }
+    for (unsigned char *q = g_text; q + 160 < g_textEnd; q++) {
+        unsigned char c = *q;
+        for (int j = 0; j < nb[c]; j++) {
+            int i = bucket[c][j];
+            if (!patAt(q, &pats[i])) continue;
+            if (++g_resCount[i] == 1) {
+                const SigDef *d = &SIGS[i];
+                unsigned char *a = q;
+                if (d->kind == 1) a = q + d->off;
+                else if (d->kind == 2) { unsigned char *c5 = q + d->off; a = c5[0] == 0xE8 ? c5 + 5 + *(int32_t *)(c5 + 1) : NULL; }
+                else if (d->kind == 3) a = q + d->off + d->nx + *(int32_t *)(q + d->off);
+                g_res[i] = a;
+            }
+        }
+    }
+    for (int i = 0; i < R_SIGS; i++) if (g_resCount[i] != 1) g_res[i] = NULL;   /* два совпадения — не угадываем */
+    if (g_res[R_GUOBJ_NUM]) g_res[R_GUOBJ_CHUNKS] = g_res[R_GUOBJ_NUM] - 0x14;
+    /* ключи: сначала по месту вызова (образец, ровно одно совпадение) */
+    for (unsigned k = 0; k < sizeof KEYS / sizeof KEYS[0]; k++) {
+        Pat p; patParse(KEYS[k].pat, &p);
+        unsigned char *hit = NULL; int cnt = 0;
+        for (unsigned char *q = g_text; q + p.n < g_textEnd && cnt < 2; q++)
+            if (*q == p.b[0] && patAt(q, &p)) { hit = q; cnt++; }
+        if (cnt == 1) { unsigned char *l = hit + KEYS[k].off; if (l[0] == 0x4C && l[1] == 0x8D && l[2] == 0x05) g_res[KEYS[k].id] = l + 7 + *(int32_t *)(l + 3); }
+    }
+    /* ключи: строки (UTF-16, с нулём на конце) и lea rdx,[rip+строка] в коде */
+    for (unsigned k = 0; k < sizeof KEYS / sizeof KEYS[0]; k++) {
+        wchar_t ws[64], wsec[64];
+        MultiByteToWideChar(CP_UTF8, 0, KEYS[k].name, -1, ws, 64);
+        MultiByteToWideChar(CP_UTF8, 0, KEYS[k].sec, -1, wsec, 64);
+        size_t ln = (wcslen(ws) + 1) * 2, ls = (wcslen(wsec) + 1) * 2;
+        for (unsigned char *q = g_text; q + 0x40 < g_textEnd && !g_res[KEYS[k].id]; q++) {
+            if (q[0] != 0x48 || q[1] != 0x8D || q[2] != 0x15) continue;
+            unsigned char *str = q + 7 + *(int32_t *)(q + 3);
+            if (str < g_img || str + ln > g_img + g_imgSize || memcmp(str, ws, ln)) continue;
+            unsigned char *pre = q - 0x17;
+            if (pre[0] != 0x48 || pre[1] != 0x8D || pre[2] != 0x15) continue;
+            unsigned char *s2 = pre + 7 + *(int32_t *)(pre + 3);
+            if (s2 < g_img || s2 + ls > g_img + g_imgSize || memcmp(s2, wsec, ls)) continue;
+            unsigned char *st = q + 0x18;
+            if (st[0] != 0x48 || st[1] != 0x89 || st[2] != 0x0D) continue;
+            g_res[KEYS[k].id] = st + 7 + *(int32_t *)(st + 3);
+        }
+    }
+}
+/* отчёт для игроков с другой сборкой: что нашлось, что нет, и места кода, похожие на образец (по ним добавим сборку) */
+static void resolveReport(void) {
+    FILE *f = fopen("ue4ss/Mods/LN2Couch/compat_report.txt", "w"); if (!f) return;
+    unsigned char *base = g_img;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    wchar_t exe[MAX_PATH]; GetModuleFileNameW(NULL, exe, MAX_PATH);
+    WIN32_FILE_ATTRIBUTE_DATA fa; LARGE_INTEGER sz = {0};
+    if (GetFileAttributesExW(exe, GetFileExInfoStandard, &fa)) { sz.HighPart = fa.nFileSizeHigh; sz.LowPart = fa.nFileSizeLow; }
+    int ok = 0, miss = 0;
+    for (int i = 0; i < RES_COUNT; i++) if (g_res[i]) ok++; else miss++;
+    fprintf(f, "LN2Couch compat report\nexe size %lld, timestamp %08lX, image %08lX\nfound %d of %d\n",
+            sz.QuadPart, (unsigned long)nt->FileHeader.TimeDateStamp, (unsigned long)nt->OptionalHeader.SizeOfImage, ok, RES_COUNT);
+    for (int i = 0; i < R_SIGS; i++) {
+        if (g_res[i]) { fprintf(f, "ok   %-16s %X\n", SIGS[i].name, (unsigned)(g_res[i] - base)); continue; }
+        fprintf(f, "MISS %-16s matches %d\n", SIGS[i].name, g_resCount[i]);
+        Pat p; patParse(SIGS[i].pat, &p);
+        int best[3] = {0}; unsigned char *bq[3] = {0}; int fixed = 0;
+        for (unsigned char *q = g_text; q + 160 < g_textEnd; q++) {
+            if (q[0] != p.b[0]) continue;
+            int s = patScore(q, &p, &fixed);
+            for (int j = 0; j < 3; j++) if (s > best[j]) { for (int k = 2; k > j; k--) { best[k] = best[k - 1]; bq[k] = bq[k - 1]; } best[j] = s; bq[j] = q; break; }
+        }
+        for (int j = 0; j < 3; j++) {
+            if (!bq[j] || best[j] * 4 < fixed * 3) continue;   /* только похожие: от 3/4 байтов образца */
+            fprintf(f, "     near %X score %d/%d:", (unsigned)(bq[j] - base), best[j], fixed);
+            for (int k = 0; k < p.n + 16; k++) fprintf(f, " %02x", bq[j][k]);
+            fprintf(f, "\n");
+        }
+    }
+    static const char *kn[] = { "KEY_HASTARGET", "KEY_ACTORTARGET", "KEY_TARGETDIST", "KEY_LOCKED" };
+    fprintf(f, "%s GUOBJ_CHUNKS\n", g_res[R_GUOBJ_CHUNKS] ? "ok  " : "MISS");
+    for (int k = 0; k < 4; k++) fprintf(f, "%s %s\n", g_res[R_KEY_HASTARGET + k] ? "ok  " : "MISS", kn[k]);
+    fclose(f);
+}
+/* адрес по имени; первое обращение ищет всё (≈0,1–0,5 с), остальные ждут готовности */
+static unsigned char *RA(int id) {
+    if (g_resState != 2) {
+        if (InterlockedCompareExchange(&g_resState, 1, 0) == 0) {
+            resolveAll();
+            int miss = 0; for (int i = 0; i < RES_COUNT; i++) if (!g_res[i]) miss++;
+            if (miss) resolveReport();
+            InterlockedExchange(&g_resState, 2);
+        } else while (g_resState != 2) Sleep(1);
+    }
+    return g_res[id];
+}
+/* «совместимость»: native/compat_out.txt — «N/M имена_ненайденного»; при пропусках рядом лежит compat_report.txt */
+__declspec(dllexport) int ln2_compat(void *L) {
+    (void)L;
+    RA(0);
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/compat_out.txt", "w");
+    if (!out) return 0;
+    int ok = 0; for (int i = 0; i < RES_COUNT; i++) if (g_res[i]) ok++;
+    fprintf(out, "%d/%d", ok, RES_COUNT);
+    static const char *kn[] = { "GUOBJ_CHUNKS", "KEY_HASTARGET", "KEY_ACTORTARGET", "KEY_TARGETDIST", "KEY_LOCKED" };
+    for (int i = 0; i < RES_COUNT; i++) if (!g_res[i]) fprintf(out, " %s", i < R_SIGS ? SIGS[i].name : kn[i - R_SIGS]);
+    fprintf(out, "\n");
+    fclose(out);
+    return 0;
+}
+static int rmemcmp(const void *a, const void *b, size_t n) { return !a || memcmp(a, b, n); }
+
+
 /* ======================================================================= common */
 
 /* memory is committed, without PAGE_NOACCESS / PAGE_GUARD, and [p, p+n) lies inside the region */
@@ -584,17 +881,17 @@ __declspec(dllexport) int ln2_bind(void *L)
     if (!out) return 0;
 
     char *base = (char *)GetModuleHandleW(NULL);
-    if (memcmp(base + OFF_GETMODULE, SIG_GETMODULE, sizeof SIG_GETMODULE) ||
-        memcmp(base + OFF_ACTIVATE,  SIG_ACTIVATE,  sizeof SIG_ACTIVATE)  ||
-        memcmp(base + OFF_WEAKSET,   SIG_WEAKSET,   sizeof SIG_WEAKSET)   ||
-        memcmp(base + OFF_SETUPIC,   SIG_SETUPIC,   sizeof SIG_SETUPIC)) {
+    if (rmemcmp(RA(R_GETMODULE), SIG_GETMODULE, sizeof SIG_GETMODULE) ||
+        rmemcmp(RA(R_ACTIVATE),  SIG_ACTIVATE,  sizeof SIG_ACTIVATE)  ||
+        rmemcmp(RA(R_WEAKSET),   SIG_WEAKSET,   sizeof SIG_WEAKSET)   ||
+        rmemcmp(RA(R_SETUPIC),   SIG_SETUPIC,   sizeof SIG_SETUPIC)) {
         fprintf(out, "ERR версия игры другая — функции на месте не найдены\n");
         fclose(out); return 0;
     }
-    GetModuleFn getModule = (GetModuleFn)(base + OFF_GETMODULE);
-    ActivateFn  activate  = (ActivateFn)(base + OFF_ACTIVATE);
-    WeakSetFn   weakSet   = (WeakSetFn)(base + OFF_WEAKSET);
-    SetupICFn   setupIC   = (SetupICFn)(base + OFF_SETUPIC);
+    GetModuleFn getModule = (GetModuleFn)(RA(R_GETMODULE));
+    ActivateFn  activate  = (ActivateFn)(RA(R_ACTIVATE));
+    WeakSetFn   weakSet   = (WeakSetFn)(RA(R_WEAKSET));
+    SetupICFn   setupIC   = (SetupICFn)(RA(R_SETUPIC));
 
     /* second controller address */
     unsigned long long a = 0;
@@ -684,10 +981,10 @@ __declspec(dllexport) int ln2_lock(void *L)
     if (!out) return 0;
 
     char *base = (char *)GetModuleHandleW(NULL);
-    if (memcmp(base + OFF_CBGETINT, SIG_CBGETINT, sizeof SIG_CBGETINT)) {
+    if (rmemcmp(RA(R_CBGETINT), SIG_CBGETINT, sizeof SIG_CBGETINT)) {
         fprintf(out, "ERR версия игры другая\n"); fclose(out); return 0;
     }
-    CbGetIntFn cbGetInt = (CbGetIntFn)(base + OFF_CBGETINT);
+    CbGetIntFn cbGetInt = (CbGetIntFn)(RA(R_CBGETINT));
 
     FILE *rq = fopen(LOCK_REQ, "r");
     if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
@@ -700,7 +997,7 @@ __declspec(dllexport) int ln2_lock(void *L)
         if (!board) { fprintf(out, "%s доски нет\n", name); continue; }
         struct { int value; unsigned char has; char pad[11]; } res;
         memset(&res, 0, sizeof res);
-        cbGetInt(board, &res, base + OFF_KEY_LOCKED);
+        cbGetInt(board, &res, RA(R_KEY_LOCKED));
         fprintf(out, "%s блокировка=%d есть=%d\n", name, res.value, (int)res.has);
     }
     fclose(rq);
@@ -909,8 +1206,6 @@ __declspec(dllexport) int ln2_poke(void *L)
  */
 #define EXT_OUT "ue4ss/Mods/LN2Couch/native/ext_out.txt"
 #define EXT_REQ "ue4ss/Mods/LN2Couch/native/ext_req.txt"
-static const unsigned char START_SIG[16] = {0x48,0x89,0x5c,0x24,0x20,0x55,0x56,0x57,0x48,0x8d,0x6c,0x24,0x90,0x48,0x81,0xec};
-static const unsigned char STOP_SIG[16]  = {0x48,0x89,0x5c,0x24,0x18,0x57,0x48,0x81,0xec,0x40,0x01,0x00,0x00,0x44,0x0f,0x29};
 typedef void (*StartFn)(void *mgr, void *actor, float unused1, float seconds, unsigned char easing);
 typedef void (*StopFn)(void *mgr, float seconds, unsigned long long unused, unsigned char easing);
 static int ext_rvOK(const void *p, size_t n)
@@ -937,24 +1232,22 @@ __declspec(dllexport) int ln2_ext(void *L)
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
     if (n < 2 || (strcmp(cmd, "active") && (!mgr || !ext_rvOK((void *)(uintptr_t)mgr, (strcmp(cmd, "listen") && strcmp(cmd, "spatial") && strcmp(cmd, "track")) ? 0x3970 : 0x200))) || (!strcmp(cmd, "active") && mgr && !ext_rvOK((void *)(uintptr_t)mgr, 0x200))) { fprintf(out, "ERR запрос/менеджер\n"); fclose(out); return 0; }
     if (!strcmp(cmd, "start")) {
-        unsigned char *f = base + 0xA309A0;
+        unsigned char *f = RA(R_EXT_START);
         if (n < 3 || !actor || !ext_rvOK((void *)(uintptr_t)actor, 0x300)) { fprintf(out, "ERR камера\n"); fclose(out); return 0; }
-        if (!ext_rvOK(f, 16) || memcmp(f, START_SIG, 16)) { fprintf(out, "ERR не та версия игры (start)\n"); fclose(out); return 0; }
+        if (!f) { fprintf(out, "ERR не та версия игры (start)\n"); fclose(out); return 0; }
         /* x64: arg1 rcx, arg2 rdx, arg3 xmm2, arg4 r9 — pass seconds as the 3rd (float) argument */
         typedef void (*S3)(void *, void *, float, unsigned long long);
         ((S3)f)((void *)(uintptr_t)mgr, (void *)(uintptr_t)actor, secs, 0ULL);
         fprintf(out, "OK start, внешний=%d\n", *((unsigned char *)(uintptr_t)mgr + 0x2C60));
     } else if (!strcmp(cmd, "stop")) {
-        unsigned char *f = base + 0xA30CC0;
-        if (!ext_rvOK(f, 16) || memcmp(f, STOP_SIG, 16)) { fprintf(out, "ERR не та версия игры (stop)\n"); fclose(out); return 0; }
+        unsigned char *f = RA(R_EXT_STOP);
+        if (!f) { fprintf(out, "ERR не та версия игры (stop)\n"); fclose(out); return 0; }
         typedef void (*T3)(void *, float, unsigned long long);
         ((T3)f)((void *)(uintptr_t)mgr, secs, 0ULL);
         fprintf(out, "OK stop, внешний=%d\n", *((unsigned char *)(uintptr_t)mgr + 0x2C60));
     } else if (!strcmp(cmd, "listen")) {
-        static const unsigned char ADD_SIG[16] = {0x40,0x55,0x53,0x41,0x55,0x41,0x56,0x48,0x8d,0x6c,0x24,0xc1,0x48,0x81,0xec,0xb8};
-        static const unsigned char GET_SIG[16] = {0x48,0x83,0xec,0x28,0x80,0x3d,0x8e,0x4a,0x10,0x04,0x00,0x75,0x7b,0x65,0x48,0x8b};
-        unsigned char *fa = base + 0x102C360, *fg = base + 0x1034AB0;
-        if (!ext_rvOK(fa, 16) || memcmp(fa, ADD_SIG, 16) || !ext_rvOK(fg, 16) || memcmp(fg, GET_SIG, 16)) { fprintf(out, "ERR не та версия игры (listen)\n"); fclose(out); return 0; }
+        unsigned char *fa = RA(R_AK_ADDLISTENER), *fg = RA(R_AK_DEVICE);
+        if (!fa || !fg) { fprintf(out, "ERR не та версия игры (listen)\n"); fclose(out); return 0; }
         typedef void *(*G0)(void);
         typedef void (*A2)(void *, void *);
         void *dev = ((G0)fg)();
@@ -962,10 +1255,8 @@ __declspec(dllexport) int ln2_ext(void *L)
         ((A2)fa)(dev, (void *)(uintptr_t)mgr);   /* mgr = адрес AkComponent */
         fprintf(out, "OK listen\n");
     } else if (!strcmp(cmd, "spatial")) {
-        static const unsigned char GET_SIG[16] = {0x48,0x83,0xec,0x28,0x80,0x3d,0x8e,0x4a,0x10,0x04,0x00,0x75,0x7b,0x65,0x48,0x8b};
-        static const unsigned char REG_SIG[16] = {0x40,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0xd9,0xe8,0xf2,0x7e,0x67,0xfd,0x48,0x8b};
-        unsigned char *fg = base + 0x1034AB0, *fr = base + 0x363E1B0;
-        if (!ext_rvOK(fg, 16) || memcmp(fg, GET_SIG, 16) || !ext_rvOK(fr, 16) || memcmp(fr, REG_SIG, 16)) { fprintf(out, "ERR не та версия игры (spatial)\n"); fclose(out); return 0; }
+        unsigned char *fg = RA(R_AK_DEVICE), *fr = RA(R_AK_SPATIALREG);
+        if (!fg || !fr) { fprintf(out, "ERR не та версия игры (spatial)\n"); fclose(out); return 0; }
         typedef void *(*G0)(void);
         typedef int (*R1)(void *);
         unsigned char *dev = (unsigned char *)((G0)fg)();
@@ -975,10 +1266,8 @@ __declspec(dllexport) int ln2_ext(void *L)
         if (old != (void *)(uintptr_t)mgr) { *slot = (void *)(uintptr_t)mgr; ((R1)fr)((void *)(uintptr_t)mgr); fprintf(out, "OK spatial было %llx, стало %llx\n", (unsigned long long)(uintptr_t)old, mgr); }
         else fprintf(out, "OK spatial уже %llx\n", mgr);
     } else if (!strcmp(cmd, "track")) {
-        static const unsigned char GET_SIG[16] = {0x48,0x83,0xec,0x28,0x80,0x3d,0x8e,0x4a,0x10,0x04,0x00,0x75,0x7b,0x65,0x48,0x8b};
-        static const unsigned char SET_SIG[16] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48};
-        unsigned char *fg = base + 0x1034AB0, *fs = base + 0x1040760;
-        if (!ext_rvOK(fg, 16) || memcmp(fg, GET_SIG, 16) || !ext_rvOK(fs, 16) || memcmp(fs, SET_SIG, 16)) { fprintf(out, "ERR не та версия игры (track)\n"); fclose(out); return 0; }
+        unsigned char *fg = RA(R_AK_DEVICE), *fs = RA(R_AK_SETTRACK);
+        if (!fg || !fs) { fprintf(out, "ERR не та версия игры (track)\n"); fclose(out); return 0; }
         typedef void *(*G0)(void);
         typedef void (*S2)(void *, void *);
         void *dev = ((G0)fg)();
@@ -991,11 +1280,8 @@ __declspec(dllexport) int ln2_ext(void *L)
            (unless device+0x470) tells the ambience/state system (exe+0xDE91A0 on device+0x68). Mono's volume is given by Lua
            (AkComponent:GetCurrentAudioVolume) — after a checkpoint restart the game kept the clone's volume (AV_Attic) and
            Mono's sounds in the shed stayed muffled. Here `mgr` is the volume (0 = outside). */
-        static const unsigned char GET_SIG[16] = {0x48,0x83,0xec,0x28,0x80,0x3d,0x8e,0x4a,0x10,0x04,0x00,0x75,0x7b,0x65,0x48,0x8b};
-        static const unsigned char ACT_SIG[32] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48,
-                                                  0x8b,0xf2,0x48,0x8b,0xf9,0x45,0x84,0xc0,0x75,0x11,0x48,0x81,0xc1,0xf0,0x03,0x00};
-        unsigned char *fg = base + 0x1034AB0, *fa = base + 0x104A240;
-        if (!ext_rvOK(fg, 16) || memcmp(fg, GET_SIG, 16) || !ext_rvOK(fa, 32) || memcmp(fa, ACT_SIG, 32)) { fprintf(out, "ERR не та версия игры (active)\n"); fclose(out); return 0; }
+        unsigned char *fg = RA(R_AK_DEVICE), *fa = RA(R_AK_SETVOLUME);
+        if (!fg || !fa) { fprintf(out, "ERR не та версия игры (active)\n"); fclose(out); return 0; }
         typedef void *(*G0)(void);
         typedef void (*A3)(void *, void *, unsigned long long);
         void *dev = ((G0)fg)();
@@ -1039,12 +1325,10 @@ __declspec(dllexport) int ln2_order(void *L)
         o[0x28] = (unsigned char)b;
         fprintf(out, "OK %u->%u\n", was, (unsigned)b);
     } else if (!strcmp(cmd, "queue")) {
-        static const unsigned char Q_SIG[32] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,
-                                                0x48,0x83,0xec,0x30,0x48,0x8b,0xe9,0x48,0x8b,0xf2,0xb9,0x30,0x00,0x00,0x00,0xe8};
-        unsigned char *fq = base + 0x1143800;
+        unsigned char *fq = RA(R_ORDER_GIVE);
         void *pawn = (void *)(uintptr_t)a, *ord = (void *)(uintptr_t)b;
         if (n < 3 || !ext_rvOK(pawn, 0x300) || !ext_rvOK(ord, 0x30) || ((unsigned char *)ord)[0x28] > 5) { fprintf(out, "ERR пешка/приказ\n"); fclose(out); return 0; }
-        if (!ext_rvOK(fq, 32) || memcmp(fq, Q_SIG, 32)) { fprintf(out, "ERR не та версия игры (queue)\n"); fclose(out); return 0; }
+        if (!fq) { fprintf(out, "ERR не та версия игры (queue)\n"); fclose(out); return 0; }
         typedef void (*Q2)(void *, void *);
         ((Q2)fq)(pawn, ord);
         fprintf(out, "OK queue %u\n", (unsigned)((unsigned char *)ord)[0x28]);
@@ -1053,14 +1337,12 @@ __declspec(dllexport) int ln2_order(void *L)
            +8). Так же, как игра корнит LatentAIOrderHolder в exe+0x1146EBE: индекс obj+0xC, NumElements exe+0x527003C,
            таблица кусков exe+0x5270028, кусок = индекс>>16, элемент = (индекс&0xFFFF)*24. Нужно, чтобы прерванный у ИИ
            приказ (на него больше никто не ссылается) не собрал сборщик мусора, пока игрок 2 бежит к точке. */
-        static const unsigned char R_SIG[16] = {0x8b,0x40,0x0c,0x3b,0x05,0x75,0x91,0x12,0x04,0x7d,0x2a,0x99,0x0f,0xb7,0xd2,0x03};
-        unsigned char *fr = base + 0x1146EBE;
-        unsigned char *o = (unsigned char *)(uintptr_t)a;
+                unsigned char *o = (unsigned char *)(uintptr_t)a;
         if (n < 3 || b > 1 || !ext_rvOK(o, 0x30)) { fprintf(out, "ERR объект\n"); fclose(out); return 0; }
-        if (!ext_rvOK(fr, 16) || memcmp(fr, R_SIG, 16)) { fprintf(out, "ERR не та версия игры (root)\n"); fclose(out); return 0; }
+        if (!RA(R_GUOBJ_NUM)) { fprintf(out, "ERR не та версия игры (root)\n"); fclose(out); return 0; }
         int idx = *(int *)(o + 0xC);
-        int num = *(int *)(base + 0x527003C);
-        unsigned char **chunks = *(unsigned char ***)(base + 0x5270028);
+        int num = *(int *)(RA(R_GUOBJ_NUM));
+        unsigned char **chunks = *(unsigned char ***)(RA(R_GUOBJ_CHUNKS));
         if (idx < 0 || idx >= num || !ext_rvOK(chunks, sizeof(void *) * ((idx >> 16) + 1))) { fprintf(out, "ERR индекс\n"); fclose(out); return 0; }
         unsigned char *item = chunks[idx >> 16];
         if (!ext_rvOK(item, (size_t)((idx & 0xFFFF) + 1) * 24)) { fprintf(out, "ERR кусок\n"); fclose(out); return 0; }
@@ -1075,9 +1357,7 @@ __declspec(dllexport) int ln2_order(void *L)
            «alive <obj> <idx>» — жив ли объект, НЕ читая его память: элемент idx таблицы объектов указывает на obj и
            нет флагов PendingKill (бит 29) / Unreachable (бит 28). Так Lua не зовёт методы на освобождённой памяти
            (падение v7.16: ProcessEvent на объекте с мусорной таблицей функций). */
-        static const unsigned char A_SIG[16] = {0x8b,0x40,0x0c,0x3b,0x05,0x75,0x91,0x12,0x04,0x7d,0x2a,0x99,0x0f,0xb7,0xd2,0x03};
-        unsigned char *fr = base + 0x1146EBE;
-        if (!ext_rvOK(fr, 16) || memcmp(fr, A_SIG, 16)) { fprintf(out, "ERR не та версия игры (alive)\n"); fclose(out); return 0; }
+                if (!RA(R_GUOBJ_NUM)) { fprintf(out, "ERR не та версия игры (alive)\n"); fclose(out); return 0; }
         long long idx;
         if (!strcmp(cmd, "idx")) {
             unsigned char *o = (unsigned char *)(uintptr_t)a;
@@ -1087,8 +1367,8 @@ __declspec(dllexport) int ln2_order(void *L)
             if (n < 3) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
             idx = (long long)b;
         }
-        int num = *(int *)(base + 0x527003C);
-        unsigned char **chunks = *(unsigned char ***)(base + 0x5270028);
+        int num = *(int *)(RA(R_GUOBJ_NUM));
+        unsigned char **chunks = *(unsigned char ***)(RA(R_GUOBJ_CHUNKS));
         if (idx < 0 || idx >= num || !ext_rvOK(chunks, sizeof(void *) * (size_t)((idx >> 16) + 1))) { fprintf(out, "NO индекс\n"); fclose(out); return 0; }
         unsigned char *item = chunks[idx >> 16];
         if (!ext_rvOK(item, (size_t)((idx & 0xFFFF) + 1) * 24)) { fprintf(out, "NO кусок\n"); fclose(out); return 0; }
@@ -1132,8 +1412,8 @@ static unsigned char audv_orig[2][5];
 static int audv_hooked = 0;
 static long long audv_hits = 0, audv_toB = 0;
 #define NS 2
-static const uint32_t SITE[NS] = {0x104AC20, 0x104A2BF};
-static const uint32_t TARGET[NS] = {0x169FAC0, 0x1034AB0};
+static const int SITE[NS] = {R_AUD_SITE1, R_AUD_SITE2};
+static const int TARGET[NS] = {R_WEAKGET, R_AK_DEVICE};
 static const uint32_t VOLOFF[1] = {0x474};
 typedef void *(*DevGetFn)(void);
 static DevGetFn audv_dev = 0;
@@ -1210,16 +1490,16 @@ __declspec(dllexport) int ln2_aud(void *L)
     if (n >= 1 && !strcmp(cmd, "U")) { unsigned long long a; while (un < 512 && fscanf(rq, "%llx", &a) == 1) ulist[un++] = a; }
     fclose(rq);
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    audv_get = (WeakGetFn)(base + 0x169FAC0);
-    audv_dev = (DevGetFn)(base + 0x1034AB0);
+    audv_get = (WeakGetFn)(RA(R_WEAKGET));
+    audv_dev = (DevGetFn)(RA(R_AK_DEVICE));
     if (n >= 1 && !strcmp(cmd, "hook")) {
         if (audv_hooked) { fprintf(out, "OK уже\n"); fclose(out); return 0; }
-        static const unsigned char GET_SIG[16] = {0x44,0x8b,0x41,0x04,0x45,0x85,0xc0,0x74,0x4e,0x8b,0x01,0x85,0xc0,0x78,0x48,0x3b};
-        if (memcmp(base + 0x169FAC0, GET_SIG, 16)) { fprintf(out, "ERR не та версия игры (get)\n"); fclose(out); return 0; }
+        if (!RA(R_WEAKGET)) { fprintf(out, "ERR не та версия игры (get)\n"); fclose(out); return 0; }
         for (int i = 0; i < NS; i++) {
-            unsigned char *at = base + SITE[i];
+            unsigned char *at = RA(SITE[i]);
+            if (!at || !RA(TARGET[i])) { fprintf(out, "ERR не та версия игры (место %d)\n", i); fclose(out); return 0; }
             int32_t rel = *(int32_t *)(at + 1);
-            if (at[0] != 0xE8 || at + 5 + rel != base + TARGET[i]) { fprintf(out, "ERR не та версия игры (место %d)\n", i); fclose(out); return 0; }
+            if (at[0] != 0xE8 || at + 5 + rel != RA(TARGET[i])) { fprintf(out, "ERR не та версия игры (место %d)\n", i); fclose(out); return 0; }
         }
         if (!audv_tramp) audv_tramp = alloc_near(base);
         if (!audv_tramp) { fprintf(out, "ERR нет памяти рядом с игрой\n"); fclose(out); return 0; }
@@ -1230,20 +1510,20 @@ __declspec(dllexport) int ln2_aud(void *L)
         }
         FlushInstructionCache(GetCurrentProcess(), audv_tramp, 64);
         for (int i = 0; i < NS; i++) {
-            unsigned char *at = base + SITE[i];
+            unsigned char *at = RA(SITE[i]);
             int64_t rel = (int64_t)((audv_tramp + i * 16) - (at + 5));
             if (rel > 0x7fffffffLL || rel < -0x80000000LL) { fprintf(out, "ERR далеко\n"); fclose(out); return 0; }
             memcpy(audv_orig[i], at, 5);
         }
         for (int i = 0; i < NS; i++) {
-            unsigned char *at = base + SITE[i];
+            unsigned char *at = RA(SITE[i]);
             unsigned char nb[5]; nb[0] = 0xE8; *(int32_t *)(nb + 1) = (int32_t)((audv_tramp + i * 16) - (at + 5));
             if (!patch5(at, nb)) { fprintf(out, "ERR защита памяти\n"); fclose(out); return 0; }
         }
         audv_hooked = 1;
         fprintf(out, "OK hook\n");
     } else if (n >= 1 && !strcmp(cmd, "unhook")) {
-        if (audv_hooked) for (int i = 0; i < NS; i++) patch5(base + SITE[i], audv_orig[i]);
+        if (audv_hooked) for (int i = 0; i < NS; i++) patch5(RA(SITE[i]), audv_orig[i]);
         audv_hooked = 0; audv_on = 0;
         fprintf(out, "OK unhook\n");
     } else if (n >= 3 && !strcmp(cmd, "b")) {
@@ -1260,18 +1540,16 @@ __declspec(dllexport) int ln2_aud(void *L)
            «r» (цикл 0x104C3F0) уронил игру: в конце он зовёт то же для device+0x3A8 без проверки — там было пусто
            (дамп 19:10:45: чтение 0x2F0 в 0x104ABA3, rcx = 0) */
         typedef void (*MuteFn)(void *comp, char flag);
-        static const unsigned char MSIG[8] = {0x88,0x54,0x24,0x10,0x55,0x41,0x56,0x48};
         unsigned char *c = (unsigned char *)(uintptr_t)b;
-        if (memcmp(base + 0x104AB90, MSIG, 8)) fprintf(out, "ERR не та версия игры (источник)\n");
+        if (!RA(R_AUD_MUTE)) fprintf(out, "ERR не та версия игры (источник)\n");
         else if (!c || !readable(c, 0x480)) fprintf(out, "ERR нет источника\n");
-        else { ((MuteFn)(base + 0x104AB90))(c, 1); fprintf(out, "OK u hits %lld toB %lld own %lld\n", audv_hits, audv_toB, audv_own); }
+        else { ((MuteFn)(RA(R_AUD_MUTE)))(c, 1); fprintf(out, "OK u hits %lld toB %lld own %lld\n", audv_hits, audv_toB, audv_own); }
     } else if (n >= 1 && !strcmp(cmd, "U")) {
         typedef void (*MuteFn)(void *comp, char flag);
-        static const unsigned char MSIG2[8] = {0x88,0x54,0x24,0x10,0x55,0x41,0x56,0x48};
-        if (memcmp(base + 0x104AB90, MSIG2, 8)) fprintf(out, "ERR не та версия игры (источник)\n");
+        if (!RA(R_AUD_MUTE)) fprintf(out, "ERR не та версия игры (источник)\n");
         else {
             int done = 0;
-            for (int i = 0; i < un; i++) { unsigned char *c = (unsigned char *)(uintptr_t)ulist[i]; if (c && readable(c, 0x480)) { ((MuteFn)(base + 0x104AB90))(c, 1); done++; } }
+            for (int i = 0; i < un; i++) { unsigned char *c = (unsigned char *)(uintptr_t)ulist[i]; if (c && readable(c, 0x480)) { ((MuteFn)(RA(R_AUD_MUTE)))(c, 1); done++; } }
             fprintf(out, "OK U %d/%d hits %lld toB %lld own %lld\n", done, un, audv_hits, audv_toB, audv_own);
         }
     } else if (n >= 1 && !strcmp(cmd, "r")) {
@@ -1279,11 +1557,10 @@ __declspec(dllexport) int ln2_aud(void *L)
            обходит зарегистрированные источники (device+0x408) и зовёт exe+0x104AB90 для каждого. Нужно, когда меняется
            зона героя 2: игра пересчитывает источник только при его переходе между зонами или при смене активной зоны */
         typedef void (*RefreshFn)(void *dev, char flag);
-        static const unsigned char RSIG[8] = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74};
         void *dev = audv_dev ? audv_dev() : 0;
-        if (memcmp(base + 0x104C3F0, RSIG, 8)) fprintf(out, "ERR не та версия игры (пересчёт)\n");
+        if (!RA(R_AUD_REFRESH)) fprintf(out, "ERR не та версия игры (пересчёт)\n");
         else if (!dev) fprintf(out, "ERR нет звукового устройства\n");
-        else { ((RefreshFn)(base + 0x104C3F0))(dev, 1); fprintf(out, "OK r hits %lld toB %lld own %lld\n", audv_hits, audv_toB, audv_own); }
+        else { ((RefreshFn)(RA(R_AUD_REFRESH)))(dev, 1); fprintf(out, "OK r hits %lld toB %lld own %lld\n", audv_hits, audv_toB, audv_own); }
     } else if (n >= 1 && !strcmp(cmd, "s")) {
         fprintf(out, "OK s on %d C %p B %p own %d/%lld e0 %lld other %lld hits %lld toB %lld\n", audv_on, (void *)audv_C, audv_B, audv_nown, audv_own, audv_e0, audv_other, audv_hits, audv_toB);
         int m = audv_lastn < 8 ? audv_lastn : 8;
@@ -1353,10 +1630,10 @@ __declspec(dllexport) int ln2_stream(void *L)
         if (str_hooked) { fprintf(out, "OK уже\n"); fclose(out); return 0; }
         static const unsigned char SIG_A[20] = {0x48,0x8b,0x4f,0x40,0x48,0x8b,0xd0,0xe8,0x52,0x63,0x00,0x00,0x48,0x8b,0x4f,0x30,0x33,0xd2,0xe8,0xc7};
         static const unsigned char SIG_B[16] = {0x48,0x8b,0x4f,0x30,0x33,0xd2,0x48,0x8b,0x01,0xff,0x90,0x78,0x02,0x00,0x00,0x48};
-        unsigned char *a = base + 0x1291884, *b = base + 0x1291952;
-        if (memcmp(a - 18, SIG_A, 20) || a + 5 + *(int32_t *)(a + 1) != base + 0x2BADE50) { fprintf(out, "ERR не та версия игры (спрятать)\n"); fclose(out); return 0; }
+        unsigned char *a = RA(R_LVL_SITE_HIDE), *b = RA(R_LVL_SITE_UNLOAD);
+        if (!a || !b || memcmp(a - 18, SIG_A, 8) || memcmp(a - 10, SIG_A + 12, 8) || a + 5 + *(int32_t *)(a + 1) != RA(R_LVL_SETVIS)) { fprintf(out, "ERR не та версия игры (спрятать)\n"); fclose(out); return 0; }
         if (memcmp(b - 9, SIG_B, 16)) { fprintf(out, "ERR не та версия игры (выгрузить)\n"); fclose(out); return 0; }
-        str_realVis = base + 0x2BADE50;
+        str_realVis = RA(R_LVL_SETVIS);
         if (!str_tramp) str_tramp = alloc_near(base);
         if (!str_tramp) { fprintf(out, "ERR нет памяти рядом с игрой\n"); fclose(out); return 0; }
         void *stubs[2] = {(void *)str_stubA, (void *)str_stubB};
@@ -1383,7 +1660,7 @@ __declspec(dllexport) int ln2_stream(void *L)
         fclose(rq);
         str_n = 0;
         if (str_hooked) {
-            unsigned char *a = base + 0x1291884, *b = base + 0x1291952; DWORD old;
+            unsigned char *a = RA(R_LVL_SITE_HIDE), *b = RA(R_LVL_SITE_UNLOAD); DWORD old;
             patch5(a, str_origA);
             if (VirtualProtect(b, 6, PAGE_EXECUTE_READWRITE, &old)) { memcpy(b, str_origB, 6); VirtualProtect(b, 6, old, &old); FlushInstructionCache(GetCurrentProcess(), b, 6); }
         }
@@ -1408,8 +1685,8 @@ static int pe_alive(unsigned char *base, unsigned char *o)
 {
     if (!ext_rvOK(o, 0x10)) return 0;
     int idx = *(int *)(o + 0xC);
-    int num = *(int *)(base + 0x527003C);
-    unsigned char **chunks = *(unsigned char ***)(base + 0x5270028);
+    int num = *(int *)(RA(R_GUOBJ_NUM));
+    unsigned char **chunks = *(unsigned char ***)(RA(R_GUOBJ_CHUNKS));
     if (idx < 0 || idx >= num || !ext_rvOK(chunks, sizeof(void *) * (size_t)((idx >> 16) + 1))) return 0;
     unsigned char *item = chunks[idx >> 16];
     if (!ext_rvOK(item, (size_t)((idx & 0xFFFF) + 1) * 24)) return 0;
@@ -1427,8 +1704,7 @@ __declspec(dllexport) int ln2_pe(void *L)
     FILE *rq = fopen(PE_REQ, "r");
     if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    static const unsigned char A_SIG[16] = {0x8b,0x40,0x0c,0x3b,0x05,0x75,0x91,0x12,0x04,0x7d,0x2a,0x99,0x0f,0xb7,0xd2,0x03};
-    if (!ext_rvOK(base + 0x1146EBE, 16) || memcmp(base + 0x1146EBE, A_SIG, 16)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); fclose(rq); return 0; }
+    if (!RA(R_GUOBJ_NUM)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); fclose(rq); return 0; }
     IMAGE_DOS_HEADER *dh = (IMAGE_DOS_HEADER *)base;
     IMAGE_NT_HEADERS *nh = (IMAGE_NT_HEADERS *)(base + dh->e_lfanew);
     unsigned char *lo = base, *hi = base + nh->OptionalHeader.SizeOfImage;
@@ -1478,8 +1754,8 @@ static PE_FN ch_pe(unsigned char *base, unsigned char *obj)
 }
 static int ch_idx_alive(unsigned char *base, int idx)
 {
-    int num = *(int *)(base + 0x527003C);
-    unsigned char **chunks = *(unsigned char ***)(base + 0x5270028);
+    int num = *(int *)(RA(R_GUOBJ_NUM));
+    unsigned char **chunks = *(unsigned char ***)(RA(R_GUOBJ_CHUNKS));
     if (idx <= 0 || idx >= num || !ext_rvOK(chunks, sizeof(void *) * (size_t)((idx >> 16) + 1))) return 0;
     unsigned char *item = chunks[idx >> 16];
     if (!ext_rvOK(item, (size_t)((idx & 0xFFFF) + 1) * 24)) return 0;
@@ -1496,8 +1772,7 @@ __declspec(dllexport) int ln2_chalk(void *L)
     FILE *rq = fopen(CH_REQ, "r");
     if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    static const unsigned char A_SIG[16] = {0x8b,0x40,0x0c,0x3b,0x05,0x75,0x91,0x12,0x04,0x7d,0x2a,0x99,0x0f,0xb7,0xd2,0x03};
-    if (!ext_rvOK(base + 0x1146EBE, 16) || memcmp(base + 0x1146EBE, A_SIG, 16)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); fclose(rq); return 0; }
+    if (!RA(R_GUOBJ_NUM)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); fclose(rq); return 0; }
     char line[512];
     while (fgets(line, sizeof line, rq)) {
         char cmd[16] = {0}; unsigned long long a[8] = {0};
@@ -1571,15 +1846,13 @@ __declspec(dllexport) int ln2_retarget(void *L)
     int n = fscanf(rq, "%llx %d", &a, &idx); fclose(rq);
     if (n != 2 || !a) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    static const unsigned char S1[16] = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x6c,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x57};
-    static const unsigned char S2[16] = {0x4c,0x8b,0xdc,0x41,0x56,0x48,0x83,0xec,0x70,0x83,0xb9,0xd0,0x00,0x00,0x00,0x00};
-    if (!readable(base + 0x110B8C0, 16) || memcmp(base + 0x110B8C0, S1, 16) || !readable(base + 0x11137A0, 16) || memcmp(base + 0x11137A0, S2, 16)) {
+    if (!readable(RA(R_TA_DROP), 16) || !RA(R_TA_DROP) || !readable(RA(R_TA_CHOOSE), 16) || !RA(R_TA_CHOOSE)) {
         fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0;
     }
     void *ta = (void *)(uintptr_t)a;
     if (!readable(ta, 0x100) || *(int *)((char *)ta + 0xC) != idx || (g_uoaOk && !uoAlive(ta, idx))) { fprintf(out, "ERR анализатор не жив\n"); fclose(out); return 0; }
-    ((TaFn)(base + 0x110B8C0))(ta);
-    ((TaFn)(base + 0x11137A0))(ta);
+    ((TaFn)(RA(R_TA_DROP)))(ta);
+    ((TaFn)(RA(R_TA_CHOOSE)))(ta);
     fprintf(out, "OK\n"); fclose(out);
     return 0;
 }
@@ -1622,11 +1895,7 @@ __declspec(dllexport) int ln2_addcand(void *L)
     int n = fscanf(rq, "%llx %d %llx %d %d %d", &ta_, &tai, &pa_, &pai, &six, &add); fclose(rq);
     if (n != 6) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    static const unsigned char SC[16] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48};
-    static const unsigned char SI[16] = {0x40,0x53,0x56,0x41,0x56,0x41,0x57,0x48,0x83,0xec,0x48,0x48,0x8b,0x5a,0x08,0x48};
-    static const unsigned char ST[16] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
-    static const unsigned char SV[16] = {0x40,0x53,0x48,0x83,0xec,0x20,0x80,0x79,0x28,0x00,0x48,0x8b,0xd9,0x74,0x25,0x48};
-    if (memcmp(base + 0x10FB2C0, SC, 16) || memcmp(base + 0x110EBF0, SI, 16) || memcmp(base + 0x110AC70, ST, 16) || memcmp(base + 0x110A580, SV, 16)) {
+    if (!RA(R_TA_CANDCHECK) || !RA(R_TA_IDENTIFIED) || !RA(R_TA_TARGETABLE) || !RA(R_PR_VISIBLE)) {
         fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0;
     }
     unsigned char *ta = (unsigned char *)(uintptr_t)ta_, *pa = (unsigned char *)(uintptr_t)pa_;
@@ -1643,17 +1912,17 @@ __declspec(dllexport) int ln2_addcand(void *L)
         unsigned chars2 = comp && readable((char *)comp + 0xB4, 4) ? *(unsigned *)((char *)comp + 0xB4) : 0xFFFFFFFF;
         int ptype = comp && readable((char *)comp + 0xC0, 1) ? *((unsigned char *)comp + 0xC0) : -1;
         unsigned types = *(unsigned *)(ta + 0x78), filt = *(unsigned *)(ta + 0x80); int pawns = *(int *)(ta + 0x7C);
-        int vis = ((VisFn)(base + 0x110A580))(rec) ? 1 : 0;
-        int tg = (obj && comp) ? (((TgtFn)(base + 0x110AC70))(ta, comp, obj) ? 1 : 0) : -1;
+        int vis = ((VisFn)(RA(R_PR_VISIBLE)))(rec) ? 1 : 0;
+        int tg = (obj && comp) ? (((TgtFn)(RA(R_TA_TARGETABLE)))(ta, comp, obj) ? 1 : 0) : -1;
         (*(int *)(ctl + 8))++;                               /* our copy for CandidateCheck (it releases it) */
         unsigned char sp[16]; memcpy(sp, arr + i * 16, 16);
-        int cc = ((CandFn)(base + 0x10FB2C0))(ta, sp) ? 1 : 0;
+        int cc = ((CandFn)(RA(R_TA_CANDCHECK)))(ta, sp) ? 1 : 0;
         int ncand0 = 0; rd32(ta + 0xD0, &ncand0);
         int added = 0;
         if (add && cc) {
             int have = 0; unsigned char *ca = (unsigned char *)rdp(ta, 0xC8);
             for (int k = 0; ca && k < ncand0 && k < 64; k++) { unsigned char *cr = *(unsigned char **)(ca + k * 16); if (cr == rec) have = 1; }
-            if (!have) { (*(int *)(ctl + 8))++; memcpy(sp, arr + i * 16, 16); ((IdFn)(base + 0x110EBF0))(ta, sp); added = 1; }
+            if (!have) { (*(int *)(ctl + 8))++; memcpy(sp, arr + i * 16, 16); ((IdFn)(RA(R_TA_IDENTIFIED)))(ta, sp); added = 1; }
         }
         int ncand1 = 0; rd32(ta + 0xD0, &ncand1);
         fprintf(out, "OK запись: осв %.2f опозн %d объект %s комп %s | признаки %u (+B4 %u) тип %d | цель: типы %u маска %d фильтр %u | видна %d можно_целить %d проверка_кандидата %d | кандидатов %d->%d %s\n",
@@ -1763,7 +2032,7 @@ static void ahLog(const char *why, double em, double ec, void *pick, void *mono)
 static void *ahPick(void)
 {
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    void *mono = ((GetPawnFn)(base + 0x1259750))();
+    void *mono = ((GetPawnFn)(RA(R_GETPLAYERPAWN)))();
     g_ahCalls++;
     if (!mono || !g_clone || !g_lvlEnemy || !g_uoaOk) { ahLog(!g_clone ? "нет Шестой" : (!g_lvlEnemy ? "нет врага уровня" : "нет таблицы"), -1, -1, mono, mono); return mono; }
     if (!uoAlive(g_lvlEnemy, g_lvlEnemyIdx) || !uoAlive(g_clone, g_cloneIdx)) { ahLog(!uoAlive(g_clone, g_cloneIdx) ? "Шестая не жива (устарела)" : "враг уровня устарел", -1, -1, mono, mono); return mono; }
@@ -1784,9 +2053,9 @@ __declspec(dllexport) int ln2_autohit(void *L)
     (void)L;
     FILE *out = fopen("ue4ss/Mods/LN2Couch/native/ah_out.txt", "w"); if (!out) return 0;
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    unsigned char *site = base + 0x1171056;
+    unsigned char *site = RA(R_AUTOHIT_SITE);
     if (g_ahStub) { fprintf(out, "OK уже стоит; вызовов %lld, Шестой %lld\n", g_ahCalls, g_ahSix); fclose(out); return 0; }
-    if (!readable(site, 5) || site[0] != 0xE8 || site + 5 + *(int *)(site + 1) != base + 0x1259750) { fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0; }
+    if (!readable(site, 5) || site[0] != 0xE8 || site + 5 + *(int *)(site + 1) != RA(R_GETPLAYERPAWN)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0; }
     /* stub within ±2 GB of the call site: mov rax, imm64; jmp rax */
     unsigned char *stub = 0;
     for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub; a -= 0x10000)
@@ -1823,10 +2092,7 @@ __declspec(dllexport) int ln2_chalk_target(void *L)
     unsigned long long b_ = 0; int bi = -1; int n = fscanf(rq, "%llx %d", &b_, &bi); fclose(rq);
     if (n != 2) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    static const unsigned char S1[16] = {0x48,0x8b,0xc4,0x48,0x89,0x58,0x08,0x48,0x89,0x68,0x18,0x48,0x89,0x70,0x20,0x57};
-    static const unsigned char S2[16] = {0x48,0x8b,0xc4,0x48,0x89,0x58,0x08,0x48,0x89,0x68,0x10,0x48,0x89,0x70,0x20,0x57};
-    static const unsigned char S3[16] = {0x48,0x8b,0xc4,0x48,0x89,0x58,0x18,0x48,0x89,0x68,0x20,0x56,0x48,0x81,0xec,0xe0};
-    if (memcmp(base + 0x10E3650, S1, 16) || memcmp(base + 0x10E39A0, S2, 16) || memcmp(base + 0x10E32C0, S3, 16)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0; }
+    if (!RA(R_CH_RDBOOL) || !RA(R_CH_RDOBJ) || !RA(R_CH_RDFLOAT)) { fprintf(out, "ERR не та версия игры\n"); fclose(out); return 0; }
     /* v8.75: the AI chalkboard (what patterns read) is the BRAIN's: the target analyzer's tick (exe+0x111F4E0) writes
        /AI/Actor Target every tick into *(*(brain+0xE8)+0x28), brain = analyzer+0x38. v8.74 read the pawn's own
        chalkboard (pawn+0x500) — no such keys there (all "?"). Guards: brain class name has "Brain", wrapper — "Chalkboard" */
@@ -1843,9 +2109,9 @@ __declspec(dllexport) int ln2_chalk_target(void *L)
     void *chalk = rdp(wr, 0x28);
     if (!chalk || !readable(chalk, 0x200)) { fprintf(out, "ERR нет доски\n"); fclose(out); return 0; }
     unsigned char bo[64] = {0}, oo[0x100] = {0}, fo[64] = {0};
-    ((ChRd)(base + 0x10E3650))(chalk, bo, base + 0x5148a10);
-    ((ChRd)(base + 0x10E39A0))(chalk, oo, base + 0x5148a40);
-    ((ChRd)(base + 0x10E32C0))(chalk, fo, base + 0x5148ad0);
+    ((ChRd)(RA(R_CH_RDBOOL)))(chalk, bo, RA(R_KEY_HASTARGET));
+    ((ChRd)(RA(R_CH_RDOBJ)))(chalk, oo, RA(R_KEY_ACTORTARGET));
+    ((ChRd)(RA(R_CH_RDFLOAT)))(chalk, fo, RA(R_KEY_TARGETDIST));
     void *obj = oo[0x20] ? *(void **)oo : 0;
     char nb[96];
     fprintf(out, "есть цель %s | цель %s | расстояние %s%.0f\n",
@@ -1871,7 +2137,7 @@ static void *ppPickCore(void *mono);
 static void *ppPick(void *ov)
 {
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    return ppPickCore(((OvPawnFn)(base + 0x125A930))(ov));
+    return ppPickCore(((OvPawnFn)(RA(R_OV_PAWN)))(ov));
 }
 /* v8.81: the hunter's aim pattern (exe+0x112C240) aims AimAtActor at exe+0x125AAC0(Overseer) = *(Overseer+0xE8) — a
    second "player" getter. Found by the v8.80 shot detour: Shoot called from exe+0x1129519 (lambda of that pattern) */
@@ -1881,8 +2147,8 @@ static void *ppPick2(void *ov)
        site (0x112C251, AimAtActor + AimAction target — both take any actor): if the nearer hero is Six, give her pawn;
        otherwise the game's own answer. The other two callers of 0x125AAC0 stay untouched */
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
-    void *orig = ((OvPawnFn)(base + 0x125AAC0))(ov);
-    void *m = ((OvPawnFn)(base + 0x125A930))(ov);
+    void *orig = ((OvPawnFn)(RA(R_OV_PAWN2)))(ov);
+    void *m = ((OvPawnFn)(RA(R_OV_PAWN)))(ov);
     void *p = ppPickCore(m);
     return (p && p == g_clone && p != m) ? p : orig;
 }
@@ -1910,9 +2176,7 @@ __declspec(dllexport) int ln2_playerpick(void *L)
     unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
     /* v8.79: all native "player" lookups in the enemy-AI code (perception 0x10F…, analyzers, patterns up to 0x11D…) —
        v8.78's 4 pattern sites returned Six (ah_log) yet the aim still went to Mono (perception tracks "the player") */
-    static const unsigned int sites[] = { 0x117B3C6, 0x117B592, 0x117C6C3, 0x117CB16,
-        0x10F5446, 0x10F779C, 0x10F7BF5, 0x110F211, 0x11171EA, 0x113CBDC, 0x1148C3E, 0x11515C0, 0x11704F8, 0x1183F4E,
-        0x1199EF4, 0x11BDFD8, 0x11CB7C6 };
+    static const int sites[] = { R_PP_1, R_PP_2, R_PP_3, R_PP_4, R_PP_5, R_PP_6, R_PP_7, R_PP_8, R_PP_9, R_PP_10, R_PP_11, R_PP_12, R_PP_13, R_PP_14, R_PP_15, R_PP_16, R_PP_17 };
     if (!g_ppStub) {
         unsigned char *stub = 0;
         for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub; a -= 0x10000)
@@ -1923,20 +2187,20 @@ __declspec(dllexport) int ln2_playerpick(void *L)
     }
     int ok = 0;
     for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) {
-        unsigned char *site = base + sites[i];
-        if (!readable(site, 5) || site[0] != 0xE8) { fprintf(out, "%X не call\n", sites[i]); continue; }
+        unsigned char *site = RA(sites[i]);
+        if (!readable(site, 5) || site[0] != 0xE8) { fprintf(out, "%s не call\n", SIGS[sites[i]].name); continue; }
         unsigned char *tgt = site + 5 + *(int *)(site + 1);
         if (tgt == (unsigned char *)g_ppStub) { ok++; continue; }
-        if (tgt != base + 0x125A930) { fprintf(out, "%X не туда\n", sites[i]); continue; }
+        if (tgt != RA(R_OV_PAWN)) { fprintf(out, "%s не туда\n", SIGS[sites[i]].name); continue; }
         long long rel = (long long)((unsigned char *)g_ppStub - (site + 5));
-        if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { fprintf(out, "%X далеко\n", sites[i]); continue; }
+        if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { fprintf(out, "%s далеко\n", SIGS[sites[i]].name); continue; }
         DWORD old; if (!VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
         *(int *)(site + 1) = (int)rel; VirtualProtect(site + 1, 4, old, &old);
         FlushInstructionCache(GetCurrentProcess(), site, 5); ok++;
     }
     fprintf(out, "OK %d из %d", ok, (int)(sizeof sites / sizeof sites[0]));
     /* GetHeliosPlayerPawn() called natively in the AI code (0x1171056 is ln2_autohit's): same picker without argument */
-    static const unsigned int sites2[] = { 0x111D299, 0x111D2A3, 0x1149C5E };
+    static const int sites2[] = { R_GP_1, R_GP_2, R_GP_3 };
     static unsigned char *stub2 = 0;
     if (!stub2) {
         for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub2; a -= 0x10000)
@@ -1945,11 +2209,11 @@ __declspec(dllexport) int ln2_playerpick(void *L)
     }
     int ok2 = 0;
     for (unsigned i = 0; stub2 && i < sizeof sites2 / sizeof sites2[0]; i++) {
-        unsigned char *site = base + sites2[i];
+        unsigned char *site = RA(sites2[i]);
         if (!readable(site, 5) || site[0] != 0xE8) continue;
         unsigned char *tgt = site + 5 + *(int *)(site + 1);
         if (tgt == stub2) { ok2++; continue; }
-        if (tgt != base + 0x1259750) continue;
+        if (tgt != RA(R_GETPLAYERPAWN)) continue;
         long long rel = (long long)(stub2 - (site + 5));
         if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) continue;
         DWORD old; if (!VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
@@ -1957,7 +2221,7 @@ __declspec(dllexport) int ln2_playerpick(void *L)
         FlushInstructionCache(GetCurrentProcess(), site, 5); ok2++;
     }
     fprintf(out, "; GetHeliosPlayerPawn %d из %d", ok2, (int)(sizeof sites2 / sizeof sites2[0]));
-    static const unsigned int sites3[] = { 0x112C251 };
+    static const int sites3[] = { R_PP2_1 };
     static unsigned char *stub3 = 0;
     if (!stub3) {
         for (uintptr_t a = ((uintptr_t)base - 0x10000000) & ~(uintptr_t)0xFFFF; a > (uintptr_t)base - 0x70000000 && !stub3; a -= 0x10000)
@@ -1966,11 +2230,11 @@ __declspec(dllexport) int ln2_playerpick(void *L)
     }
     int ok3 = 0;
     for (unsigned i = 0; stub3 && i < sizeof sites3 / sizeof sites3[0]; i++) {
-        unsigned char *site = base + sites3[i];
+        unsigned char *site = RA(sites3[i]);
         if (!readable(site, 5) || site[0] != 0xE8) continue;
         unsigned char *tgt = site + 5 + *(int *)(site + 1);
         if (tgt == stub3) { ok3++; continue; }
-        if (tgt != base + 0x125AAC0) continue;
+        if (tgt != RA(R_OV_PAWN2)) continue;
         long long rel = (long long)(stub3 - (site + 5));
         if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) continue;
         DWORD old; if (!VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
@@ -2021,8 +2285,8 @@ __declspec(dllexport) int ln2_shoothook(void *L)
     static const unsigned char P2[19] = {0x4c,0x8b,0xdc,0x55,0x53,0x49,0x8d,0xab,0x98,0xfe,0xff,0xff,0x48,0x81,0xec,0x58,0x02,0x00,0x00};
     unsigned char *stub = (unsigned char *)VirtualAlloc(0, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     if (!stub) { fprintf(out, "ERR память\n"); fclose(out); return 0; }
-    int a = detour(base + 0x1205230, P1, 15, stub, &g_shRet, &g_shN);
-    int b = detour(base + 0x1205630, P2, 19, stub + 0x100, &g_ahRet, &g_ahN);
+    int a = detour(RA(R_FA_SHOOT), P1, 15, stub, &g_shRet, &g_shN);
+    int b = detour(RA(R_FA_SHOOTAH), P2, 19, stub + 0x100, &g_ahRet, &g_ahN);
     g_shStub = stub;
     fprintf(out, "OK Shoot %s, ShootAutoHit %s\n", a ? "поставлено" : "НЕТ", b ? "поставлено" : "НЕТ");
     fclose(out);
@@ -2092,7 +2356,7 @@ __declspec(dllexport) int ln2_aimhook(void *L)
         static const unsigned char PA[17] = {0xf2,0x0f,0x10,0x02,0x8b,0x42,0x08,0xc7,0x81,0x20,0x02,0x00,0x00,0xff,0xff,0xff,0xff};
         unsigned char *stub = (unsigned char *)VirtualAlloc(0, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
         if (!stub) { fprintf(out, "ERR память\n"); fclose(out); return 0; }
-        int a = detour(base + 0x11E1D00, PA, 17, stub, &g_aimRet, &g_aimN);
+        int a = detour(RA(R_FA_AIMAT), PA, 17, stub, &g_aimRet, &g_aimN);
         g_aimStub = stub;
         fprintf(out, "%s\n", a ? "OK поставлено" : "ERR не те байты");
     } else fprintf(out, "AimAt %llu, последний из exe+0x%llX\n", g_aimN, g_aimRet ? g_aimRet - (unsigned long long)(uintptr_t)base : 0);

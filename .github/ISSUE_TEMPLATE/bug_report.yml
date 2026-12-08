@@ -21,7 +21,7 @@ body:
     attributes:
       label: Logs / Логи
       description: |
-        Turn on "Logs (for debugging)" in the Co-op menu, reproduce the problem, then attach `ue4ss\UE4SS.log` and `ue4ss\Mods\LN2Couch\trail.txt`.
+        Turn on "Logs (for debugging)" in the Co-op menu, reproduce the problem, then attach `ue4ss\UE4SS.log` and `ue4ss\Mods\LN2Couch\trail.txt`. If `ue4ss\Mods\LN2Couch\compat_report.txt` exists, attach it too (it means your game build differs).
         After a crash also attach the newest `crash_*.dmp` from the `ue4ss` folder (zipped).
         Включите в меню «Кооператив» пункт «Журналы (для отладки)», повторите ошибку и приложите эти файлы; после вылета — ещё и самый новый `crash_*.dmp` из папки `ue4ss` (в архиве).
   - type: input

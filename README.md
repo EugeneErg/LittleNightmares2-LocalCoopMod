@@ -83,7 +83,7 @@ Settings are stored in `ue4ss\Mods\LN2Couch\coop_settings.txt`.
 
 ## How it works
 
-LN2Couch is a Lua mod running on [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS), with a small native helper (`ue4ss/Mods/LN2Couch/native/ln2couch42.dll`, source next to it). It does not change any game files.
+LN2Couch is a Lua mod running on [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS), with a small native helper (`ue4ss/Mods/LN2Couch/native/ln2couch44.dll`, source next to it). It does not change any game files.
 
 ```text
 Before:  Player 1 ─ PlayerController ─ Mono
@@ -107,9 +107,9 @@ After:   Player 1 ─ PlayerController 1 ─ Mono
 
 ## Compatibility
 
-Mod version: **v0.8.95 (alpha)**.
+Mod version: **v0.9.0 (alpha)**.
 
-Tested on the Steam version of Little Nightmares II Enhanced (December 2026) with this game executable:
+Works with any PC build of Little Nightmares II Enhanced: the helper finds what it needs in the game executable by byte patterns, not by fixed addresses. Tested on the Steam version of Little Nightmares II Enhanced (December 2026) with this game executable:
 
 | | |
 |---|---|
@@ -118,7 +118,9 @@ Tested on the Steam version of Little Nightmares II Enhanced (December 2026) wit
 | Date | 9 October 2025 |
 | Engine | Unreal Engine 4.26 |
 
-The game itself reports version 1.0.0.0 for every build, so compare the file size and date. A game update can change the internals the mod relies on. If the mod stops working after an update, please open an issue.
+The game itself reports version 1.0.0.0 for every build, so compare the file size and date.
+
+On start the mod writes one line to `ue4ss\UE4SS.log`: `[LN2Couch] совместимость с игрой: 64/64 — всё найдено` means everything was found. If the numbers differ, your build is different and some features are switched off. The mod then writes `ue4ss\Mods\LN2Couch\compat_report.txt` (what was not found and similar places in your executable). Please attach that file and `UE4SS.log` to an issue, and we will add your build.
 
 ## Troubleshooting
 

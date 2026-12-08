@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.8.95"   -- до выпуска 1.0 версии 0.x; 0.8.95 = внутренняя v8.95
+local VERSION = "v0.9.0"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -34,7 +34,7 @@ local VERSION = "v0.8.95"   -- до выпуска 1.0 версии 0.x; 0.8.95 
 -- источника только при его переходе между зонами — Шестая вышла, пересчёт был со старой зоной. Теперь библиотека берёт
 -- зону Шестой в момент решения сама (AkComponent клона +0x474, команда «c»). И активная зона всё ещё уходила к Шестой
 -- (Чердак/Гостиная): её выбирают по «звуку героя» FAkAudioDevice+0x3D8 (последний зарегистрированный — клон) — мод держит
--- там AudioComponent Моно («track»). Библиотека — native/ln2couch42.dll.
+-- там AudioComponent Моно («track»). Библиотека — native/ln2couch44.dll.
 -- v6.55: v6.53 снимал у второго слушателя флаг +0x2F0 — но без него игра не сообщает Wwise, где слушатель: слушатель
 -- Шестой «застывал», у Шестой пропадал звук. Теперь флаг остаётся, а выбирать активную зону второму слушателю не даёт сама
 -- игра: в exe+0x104A2B0 (выбор зоны слушателем) вызов FAkAudioDevice::Get (exe+0x104A2BF) для второго слушателя
@@ -862,8 +862,35 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
-NATIVE_DLL = DIR .. "native/ln2couch42.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
+NATIVE_DLL = DIR .. "native/ln2couch44.dll"   -- v5.28: новое имя (прежние может держать запущенная игра)
 WHO = WHO or { ok = false }
+-- v0.9.0: адреса в exe игры библиотека ищет сама по образцам байтов (любая сборка Enhanced). Сразу при загрузке
+-- спрашиваем, всё ли нашлось: если нет — эти возможности выключатся, а рядом с модом появится compat_report.txt,
+-- по которому мы добавим сборку игрока.
+COMPAT = COMPAT or nil
+function compatCheck()
+  if COMPAT then return COMPAT end
+  -- пишется всегда (и без «Журналов»): игроку с другой сборкой это главная строка в UE4SS.log
+  local function say(fmt, ...) local l = string.format(fmt, ...); print("[LN2Couch] " .. l .. "\n"); pcall(trail, l) end
+  COMPAT = { ok = false, line = "?" }
+  local fn, err = nil, "нет package.loadlib"
+  pcall(function() if package and package.loadlib then fn, err = package.loadlib(NATIVE_DLL, "ln2_compat") end end)
+  if not fn then say("совместимость с игрой: библиотека не загрузилась — %s", tostring(err)); return COMPAT end
+  local ok, e = pcall(fn)
+  local o = io.open(DIR .. "native/compat_out.txt", "r"); local out = o and o:read("*l") or ""; if o then o:close() end
+  if not ok then out = "ошибка вызова: " .. tostring(e) end
+  COMPAT.line = out
+  local n, m = out:match("^(%d+)/(%d+)")
+  COMPAT.ok = n ~= nil and n == m
+  if COMPAT.ok then say("совместимость с игрой: %s — всё найдено", out)
+  else
+    say("совместимость с игрой: %s", out)
+    say("ВНИМАНИЕ: другая сборка игры — часть возможностей мода выключена. Пришлите нам файл ue4ss/Mods/LN2Couch/compat_report.txt и UE4SS.log (раздел Issues на GitHub) — добавим вашу сборку.")
+    say("WARNING: different game build — some mod features are off. Please send us ue4ss/Mods/LN2Couch/compat_report.txt and UE4SS.log (GitHub Issues) so we can add your build.")
+  end
+  return COMPAT
+end
+pcall(compatCheck)
 -- адрес FName::ToString — из UE4SS.log этого запуска (строка «Found FName::ToString: 0x…»)
 function whoToStrAddr()
   local a = nil
@@ -2459,7 +2486,7 @@ STRN = STRN or { fn = nil, err = false, hooked = false, sig = nil }
 function streamNative(line)
   if not STRN.fn and not STRN.err then
     local fn, e = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch42.dll", "ln2_stream") end
+    if package and package.loadlib then fn, e = package.loadlib(DIR .. "native/ln2couch44.dll", "ln2_stream") end
     if fn then STRN.fn = fn else STRN.err = true; log("подгрузка (игра): библиотека не загружена: %s", tostring(e)) end
   end
   if not STRN.fn then return nil end
@@ -3897,9 +3924,9 @@ end
 -- (GameViewportClient::SplitscreenInfo, native/ln2couch_split.dll), а не
 -- порядком игроков: игрок 1 для игры остаётся первым (перестановка игроков
 -- в v2.05 ломала игру)
-PEEK_DLL = DIR .. "native/ln2couch42.dll"
-EXT_DLL = DIR .. "native/ln2couch42.dll"   -- v6.39: + время перехода; v6.40: + listen
-SPLIT_DLL = DIR .. "native/ln2couch42.dll"   -- v6.12: + сверху/снизу
+PEEK_DLL = DIR .. "native/ln2couch44.dll"
+EXT_DLL = DIR .. "native/ln2couch44.dll"   -- v6.39: + время перехода; v6.40: + listen
+SPLIT_DLL = DIR .. "native/ln2couch44.dll"   -- v6.12: + сверху/снизу
 -- v3.22 (проверка по просьбе): половины — перестановкой игроков в списке
 -- движка, как в v1.76, без библиотеки. false — вернуть библиотеку
 SPLIT_SWAP = false
@@ -12752,7 +12779,7 @@ function sixHideUntilClone()
 end
 -- v6.49: запись 4 байт в память игры (native/ln2couch_poke.dll)
 POKE = POKE or {}
-POKE_DLL = DIR .. "native/ln2couch42.dll"
+POKE_DLL = DIR .. "native/ln2couch44.dll"
 function pokeRun(list)
   if not POKE.fn then
     if POKE.failed then return nil end
@@ -15927,7 +15954,7 @@ ORL_LEAVE_GAIN = 150   -- и на столько дальше, чем была �
 function orlNative(cmd)
   if not ORL.fn and not ORL.fnErr then
     local fn, err = nil, "нет package.loadlib"
-    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch42.dll", "ln2_order") end
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch44.dll", "ln2_order") end
     if fn then ORL.fn = fn else ORL.fnErr = true; log("эстафета приказа: библиотека не загружена: %s", tostring(err)) end
   end
   if not ORL.fn then return nil end

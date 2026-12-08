@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.22"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.23"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3593,14 +3593,17 @@ function audTick()
   if changed then AUD.last = bn; log("звук: зона Шестой — %s%s", bn, r and (" (" .. r .. ")") or "") end
 end
 function CFD.tick()
-  pcall(p2ListenerTick)
-  pcall(audTick)
-  pcall(spatialTick)
-  pcall(monoListenerFollow)
-  pcall(ambListenerTick)
-  pcall(streamKeepTick, false)
-  pcall(p2ExtTick)
-  pcall(sprTick)
+  -- v0.9.23: шаги в steps.txt — фатал 23:33:34 (UE4SS.dll+0x223AAD, загрузка точки из главного меню) пришёлся внутрь
+  -- CFD.tick, последний шаг «такт: замер тряски»; какая из функций — узнать по следующему разу
+  SPT("ct2: p2ListenerTick"); pcall(p2ListenerTick)
+  SPT("ct2: audTick"); pcall(audTick)
+  SPT("ct2: spatialTick"); pcall(spatialTick)
+  SPT("ct2: monoListenerFollow"); pcall(monoListenerFollow)
+  SPT("ct2: ambListenerTick"); pcall(ambListenerTick)
+  SPT("ct2: streamKeepTick"); pcall(streamKeepTick, false)
+  SPT("ct2: p2ExtTick"); pcall(p2ExtTick)
+  SPT("ct2: sprTick"); pcall(sprTick)
+  SPT("ct2: конец")
   do return end
   pcall(pjTick)
   pcall(poiTrack)
@@ -6460,7 +6463,8 @@ function p2SpecHook()
         if cid == 0 then
           -- v0.9.20: игрок 1 начинает только в новом мире (загрузка, выход в меню) — ссылки на прежний мир забыть сразу,
           -- не дожидаясь такта: перехваты (затемнение и др.) срабатывают раньше него
-          S.pc1 = nil; pcall(forgetLevelRefs, "новый мир (игрок 1 начал)")
+          S.pc1 = nil; local okF, eF = pcall(forgetLevelRefs, "новый мир (игрок 1 начал)")
+          log("новый мир: игрок 1 начал — ссылки на прежний мир забыты (%s)", okF and "ok" or tostring(eF))
           return
         end
         if cid ~= 1 or not (P2SPEC.on and SIX_PLAYER) then return end

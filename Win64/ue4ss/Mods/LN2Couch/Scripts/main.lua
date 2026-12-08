@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.6"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.7"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -5249,6 +5249,21 @@ function widenDistances(o)
   end
 end
 function restoreDistances()
+  -- v0.9.7: Шестая игрока 2 — после отпускания она ещё у ИИ, пока мод её не заберёт; если вернуть поведению прежнее
+  -- «включено» (у её ИИ «к лучшей точке» включено всегда — журнал 21:49:53 «было true»), ИИ уведёт её к соседней
+  -- точке. Поэтому на это время выключаем и прерываем, а прежнее значение вернём, когда она снова у игрока 2
+  if SIXP and SIXP.support and S.hoistPats then
+    for _, e in ipairs(S.hoistPats) do
+      if e.r and refAlive(e.r) then
+        pcall(function() e.r.o.mActive = false end)
+        pcall(function() if e.r.o:GetStatus() == runningStatus() then e.r.o:Terminate(false) end end)
+      end
+    end
+    SIXP.patPending = { list = S.hoistPats, at = S.frames }
+    pcall(stopNav)
+    log("  поддержка: поведения выключены, пока Шестая возвращается игроку 2 (%d)", #S.hoistPats)
+    S.hoistPats = nil
+  end
   for _, e in ipairs(S.hoistPats or {}) do
     if e.was ~= nil and e.r and refAlive(e.r) then
       pcall(function() e.r.o.mActive = e.was end)
@@ -17920,6 +17935,14 @@ function sixPlayerSupportTick()
   if SIXP.ljList and not SIXP.support and not SIXP.on and S.frames - (SIXP.ljAt or 0) > 300 then
     pcall(ljRestore, "Шестая у ИИ")
   end
+  -- v0.9.7: Шестая снова у игрока 2 — поведениям поддержки прежнее mActive (её ИИ нужен сюжету)
+  if SIXP.patPending and not SIXP.support and ((SIXP.on and S.frames - SIXP.patPending.at > 30) or S.frames - SIXP.patPending.at > 300) then
+    for _, e in ipairs(SIXP.patPending.list) do
+      if e.was ~= nil and e.r and refAlive(e.r) then pcall(function() e.r.o.mActive = e.was end) end
+    end
+    log("Шестая-игрок: поведения поддержки — прежнее состояние (она у игрока 2)")
+    SIXP.patPending = nil
+  end
   -- v0.9.4: Шестая снова у игрока 2 (её ИИ не ведёт) — места ловли можно вернуть сразу: позу держал только ИИ
   if SIXP.ljList and not SIXP.support and SIXP.on and S.frames - (SIXP.ljAt or 0) > 30 then
     pcall(ljRestore, "Шестая у игрока 2")
@@ -18021,6 +18044,11 @@ function sixPlayerSupportTick()
   SIXP.supOffSaid = nil
   local ai = SIXP.ai
   if SIXP.ljList then pcall(ljRestore, "новая поддержка") end
+  -- v0.9.7: прошлые поведения ещё не вернули (новое удержание раньше возврата) — вернуть, иначе hoistOrder запомнит «выключено»
+  if SIXP.patPending then
+    for _, e in ipairs(SIXP.patPending.list) do if e.was ~= nil and e.r and refAlive(e.r) then pcall(function() e.r.o.mActive = e.was end) end end
+    SIXP.patPending = nil
+  end
   sixPlayerRelease("поддержка: " .. what)
   pcall(function() if valid(ai) then S.ai = ai end end)
   if hoistOrder(pt.o, pat) then

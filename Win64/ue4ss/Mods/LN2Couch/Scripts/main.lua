@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.11"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.12"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -22700,6 +22700,7 @@ function sixPlayerTakeCore(c, six)
   local cm = nil; pcall(function() cm = six.CharacterMovement end)
   if valid(cm) then pcall(function() cm:SetComponentTickEnabled(true) end) end
   SIXP.on, SIXP.six, SIXP.pc = true, addrOf(six), c
+  pcall(function() if valid(SIXP.pc) then SIXP.pc.mBodyAnimator:ClearMoveInput() end end)   -- v0.9.12: без прежнего ввода
   log("Шестая — второй игрок: взял (Possess %s, связи %s, набор поверх %s)", okP and "ok" or "ошибка", w, valid(SIXP.set) and SIXP.set:GetFName():ToString() or "-")
   -- v7.41: зоны, которые ИИ Шестой прошёл, пока доигрывал сцену, сценарий мог ещё не ждать (журнал v7.39: Шестая под ИИ
   -- вошла в зоны у выхода из комнаты подвала за 1 с до конца шага ComeOut; дверь открылась, только когда их прошёл Моно).
@@ -22723,6 +22724,11 @@ function sixPlayerRelease(why)
       pcall(function() if SIXP.ucry ~= nil then six.bUseControllerRotationYaw = SIXP.ucry end end)
       for f, v in pairs(SIXP.loco or {}) do pcall(function() cm[f] = v end) end
       if valid(inst) and valid(SIXP.set) then pcall(function() inst.mDefaultAnimationSet = SIXP.set end) end
+      -- v0.9.12: ВВОД ДВИЖЕНИЯ ИГРОКА 2 — СБРОСИТЬ. Подсказка пользователя + журнал 22:10:53: игрок держал стик, нажал
+      -- «схватить» (Шестая ушла ИИ), отпустил стик, отпустил «схватить» — она пошла сама. Тело контроллера игрока 2
+      -- (mBodyAnimator) сохраняет последний ввод: пока она у ИИ, контроллер её не ведёт, и «стик отпущен» до тела не
+      -- доходит; при возврате тело едет с прежним вводом. Сбрасываем при отдаче ИИ и при возврате
+      pcall(function() if valid(SIXP.pc) then SIXP.pc.mBodyAnimator:ClearMoveInput() end end)
       pcall(function() if valid(SIXP.pc) then SIXP.pc:UnPossess() end end)
       pcall(function() if valid(SIXP.ai) then SIXP.ai:Possess(six) end end)
     else

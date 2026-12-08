@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.41"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.42"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -9283,20 +9283,33 @@ function hatchPlayersTick()
     local function sceneMeshes(withHoister)
       local l = {}
       for _, hh in ipairs(heroes) do if withHoister or hh.who ~= (HT.st and HT.st.who) then pcall(function() l[#l + 1] = hh.p.Mesh end) end end
-      pcall(function()
-        local arr = hatch:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent"))
-        for i = 1, #arr do l[#l + 1] = arr[i] end
-      end)
-      pcall(function() l[#l + 1] = hatch.SKM_HangingHandle end)
+      -- v0.9.42: сетки люка — перебором (K2_GetComponentsByClass из Lua давал не список: журнал v0.9.41 — пока Моно висел,
+      -- «лестница сама упала», т.е. люк не замирал)
+      local ha = addrOf(hatch)
+      for _, c in ipairs(FindAllOf("SkeletalMeshComponent") or {}) do
+        pcall(function() if valid(c) and addrOf(c:GetOwner()) == ha then l[#l + 1] = c end end)
+      end
       return l
     end
     local function freeze(on) setRate(sceneMeshes(true), on and 0.0005 or 1) end
     local dtT = now - (HT.cineLastNow or now); HT.cineLastNow = now
     if HT.cineFF then
-      -- такт «доматывания» прошёл — всем обычная скорость
-      if S.frames > HT.cineFF then
-        setRate(sceneMeshes(true), 1); HT.cineFF = nil
-        log("люк (игроки): сцена дальше с прыжка за ноги (шаг %.3f с)", dtT)
+      -- v0.9.42: «доматывание» по шагам с учётом прошедшего времени. v0.9.41 ставила скорость на один такт по прошлому
+      -- шагу (0,1 с) — следующий такт мог быть длиннее, и анимация Шестой проскакивала дальше конца («просто упала»).
+      -- Теперь каждый такт: сколько уже промотано (скорость × прошедшее время), остаток делим на два шага вперёд
+      local left = 0
+      for _, e in ipairs(HT.cineFF) do
+        if e.rem > 0 then
+          e.rem = e.rem - (e.r or 0) * dtT
+          if e.rem <= 0.02 then e.r = 1; e.rem = 0
+          else e.r = math.min(40, math.max(1, e.rem / (2 * math.max(dtT, 0.03)))) end
+          pcall(function() e.c.GlobalAnimRateScale = e.r end)
+          if e.rem > 0 then left = left + 1 end
+        end
+      end
+      if left == 0 then
+        HT.cineFF = nil; HT.cineT = now - RESUME_AT
+        log("люк (игроки): сцена дальше с прыжка за ноги (догнали %.2f с)", RESUME_AT)
       end
       return
     end
@@ -9322,11 +9335,12 @@ function hatchPlayersTick()
           pcall(function() hd.p.CharacterMovement:SetMovementMode(1, 0) end)
           capIgnore(hd.p, true)
           msOverride(hd.p, htAnim("hoistSix"), 1, false)
-          local step = (dtT > 0.005 and dtT < 0.3) and dtT or 0.07
-          pcall(function() hd.p.Mesh.GlobalAnimRateScale = RESUME_AT / step end)
-          setRate(sceneMeshes(false), (RESUME_AT - PAUSE_AT) / step)
+          local ff = {}
+          pcall(function() ff[#ff + 1] = { c = hd.p.Mesh, rem = RESUME_AT, r = 0 } end)
+          for _, c in ipairs(sceneMeshes(false)) do ff[#ff + 1] = { c = c, rem = RESUME_AT - PAUSE_AT, r = 0 } end
+          for _, e in ipairs(ff) do pcall(function() e.c.GlobalAnimRateScale = 0.0005 end) end   -- скорость задаст следующий такт
           HT.cineT = now - RESUME_AT   -- конец сцены — от точки продолжения
-          HT.cinePaused = nil; HT.cineGo = true; HT.cineFF = S.frames
+          HT.cinePaused = nil; HT.cineGo = true; HT.cineFF = ff
           log("люк (игроки): %s прыгнул за ноги (до висящего %.0f см) — сцена дальше", hd.who, dd)
         end
       end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.4"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.5"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -9363,10 +9363,8 @@ function nativeCatchPoint(p)
   local hit = nil
   pcall(function()
     for _, e in ipairs(smartNear(p, 250)) do
-      if e.name:find("LongJumpPlayerInteraction") then
-        local en = true; pcall(function() en = e.o:IsEnabled() end)
-        if en then hit = e; return end
-      end
+      -- v0.9.5: и выключенное сценарием — на время удержания мод включает его сам (sixPlayerSupportTick)
+      if e.name:find("LongJumpPlayerInteraction") then hit = e; return end
     end
   end)
   return hit
@@ -17943,6 +17941,12 @@ function sixPlayerSupportTick()
         end
       end)
       SIXP.ljAt = S.frames
+      -- v0.9.5: место, включённое модом, после возврата остаётся выключенным, как было у сценария
+      if SIXP.ljForced then
+        local fa = SIXP.ljForced.a
+        for _, x in ipairs(SIXP.ljList) do if fa and x.r and x.r.a == fa then x.was = false end end
+        SIXP.ljForced = nil
+      end
       log("Шестая-игрок: места ловли выключены, пока Шестая у игрока 2: %s", #res > 0 and table.concat(res, "; ") or "не найдены")
     end
     log("Шестая-игрок: поддержка отпущена — вернётся к игроку 2 (была %.1f с)", (S.frames - SIXP.support.at) / 30)
@@ -17978,6 +17982,12 @@ function sixPlayerSupportTick()
       -- выключено (сценарий моста включает его только после верёвки и прыжка Шестой: EnableLongJump), а мод всё равно
       -- включал ИИ «к лучшей точке» — ИИ уводил Шестую к другой точке («убегает куда-то»)
       local en = true; pcall(function() en = e.o:IsEnabled() end)
+      -- v0.9.5: место ловли LongJumpPlayerInteraction, выключенное сценарием (мост в Wilderness включает его только в конце
+      -- своей сцены, а в коопе сцена так не идёт), — включаем сами на время удержания, после — снова выключаем
+      if not en and e.name:find("LongJumpPlayerInteraction") then
+        local okE = pcall(function() e.o:SetEnabled(true, 0) end)
+        if okE then en = true; SIXP.ljForced = refOf(e.o); log("Шестая-игрок: место ловли %s было выключено сценарием — включил на время удержания", e.name:match("PersistentLevel%.([^%.]+)") or "?") end
+      end
       if en then
         if e.name:find("Hoist") then pt, pat, what = e, "Hoist", "подсадка"; break end
         -- v0.9.4: ловля в прыжке — родным поведением ИИ, как у игры (наблюдение 2026-12-08: GoUseBestSmartPointPattern

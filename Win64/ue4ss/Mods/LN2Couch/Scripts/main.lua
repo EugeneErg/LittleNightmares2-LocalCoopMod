@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.24"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.25"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3176,6 +3176,7 @@ end
 -- mAngleRange = −360…360° (положение 0…1 = 720°): один круг стиком = 0,5 — как шаг ИИ. Пока Шестую ведёт игрок 2 и
 -- она держит ворот, цель ведёт стик игрока 2 (круговое движение), отпустила — поля ворота как были
 CRK2 = CRK2 or {}
+CRANK_NATIVE = true   -- v0.9.25: ворот Шестой-игрока крутит её ИИ (родной приказ игры)
 CRANK_SPEED_MUL = 2.0   -- v8.09: множитель скорости ворота у Шестой-игрока к MaxSpeed ворота
 -- v8.08: ВОРОТ — СТИК ОТНОСИТЕЛЬНО КАМЕРЫ, КАК У ИГРОКА. Пользователь (v8.07): крутит, но 1) стоя слева — по часовой
 -- стиком, а ворот против; 2) не кручу — ворот сам уходит к началу, а должен стоять; 3) трясётся.
@@ -3207,6 +3208,27 @@ function sixCrankDriveTick()
         end
       end
     end)
+  end
+  -- v0.9.25: КРУЧЕНИЕ — РОДНЫМ ИИ (пользователь: «кручение — ещё старый способ»; у Шестой его делает игра командой ИИ,
+  -- как подсадку и ловлю). Наблюдение 21:18:18–42 (recon/ai_watch): сценарий чердака даёт AIPuzzleOrder(Шестая,
+  -- PP_SlotCrankTemplate_2, 0) — ИИ вставляет рукоятку и крутит ворот (GrabCrankLeverPuzzlePiece_C), держит, пока нужно.
+  -- Шестая-игрок взялась за ворот → хват отпускаем, Шестую — ИИ с этим приказом, пока игрок 2 держит «схватить»;
+  -- отпустил — приказ снят, Шестая снова у игрока 2 (sixPlayerInsertTick, SIXP.ins.crank). Старый способ (стик) — при
+  -- CRANK_NATIVE = false
+  if CRANK_NATIVE and valid(cr) and not SIXP.ins then
+    local li = nil; pcall(function() li = S.six.PlayerLeverGrabInterface end)
+    pcall(function() li:ReleaseGrab(0) end)
+    local ai = SIXP.ai
+    sixPlayerRelease("кручение ворота " .. cname(cr))
+    pcall(function() if valid(ai) then S.ai = ai end end)
+    local okO, eO = pcall(function()
+      aiLibG():AIPuzzleOrder(S.six, cr, 0, { Linkage = -1, UUID = INS_SIX_UUID + 1, ExecutionFunction = FName("None"), CallbackTarget = S.pc1 }, {}, {})
+    end)
+    local pr = -1; pcall(function() pr = cr:GetPieceProgress() end)
+    log("ворот (Шестая-игрок): взялась за %s (положение %.2f) — крутит её ИИ, приказ «головоломка» %s; держит, пока зажат «схватить»", cname(cr), pr, okO and "дан" or tostring(eO))
+    SIXP.ins = { slot = cr, crank = true, at = S.frames, p0 = pr }
+    CRK2 = {}
+    return
   end
   if not valid(cr) then
     if CRK2.obj then
@@ -18334,6 +18356,25 @@ end
 -- с вещью в руках у пустого гнезда (до 1,6 м) — на время вставки её ведёт ИИ, вставила — снова у игрока 2
 INS_SIX_UUID = 7301
 function sixPlayerInsertTick()
+  if SIXP.ins and SIXP.ins.crank then
+    local I = SIXP.ins
+    local held = false
+    pcall(function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; held = (st and st.rt and st.rt > 0.5) or false end)
+    local age = S.frames - I.at
+    if S.frames % 30 == 0 then
+      local pr = -1; pcall(function() pr = I.slot:GetPieceProgress() end)
+      local cn = "-"; pcall(function() local g = S.six.PlayerLeverGrabInterface; cn = tostring(g.mGrabbingState) end)
+      log("ворот (ИИ Шестой): положение %.2f, хват %s, «схватить» %s (%.1f с)", pr, cn, held and "зажат" or "отпущен", age / 30)
+    end
+    if not held or age > 3600 then
+      local pr = -1; pcall(function() pr = I.slot:GetPieceProgress() end)
+      pcall(stopOrdersG); pcall(function() S.anim:ClearMoveInput() end)
+      pcall(function() local g = S.six.PlayerLeverGrabInterface; if (g.mGrabbingState or 0) ~= 0 then g:ReleaseGrab(0) end end)
+      log("ворот (ИИ Шестой): %s — приказ снят (положение %.2f → %.2f), Шестая вернётся к игроку 2", held and "дольше 2 мин" or "«схватить» отпущен", I.p0 or -1, pr)
+      SIXP.ins = nil
+    end
+    return
+  end
   if SIXP.ins then
     local I = SIXP.ins
     local done = false; pcall(function() done = I.slot:HasCrankBP() end)

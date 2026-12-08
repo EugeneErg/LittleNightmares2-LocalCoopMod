@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.35"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.36"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -9107,6 +9107,19 @@ function hatchPlayersTick()
   if not (HATCH_PLAYERS and SIX_PLAYER and S.coop and valid(S.mono) and valid(S.six)) then return end
   local o = htPlace(); if not o then return end
   local oa = addrOf(o)
+  -- v0.9.36: «ОТРАБОТАНО» — ТОЛЬКО ЕСЛИ ЛЮК ОТКРЫТ. Пользователь: «лестница на чердак — не удаётся схватиться за ручку,
+  -- вчера работало». Журнал 00:48:45: «особая подсадка CabinLivingRoom_2: отработано в прошлый раз (умная точка
+  -- выключена)» — по файлу special_done.txt и выключенной точке места. Но точка подсадки у люка выключена и ДО сцены
+  -- (игра включает её после срыва Шестой), а этот признак выключал здесь весь люк: ни виса, ни подсадки. Отработано —
+  -- только когда люк открыт (HatchStates ≥ 3, как после OpenHatch)
+  if SHDONE and SHDONE[oa] then
+    local hs0 = 0
+    pcall(function() local hh = FindFirstOf("BP_AtticHatchAndLadder_C"); local v = hh["ANIM BP Ladder"].HatchStates; if type(v) == "number" then hs0 = v end end)
+    if hs0 < 3 then
+      SHDONE[oa] = nil; HT.notDone = HT.notDone or {}; HT.notDone[oa] = true
+      log("люк (игроки): место было отмечено «отработано», но люк закрыт (состояние %d) — сцена люка снова доступна", hs0)
+    end
+  end
   if SHDONE and SHDONE[oa] and not HT.state then
     -- точку виса убрать, когда на ней никто не висит
     if HT.hp and valid(HT.hp) then
@@ -17721,6 +17734,7 @@ function shMarkDone(o, oa)
   if fn and not SHFILE[fn] then SHFILE[fn] = true; shSave() end
 end
 local function shFileDone(o, oa)
+  if HT and HT.notDone and HT.notDone[oa] then return false end   -- v0.9.36: люк закрыт — не «отработано»
   shLoad()
   local fn = nil; pcall(function() fn = o:GetFullName() end)
   if not (fn and SHFILE[fn]) then return false end

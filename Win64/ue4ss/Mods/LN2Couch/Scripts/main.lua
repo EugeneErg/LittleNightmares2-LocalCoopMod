@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.16"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.17"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -6424,6 +6424,38 @@ function poiToClone(c, on)
     CAM.poiObj, CAM.poiParent, CAM.poiComp = nil, nil, nil
   end
 end
+-- v0.9.17: ВТОРОЙ МОНО НЕ СОЗДАЁТСЯ. Игровой режим (BP_IngameGameMode_C, DefaultPawnClass = BP_PlayerPawn_C) даёт героя-Моно
+-- каждому подключённому игроку: HandleStartingNewPlayer → PlayerCanRestart → RestartPlayer. Признак PlayerState
+-- «только зритель» (bOnlySpectator) — штатный запрет движка: такому игроку героя по умолчанию нет (он зритель).
+-- Ставим его второму игроку (ControllerId 1) в перехвате HandleStartingNewPlayer — до того, как режим решит. В режиме
+-- «Шестая — второй игрок» герой ему не нужен: он сразу берёт Шестую (Possess). Пользователь: второй Моно тормозит,
+-- виден на месте первого, иногда удалялся не тот Моно
+P2SPEC = P2SPEC or { on = true, hooked = false, n = 0 }
+function p2SpecHook()
+  if P2SPEC.hooked then return end
+  P2SPEC.hooked = true
+  local ok, e = pcall(function()
+    RegisterHook("/Script/Engine.GameModeBase:HandleStartingNewPlayer", function(ctx, np)
+      if not (P2SPEC.on and SIX_PLAYER) then return end
+      pcall(function()
+        local c = np:get()
+        if not (c and c:IsValid()) then return end
+        local cid = -1; pcall(function() cid = c.Player.ControllerId end)
+        if cid ~= 1 then return end
+        local ps = c.PlayerState
+        if ps and ps:IsValid() then
+          ps.bOnlySpectator = true
+          P2SPEC.n = P2SPEC.n + 1
+          log("второй игрок: «только зритель» — игра не создаст ему героя-Моно (раз %d)", P2SPEC.n)
+        else
+          log("второй игрок: «только зритель» не поставлен — у контроллера нет PlayerState")
+        end
+      end)
+    end)
+  end)
+  log("второй игрок: перехват HandleStartingNewPlayer — %s", ok and "ok" or tostring(e))
+end
+pcall(p2SpecHook)
 -- v0.9.16: нужна ли точка интереса Шестой (общая камера тянется к ней). Пользователь: «Шестая не создаёт точку интереса
 -- при общем экране». Журнал 22:29:00: «экран общий» → «камера: как в игре» — объединение звало camPOI(not S.p2ai), а в
 -- режиме «Шестая — второй игрок» признак S.p2ai остаётся от старого режима (истина) — точку выключало. В этом режиме
@@ -22759,9 +22791,22 @@ function sixPlayerTake(c, six)
   return sixPlayerTakeCore(c, six)
 end
 function sixPlayerTakeCore(c, six)
+  -- v0.9.17: ЗАЩИТА МОНО ИГРОКА 1. Пользователь: «вместо лишнего Моно иногда удаляется тот, которым я управляю».
+  -- Брать Шестую можно только контроллером второго игрока (ControllerId 1); тело, которое мод потом удаляет, не может быть
+  -- героем игрока 1 (пешка контроллера 0) — даже если игра в этот момент перепутала, кому кто принадлежит
+  local cid = -1; pcall(function() cid = c.Player.ControllerId end)
+  if cid ~= 1 then
+    if S.frames - (SIXP.refuseAt or -9999) > 300 then SIXP.refuseAt = S.frames; log("Шестая — второй игрок: НЕ беру — контроллер %s не второго игрока (id %s)", cname(c), tostring(cid)) end
+    return false
+  end
   SIXP.ai = nil; pcall(function() local a = six.Controller; if valid(a) and cname(a):find("Playpal") then SIXP.ai = a end end)
   if not valid(SIXP.ai) and valid(S.ai) then SIXP.ai = S.ai end
   local own = nil; pcall(function() own = c.Pawn end)
+  local p1pawn = nil; pcall(function() p1pawn = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn end)
+  if valid(own) and ((valid(p1pawn) and addrOf(own) == addrOf(p1pawn)) or (valid(S.mono) and addrOf(own) == addrOf(S.mono))) then
+    log("Шестая — второй игрок: у контроллера 2 пешка — Моно игрока 1 (%s) — НЕ трогаю и не удаляю", cname(own))
+    own = nil
+  end
   if valid(own) and addrOf(own) ~= addrOf(six) then
     pcall(function() own:SetActorHiddenInGame(true); own:SetActorEnableCollision(false); own.CharacterMovement:SetComponentTickEnabled(false) end)
     SIXP.own = own

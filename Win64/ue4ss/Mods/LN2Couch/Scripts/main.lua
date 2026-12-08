@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.23"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.24"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2598,6 +2598,16 @@ function streamKeepTick(fromHook)
 end
 -- v6.44: ссылки на объекты уровня — забыть при смене уровня (IsValid по освобождённой памяти роняет UE4SS)
 function forgetLevelRefs(why)
+  -- v0.9.24: СПИСКИ ОБЪЕКТОВ УРОВНЯ, собранные FindAllOf и хранимые 30–900 тактов, — тоже забыть. Фатал 23:38:59
+  -- (UE4SS.dll+0x223AAD, steps.txt: последний шаг «ct2: streamKeepTick»): hvwCloneNeeds брал зоны подгрузки из HVW.need.vols,
+  -- собранных ещё в прежнем мире (держатся 600 тактов), и звал у удалённой зоны GetActorBounds (вывод — структура FVector)
+  if HVW then HVW.vols, HVW.volsAt, HVW.lvc = nil, -9999, {}; HVW.need = { at = -9999, set = {}, vols = nil, volsAt = -9999 } end
+  if MNEED then MNEED.at = -9999 end
+  if EXT then EXT.list, EXT.listAt = nil, 0 end
+  if NAVAV then NAVAV.list, NAVAV.listAt, NAVAV.saved = nil, -999, {} end
+  if CATCH then CATCH.list, CATCH.scanAt = {}, -999 end
+  if STRU then STRU.vols, STRU.volsAt, STRU.lv, STRU.key = nil, 0, {}, nil end
+  if GATE then GATE.vols, GATE.shapes, GATE.scanAt = {}, {}, -999 end
   SKEEP.forced = {}; SKEEP.lv = {}; SKEEP.fight = {}; SKEEP.pauseUntil = 0; SKEEP.tr = {}
   if LS2 then LS2.comp, LS2.host = nil, nil end
   if AMB then AMB.set = {}; AMB.mlObj = nil; AMB.ml = nil end

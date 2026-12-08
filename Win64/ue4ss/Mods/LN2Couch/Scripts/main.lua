@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.39"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.40"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -9269,8 +9269,11 @@ function hatchPlayersTick()
     -- Пауза на 3,7 с: замираем все четыре сетки (оба героя, ручка, люк — GlobalAnimRateScale = 0), пока подсаживающий
     -- не нажмёт прыжок или «схватить»; потом сцена дальше с того же места
     local hd = HT.st and heroOf(HT.st.who)
+    -- v0.9.40: не 0, а почти 0. Журнал v0.9.39: через ~0,3 с после GlobalAnimRateScale = 0 анимация сцены у Шестой
+    -- оборвалась (режим 6 → 1), нажатие дало обычный прыжок. Догадка (не проверено): при нулевом шаге анимации
+    -- компонент подмен считает её законченной. 0,0005 — за минуту ожидания сцена продвинется на 0,03 с
     local function freeze(on)
-      local r = on and 0 or 1
+      local r = on and 0.0005 or 1
       for _, hh in ipairs(heroes) do pcall(function() hh.p.Mesh.GlobalAnimRateScale = r end) end
       pcall(function()
         local cls = StaticFindObject("/Script/Engine.SkeletalMeshComponent")
@@ -9285,6 +9288,12 @@ function hatchPlayersTick()
       return
     end
     if HT.cinePaused then
+      -- разбор: живы ли анимации сцены у героев во время паузы (режим 6 — идёт подмена анимации)
+      if S.frames % 15 == 0 then
+        local t = {}
+        for _, hh in ipairs(heroes) do local md = -1; pcall(function() md = hh.p.CharacterMovement.MovementMode end); local rs = -1; pcall(function() rs = hh.p.Mesh.GlobalAnimRateScale end); t[#t + 1] = string.format("%s режим %d скорость %.4f", hh.who, md, rs) end
+        log("люк (игроки): пауза %.1f с — %s", now - HT.cinePaused, table.concat(t, ", "))
+      end
       if hd and (hd.aEdge or hd.gEdge) then
         freeze(false)
         HT.cineT = HT.cineT + (now - HT.cinePaused)   -- конец сцены сдвигается на время паузы

@@ -1,4 +1,4 @@
-# ln2couch44.dll
+# ln2couch45.dll
 
 Native helper for the LN2Couch mod. The Lua mod (`Scripts/main.lua`) loads it with `package.loadlib`
 and talks to it through small request/answer text files in this folder (`*_req.txt` → `*_out.txt`).
@@ -22,7 +22,7 @@ and the closest byte matches for each missing pattern, so a new build can be add
 ## Build
 
 ```
-x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch44.dll ln2couch.c -Wl,--kill-at
+x86_64-w64-mingw32-gcc -O2 -shared -static-libgcc -o ln2couch45.dll ln2couch.c -Wl,--kill-at
 ```
 
 The number in the file name grows when the helper changes (a running game keeps the old file locked);

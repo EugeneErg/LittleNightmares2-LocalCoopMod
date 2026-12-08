@@ -1631,7 +1631,7 @@ __declspec(dllexport) int ln2_stream(void *L)
         static const unsigned char SIG_A[20] = {0x48,0x8b,0x4f,0x40,0x48,0x8b,0xd0,0xe8,0x52,0x63,0x00,0x00,0x48,0x8b,0x4f,0x30,0x33,0xd2,0xe8,0xc7};
         static const unsigned char SIG_B[16] = {0x48,0x8b,0x4f,0x30,0x33,0xd2,0x48,0x8b,0x01,0xff,0x90,0x78,0x02,0x00,0x00,0x48};
         unsigned char *a = RA(R_LVL_SITE_HIDE), *b = RA(R_LVL_SITE_UNLOAD);
-        if (!a || !b || memcmp(a - 18, SIG_A, 8) || memcmp(a - 10, SIG_A + 12, 8) || a + 5 + *(int32_t *)(a + 1) != RA(R_LVL_SETVIS)) { fprintf(out, "ERR не та версия игры (спрятать)\n"); fclose(out); return 0; }
+        if (!a || !b || memcmp(a - 18, SIG_A, 8) || memcmp(a - 6, SIG_A + 12, 7) || a + 5 + *(int32_t *)(a + 1) != RA(R_LVL_SETVIS)) { fprintf(out, "ERR не та версия игры (спрятать)\n"); fclose(out); return 0; }
         if (memcmp(b - 9, SIG_B, 16)) { fprintf(out, "ERR не та версия игры (выгрузить)\n"); fclose(out); return 0; }
         str_realVis = RA(R_LVL_SETVIS);
         if (!str_tramp) str_tramp = alloc_near(base);

@@ -83,7 +83,7 @@ Settings are stored in `ue4ss\Mods\LN2Couch\coop_settings.txt`.
 
 ## How it works
 
-LN2Couch is a Lua mod running on [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS), with a small native helper (`ue4ss/Mods/LN2Couch/native/ln2couch44.dll`, source next to it). It does not change any game files.
+LN2Couch is a Lua mod running on [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS), with a small native helper (`ue4ss/Mods/LN2Couch/native/ln2couch45.dll`, source next to it). It does not change any game files.
 
 ```text
 Before:  Player 1 ─ PlayerController ─ Mono
@@ -107,7 +107,7 @@ After:   Player 1 ─ PlayerController 1 ─ Mono
 
 ## Compatibility
 
-Mod version: **v0.9.0 (alpha)**.
+Mod version: **v0.9.1 (alpha)**.
 
 Works with any PC build of Little Nightmares II Enhanced: the helper finds what it needs in the game executable by byte patterns, not by fixed addresses. Tested on the Steam version of Little Nightmares II Enhanced (December 2026) with this game executable:
 

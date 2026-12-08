@@ -83,7 +83,7 @@ Helios\Binaries\Win64\
 
 ## Как это устроено
 
-LN2Couch — мод на Lua для [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) с небольшой родной библиотекой (`ue4ss/Mods/LN2Couch/native/ln2couch44.dll`, исходник рядом). Файлы игры он не меняет.
+LN2Couch — мод на Lua для [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) с небольшой родной библиотекой (`ue4ss/Mods/LN2Couch/native/ln2couch45.dll`, исходник рядом). Файлы игры он не меняет.
 
 ```text
 Было:   Игрок 1 ─ PlayerController ─ Моно
@@ -107,7 +107,7 @@ LN2Couch — мод на Lua для [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS
 
 ## Совместимость
 
-Версия мода: **v0.9.0 (альфа)**.
+Версия мода: **v0.9.1 (альфа)**.
 
 Работает с любой сборкой Little Nightmares II Enhanced для ПК: библиотека находит нужное в файле игры по образцам байтов, а не по жёстким адресам. Проверено на версии Little Nightmares II Enhanced из Steam (декабрь 2026) с таким файлом игры:
 

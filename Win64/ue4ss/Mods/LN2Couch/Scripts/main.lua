@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.36"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.37"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8973,6 +8973,11 @@ HT_ANIM_PATH = {
   fall = "/Game/Characters/Six/Animations/ANIM_Six_TrappedInCabin_HangFallDown.ANIM_Six_TrappedInCabin_HangFallDown",
   react = "/Game/Characters/Player/Animations/ANIM_Player_ReactSixFall.ANIM_Player_ReactSixFall",
   legs = "/Game/Characters/Player/Animations/ANIM_Player_SixHangFallHelpUp.ANIM_Player_SixHangFallHelpUp",
+  -- v0.9.37: сцена подсадки у люка в игре — три анимации разом (мост hat1): подсаживающий ANIM_Six_AtticHoist 10,67 с,
+  -- подсаживаемый ANIM_Player_HoistAtticNoRM 12,5 с (без смещения корня), ручка ANIM_Handle_SixHoist 13,1 с
+  -- (OpenHatch → Rope States 3), люк ANIM_AtticHatchAndLadder_OpenAndFall 13,67 с (лестница падает ~5,6–7,5 с)
+  hoistSix = "/Game/Characters/Six/Animations/ANIM_Six_AtticHoist.ANIM_Six_AtticHoist",
+  hoistPlayer = "/Game/Characters/Player/Animations/ANIM_Player_HoistAtticNoRM.ANIM_Player_HoistAtticNoRM",
 }
 function htAnim(k)
   HT.anims = HT.anims or {}
@@ -9252,6 +9257,17 @@ function hatchPlayersTick()
     end
     return
   end
+  if HT.state == "cine" then
+    -- сцена идёт сама; по её концу — оба героя снова у игроков
+    local st = HT.st
+    if now - (HT.cineT or now) >= (HT.cineLen or 12.5) + 0.2 then
+      for _, hh in ipairs(heroes) do msStop(hh.p); msLock(hh.pc, false); capIgnore(hh.p, false) end
+      pcall(function() shMarkDone(o, oa) end)
+      HT.state, HT.st = nil, nil
+      log("люк (игроки): сцена подсадки закончилась — лестница опущена, герои снова у игроков")
+    end
+    return
+  end
   if HT.state == "stance" or HT.state == "approach" or HT.state == "lift" then
     local hd = HT.st; local ot = heroes[(hd.who == "Моно") and 2 or 1]; local hdNow = heroOf(hd.who)
     local function endStance(why)
@@ -9313,10 +9329,26 @@ function hatchPlayersTick()
       pcall(function() ot.p:K2_SetActorLocationAndRotation({ X = HT.L2.X, Y = HT.L2.Y, Z = xl.Z }, { Pitch = 0, Yaw = math.deg(math.atan(-HT.D.Y, -HT.D.X)), Roll = 0 }, false, {}, true) end)
       pcall(function() hd.p:K2_SetActorRotation({ Pitch = 0, Yaw = math.deg(math.atan(HT.D.Y, HT.D.X)), Roll = 0 }, true) end)
       capIgnore(hd.p, true); capIgnore(ot.p, true)
+      -- v0.9.37: шаги 4–6 пользователя (подсаживаемый прыгает с подсадки и цепляется, подсаживающий прыгает за его ноги,
+      -- дёргаются, спрыгивают, лестница падает) — это одна сцена игры: обе анимации героев + OpenHatch в одном такте
+      -- (ручка и люк играют свои анимации от OpenHatch). Раньше — общая подсадка + бросок к точке виса: «за ноги»,
+      -- общего дёрганья и падения лестницы вместе с героями не было
+      local aS, aP = htAnim("hoistSix"), htAnim("hoistPlayer")
+      if aS and aP then
+        msLock(hd.pc, true); msLock(ot.pc, true)
+        local okS = msOverride(hd.p, aS, 1, false)
+        local okP = msOverride(ot.p, aP, 1, false)
+        pcall(function() hatch:OpenHatch() end)
+        pcall(function() HT.sp:SetEnabled(false) end)
+        HT.state = "cine"; HT.at = S.frames; HT.cineT = now
+        HT.cineLen = 12.5; pcall(function() HT.cineLen = math.max(aS:GetPlayLength(), aP:GetPlayLength()) end)
+        log("люк (игроки): сцена подсадки игры — %s подсаживает (%s), %s прыгает к ручке (%s), люк открывается (%.1f с)", hd.who, okS and "ok" or "нет", ot.who, okP and "ok" or "нет", HT.cineLen)
+        return
+      end
       msOverride(hd.p, msAnim("ANIM_Six_HoistPlayerJumpFast") or msAnim("ANIM_Six_HoistPlayer"), 1, false)
       local ax = msAnim("ANIM_Player_HoistPlayerJumpFast"); if ax then msOverride(ot.p, ax, 1, false) end
       HT.state = "lift"; HT.at = S.frames
-      log("люк (игроки): %s подсаживает %s", hd.who, ot.who)
+      log("люк (игроки): %s подсаживает %s (анимаций сцены нет — запасной бросок)", hd.who, ot.who)
       return
     end
     if (ot.gEdge or ot.aEdge) and dist(ot.p) < 300 then

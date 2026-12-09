@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.57"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.58"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18608,14 +18608,18 @@ function p2pHoistTick()
             local okQ, eQ = pcall(function()
               local ml = h.p:K2_GetActorLocation()
               local ts = o.TransitionStart
-              local d0, a0 = nil, nil
+              local d0, a0, m0 = nil, nil, nil
               if kind == "catch" then
+                -- v0.9.58: и маска 0, как у подсадки (у ловли 1 — мост ts1: длительность 0.1, атлас false, маска 1, 210 см/с);
+                -- с одной длительностью и атласом всё равно доезжала рывком (журнал 21:20:15: 46 см за 4 такта)
                 pcall(function() d0 = ts.mTransitionDuration; ts.mTransitionDuration = 0 end)
                 pcall(function() a0 = ts.mUseAtlasTransition; ts.mUseAtlasTransition = true end)
+                pcall(function() m0 = ts.mTransitionMask; ts.mTransitionMask = 0 end)
               end
               local okC, eC = pcall(function() h.p.mFlowControlComponent:QueueTransition(ts, { X = L.X, Y = L.Y, Z = ml.Z }, { X = D.X, Y = D.Y, Z = 0 }, nil) end)
               if d0 ~= nil then pcall(function() ts.mTransitionDuration = d0 end) end
               if a0 ~= nil then pcall(function() ts.mUseAtlasTransition = a0 end) end
+              if m0 ~= nil then pcall(function() ts.mTransitionMask = m0 end) end
               if not okC then error(eC) end
             end)
             st.qt = okQ
@@ -18639,7 +18643,9 @@ function p2pHoistTick()
         if n == 4 and st.d0 and st.d0 - dist > 40 and not st.tpSaid then st.tpSaid = true; log("подсадка игроками: %s к месту — %.0f см за 4 такта (рывок перехода)", h.who, st.d0 - dist) end
         local going
         if st.qt then
-          going = n < 90 and not (dist <= 15 or (n > 15 and spd < 5 and dist < 40))
+          -- v0.9.58: позу — только когда переход игры кончился (стоит: скорость < 5). Журнал 21:20:15–17: поза встала, пока
+          -- переход ещё вёл и разворачивал её (взгляд 0 вместо −90) — «сломалась анимация стойки и застряла»
+          going = n < 90 and not ((dist <= 15 and spd < 5 and n > 5) or (n > 15 and spd < 5 and dist < 40))
         else
           going = dist > 12 and n < 60
         end

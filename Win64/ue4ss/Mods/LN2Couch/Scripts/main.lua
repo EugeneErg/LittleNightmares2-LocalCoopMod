@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.43"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.44"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -14981,7 +14981,11 @@ end
 -- (exe+0x111F4E0). Перестал быть ближе / ушёл из кандидатов / спрятался — бит возвращается. Восприятие (видит, слышит)
 -- не трогается. Сценарные выстрелы уровня (зона ForceShot, AutoShootAt) — не через цель врага, их это не касается
 PREFN = PREFN or { cleared = {}, said = {}, ens = {} }
-PREF_NEAR_MARGIN = 150
+-- v0.9.44: запас 150 → 60 см. Пользователь: «мясник стреляет только в Моно, Шестую игнорирует, хотя она ближе».
+-- Журнал 02:03:20 и 02:03:27: Шестая ближе к мяснику на 270 и ~100 см — цель/прицел переключались поздно (уже после
+-- выстрела) или не переключались вовсе (100 < 150). Прицел охотника берёт героя в начале прицеливания, и смена цели
+-- после этого выстрел уже не меняет — поэтому выбирать ближнего надо раньше и с меньшим запасом
+PREF_NEAR_MARGIN = 60
 -- v8.85: «АНАЛИЗАТОР ИГРОКА» ВРАГА ПОМНИТ ОДНОГО ГЕРОЯ НАВСЕГДА. Разбор exe: тик PlayerAnalyzer (exe+0x10F5410) держит
 -- игрока в +0x70 и спрашивает заново (exe+0x10F5446 → 0x125A930, у нас перенаправлено на ближнего) ТОЛЬКО если
 -- запомненный пропал. Из +0x70 пишется доска «/AI/Player Pawn», из неё шаблон прицела (exe+0x1149DA0 → +0x424,
@@ -14990,7 +14994,7 @@ PREF_NEAR_MARGIN = 150
 -- героя, а другой (не спрятан) ближе на 150 см, — забыть; игра спросит заново и получит ближнего. Одинаково для обоих.
 PACACHE = PACACHE or { logAt = {} }
 function paCacheTick()
-  if S.frames % 15 ~= 7 then return end
+  if S.frames % 8 ~= 7 then return end   -- v0.9.44: чаще (было раз в 15 тактов)
   local on = SIXP and SIXP.on and SIX_PLAYER
   local six, mono = P2PAWN(), S.mono
   if not (on and valid(six) and valid(mono)) then return end
@@ -15013,7 +15017,7 @@ function paCacheTick()
             local le = en:K2_GetActorLocation()
             local ds = math.sqrt((le.X - ls.X) ^ 2 + (le.Y - ls.Y) ^ 2 + (le.Z - ls.Z) ^ 2)
             local dm = math.sqrt((le.X - lm.X) ^ 2 + (le.Y - lm.Y) ^ 2 + (le.Z - lm.Z) ^ 2)
-            local forget = (cur == rm.a and (hs & 2) == 0 and ds + 150 < dm) or (cur == rs.a and (hm & 2) == 0 and dm + 150 < ds)
+            local forget = (cur == rm.a and (hs & 2) == 0 and ds + PREF_NEAR_MARGIN < dm) or (cur == rs.a and (hm & 2) == 0 and dm + PREF_NEAR_MARGIN < ds)
             if forget then
               pokeRun({ { rp.a + 0x70, 0 }, { rp.a + 0x74, 0 } })
               if S.frames - (PACACHE.logAt[rp.a] or -1000) >= 120 then

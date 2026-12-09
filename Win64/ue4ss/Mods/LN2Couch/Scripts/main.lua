@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.52"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.53"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18490,6 +18490,7 @@ end
 -- без ошибки, но подсадки нет (в процессе false). Что место требует от помогающего-игрока — читать код чертежа места.
 -- v0.9.50: причина найдена (байт-код места: проверка «Is Playpal in Position» — запуск в p2pHoistTick) — снова включено
 P2P_HOIST = true
+function phYaw(d) return math.deg(math.atan(d.Y or 0, d.X or 0)) end
 PH = PH or { h = {} }
 function phHeroes()
   local t = {}
@@ -18603,17 +18604,21 @@ function p2pHoistTick()
           -- убрала позу мода, решив по режиму 6, что стойку ведёт игра (ошибка: режим 6 давала сама поза мода) — героя
           -- в стойке не было видно (журнал 20:01:59, 20:02:25: режим 1). Поза снова своя; разворот — как велит место
           -- (без +180°: с ним «Моно поворачивается не в ту сторону», v0.9.45)
-          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = yawOf(st.dir), Roll = 0 }, false, {}, true) end)
+          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = phYaw(st.dir) + 180, Roll = 0 }, false, {}, true) end)
+          -- v0.9.53: НАСТОЯЩАЯ ПРИЧИНА «боком» с v0.9.45: в этом месте файла yawOf — другая функция (стр. ~12665:
+          -- поворот → СТРОКА «%.0f» его Yaw), а не направление → градусы (стр. 8248). Взгляд всегда ставился 0°
+          -- (журнал v0.9.52 20:33:25: «взгляд 0 (нужен 0)», у места нужно 98°). Своя phYaw. Поза и +180° — как у
+          -- прежней стойки Моно (monoSupportTick, проверено годами): ReadyLoop снята лицом назад
           -- v0.9.51: пользователь: с ANIM_Six_HoistPlayerReadyLoop помогающий стоит БОКОМ к подбегающему и при взгляде
           -- места (v0.9.47), и при +180° (v0.9.48–50) — у этой позы корень повёрнут на 90°. Должно — лицом к подбегающему.
           -- Мост dir1: у FirstDresserHoist взгляд места помогающего 98° = взгляд умной точки, подсаживаемый — ровно
           -- перед ним (−82° обратно). Актёр — взглядом места, поза «вперёд» (ANIM_Six_HoistReadyFwd)
-          local a = msAnim("ANIM_Six_HoistReadyFwd") or msAnim("ANIM_Six_HoistPlayerReadyLoop")
+          local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
           st.over = msOverride(h.p, a, 1, true)
           st.poseName = a and animName(a) or "нет"
           -- v0.9.52: поворот актёра не держался — герой под контроллером игрока, тот возвращает свой поворот (с ReadyFwd
           -- при взгляде места всё равно «боком», v0.9.51). Ставим поворот и контроллеру, и держим его каждый такт
-          st.yaw = yawOf(st.dir)
+          st.yaw = phYaw(st.dir) + 180
           pcall(function() h.pc:SetControlRotation({ Pitch = 0, Yaw = st.yaw, Roll = 0 }) end)
           st.spWas = nil; pcall(function() st.spWas = st.o.SmartPoint:IsEnabled() end)
           local ok1, e1 = pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)

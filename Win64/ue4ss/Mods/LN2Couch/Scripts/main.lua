@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.65"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.66"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -25837,11 +25837,22 @@ local function Tick()
       end
     end
   end
-  if AVATAR_TEST and not WATCH_AI and not S.coop and S.coopWant and S.frames % 15 == 0 then
+  -- v0.9.66: после смерти/перезапуска (окно SIXWAKE, 20 с) — проверка каждые 3 такта и выдержка 0,6 с вместо 30 тактов (≈2 с).
+  -- Журнал v0.9.65 22:12:46–49: Шестая встала в 47.81, кооператив включён в 48.69 (выдержка), ИИ успел повести её к умной точке —
+  -- игрок 2 взял в 49.36 («всё равно чуть бежит»). Выдержка нужна от двойного пересоздания героев (v8.54: 0,4 с между ними)
+  local fastBoth = SIXWAKE and SIXWAKE.untilT and os.clock() < SIXWAKE.untilT
+  if AVATAR_TEST and not WATCH_AI and not S.coop and S.coopWant and S.frames % (fastBoth and 3 or 15) == 0 then
     local m, s6 = findHeroes()
     if valid(m) and valid(s6) then
+      local pair = tostring(addrOf(m)) .. ":" .. tostring(addrOf(s6))
+      if S.seenPair ~= pair then S.seenPair = pair; S.seenBoth = nil; S.seenBothT = nil end
       S.seenBoth = S.seenBoth or S.frames; S.monoOnly = nil; S.spawnWant = nil; S.noSixAt = nil
-      if S.frames - S.seenBoth >= 30 then S.seenBoth = nil; setCoop(true) end
+      S.seenBothT = S.seenBothT or os.clock()
+      if (fastBoth and os.clock() - S.seenBothT >= 0.6) or (not fastBoth and S.frames - S.seenBoth >= 30) then
+        S.seenBoth = nil; S.seenBothT = nil; S.seenPair = nil
+        if fastBoth then log("кооператив: после возрождения оба героя на месте 0,6 с — включаю") end
+        setCoop(true)
+      end
     elseif valid(m) and S.noSixAt and S.frames - S.noSixAt >= 150 then
       -- v5.65: точка не создала Шестую — клон в облике Шестой рядом с Моно
       S.noSixAt = nil

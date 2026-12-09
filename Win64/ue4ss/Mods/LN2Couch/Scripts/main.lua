@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.49"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.50"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18488,8 +18488,8 @@ end
 -- v0.9.49: ВЫКЛЮЧЕНО до разбора кода места. Журнал v0.9.48 20:12:13, 20:12:35: оба в стойке, место активно, помогающий
 -- задан, второй нажал «схватить» в 20–44 см — игра не начала; запуск модом OnInteractionTriggered_Blueprint(он) прошёл
 -- без ошибки, но подсадки нет (в процессе false). Что место требует от помогающего-игрока — читать код чертежа места.
--- Пока снова прежняя подсадка (v0.9.44): Шестая помогает через ИИ, Моно — бросок мода
-P2P_HOIST = false
+-- v0.9.50: причина найдена (байт-код места: проверка «Is Playpal in Position» — запуск в p2pHoistTick) — снова включено
+P2P_HOIST = true
 PH = PH or { h = {} }
 function phHeroes()
   local t = {}
@@ -18658,17 +18658,31 @@ function p2pHoistTick()
             local L2, D2 = {}, {}; pcall(function() st.o:GetInteractorVectors(L2, D2) end)
             local dd = L2.X and d2(other.p:K2_GetActorLocation(), L2) or 9999
             local dh = d2(other.p:K2_GetActorLocation(), h.p:K2_GetActorLocation())
-            if dd < 200 or dh < 200 then st.ogAt, st.ogD, st.ogH = S.frames, dd, dh
+            if dd < 200 or dh < 200 then st.ogAt, st.ogD, st.ogH = S.frames - 10, dd, dh   -- v0.9.50: запуск сразу
             else log("подсадка игроками: %s нажал «схватить» далеко (до места %.0f см, до помогающего %.0f см) — не считаю", other.who, dd, dh) end
           end
           if st.ogAt and S.frames - st.ogAt >= 10 then
             st.ogAt = nil
             if st.over then msStop(h.p); st.over = false end
+            -- v0.9.50 (байт-код HoistPlayerInteraction, r27): OnInteractionTriggered → «Is Playpal in Position»: угол между
+            -- взглядом НАПАРНИКА (GetPlaypalTransform — Шестая) и взглядом умной точки места < MaxAngle; иначе
+            -- TerminateInteraction («*** Hoist Canceled ***»). Дальше родитель GenericPlayerInteraction_Placeable: переходы
+            -- QueueTransitionAndWait (TransitionStart / TransitionInteractor / TransitionInitiator) у доски обоих героев.
+            -- Шестая-помогающая стояла +180° к точке, Шестая-подсаживаемая смотрит на помогающего — проверка не проходила.
+            -- Перед запуском обоих разворачиваем взглядом точки (дальше переходы игры ставят их сами)
+            local spYaw = nil; pcall(function() spYaw = st.o.SmartPoint:K2_GetComponentRotation().Yaw end)
+            if spYaw then
+              for _, pp in ipairs({ h.p, other.p, S.six }) do
+                pcall(function() pp:K2_SetActorRotation({ Pitch = 0, Yaw = spYaw, Roll = 0 }, true) end)
+              end
+            end
+            pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
+            pcall(function() if not st.o:IsActive() then st.o:ActivateInteraction(true) end end)
             pcall(function() st.o.mInteractor = other.p end)
             local okT, eT = pcall(function() st.o:OnInteractionTriggered_Blueprint(other.p) end)
             st.state, st.at, st.manual = "run", S.frames, true
-            log("подсадка игроками: игра сама не начала — запустил подсадку места: помогает %s, подсаживается %s (до места %.0f см, до помогающего %.0f см): %s",
-              h.who, other.who, st.ogD or -1, st.ogH or -1, okT and "ok" or tostring(eT))
+            log("подсадка игроками: запустил подсадку места: помогает %s, подсаживается %s (до места %.0f см, до помогающего %.0f см; взгляд точки %s): %s",
+              h.who, other.who, st.ogD or -1, st.ogH or -1, spYaw and string.format("%.0f", spYaw) or "?", okT and "ok" or tostring(eT))
           end
         end
       end

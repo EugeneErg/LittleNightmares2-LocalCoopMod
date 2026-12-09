@@ -377,7 +377,8 @@ static void **g_slot = 0, **g_slotPP = 0;
 static volatile int g_on = 0, g_block = 0, g_ownerRule = 1;
 static void *g_six = 0;
 /* "pins" from the mod: a specific thing (hatch, drawer, item in the clone's hands) gets a fixed answer —
-   flags: 1 player = clone, 2 partner = clone, 4 player = Mono. Only it, not the whole game */
+   flags: 1 player = clone, 2 partner = clone, 4 player = Mono, 8 partner = nobody (v0.9.85: a level scene made for the AI Six
+   asks for the partner while the player-2 Six is far away — the scene sees no partner and skips her part). Only it, not the whole game */
 #define PIN_MAX 32
 static struct { void *a; int f; } g_pin[PIN_MAX]; static int g_npin = 0;
 static int pinFlags(void *actor) { if (!actor) return 0; for (int i = 0; i < g_npin; i++) if (g_pin[i].a == actor) return g_pin[i].f; return 0; }
@@ -659,6 +660,7 @@ static void thunkPP(void *ctx, unsigned char *stack, void *result)
     g_curStack = stack; g_curDepth = 0;
     void *actor = 0;
     void *caller = findCaller(stack, &actor);
+    if (g_npin && actor && (pinFlags(actor) & 8)) { *(void **)result = 0; spy(1, R_PIN, 0, caller, actor, -1, -1); return; }
     if (g_npin && actor && (pinFlags(actor) & 2) && heroOk(g_clone, g_cloneCls)) { *(void **)result = g_clone; spy(1, R_PIN, g_clone, caller, actor, -1, -1); return; }
     if (actor && g_duoCls && *(void **)result == g_clone && g_clone && actor != g_clone && actor != g_mono && isA(actor, g_duoCls)) duoAdd(actor);   /* v8.30/8.32 */
     spy(1, R_PLAYPAL, *(void **)result, caller, actor, -1, -1);

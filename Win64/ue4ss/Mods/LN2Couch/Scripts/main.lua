@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.84"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.85"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17480,6 +17480,15 @@ function zoneLogHook()
             if fn == "OnBeginOverlap" then
               SCN.pinMono = SCN.pinMono or {}
               SCN.pinMono[la] = S.frames + 10; SCN.pin[la] = nil
+              -- v0.9.85: Шестая-игрок далеко (> 15 м) — сцене этого входа «напарника» нет (флаг 8 библиотеки). Журналы v0.9.83/84
+              -- 00:17:01, 00:21:45: вход Моно в BarnToSwampTransitionTrigger → сцена LVL_1_550_Swamp «SixSlideIntoSwamp»:
+              -- IsValid(GetHeliosPlaypalPawn) → AlignAndTransition(напарница) — тянула Шестую 60 м и роняла. Прервать начатый переход
+              -- (v0.9.84, мгновенный переход на месте) не вышло — он встаёт в очередь. Теперь сцена не видит напарницу и её часть
+              -- пропускает (проверка IsValid в самой сцене); Шестая рядом (≤ 15 м) — как в игре
+              SCN.pinMonoFar = SCN.pinMonoFar or {}
+              local farSix = false
+              pcall(function() if SIXP and SIXP.on and valid(S.six) then local a, b = S.six:K2_GetActorLocation(), S.mono:K2_GetActorLocation(); farSix = math.sqrt((a.X - b.X)^2 + (a.Y - b.Y)^2 + (a.Z - b.Z)^2) > 1500 end end)
+              SCN.pinMonoFar[la] = farSix or nil
               PINS.sig = "#"; pcall(pinTick, true)
               if LVLEN and LVLEN.a and LVLEN.a ~= 0 then
                 pcall(function()
@@ -24225,26 +24234,7 @@ function trxHook()
           -- GetHeliosPlaypalPawn()) — напарница съезжает в болото вслед за игроком. Сцена рассчитана на ИИ, который держится рядом;
           -- у игрока 2 она тащит Шестую через полкарты и роняет. Переход Шестой-игрока дальше 6 м от неё — прерываем мгновенным
           -- переходом на месте: первый получает отказ, и BP_TransitionUsingRootMotion съезд не играет (ветка OnTransitionFailure)
-          if fn == "QueueTransitionAndWait" then
-            local far = false
-            pcall(function() local l, sl = a2:get(), S.six:K2_GetActorLocation(); far = math.sqrt((l.X - sl.X)^2 + (l.Y - sl.Y)^2 + (l.Z - sl.Z)^2) > 600 end)
-            if far then TRX.cancel = { fc = fc, data = a1, t = os.clock() } end
-          end
-        end)
-      end, function(ctx, a1)
-        pcall(function()
-          local c = TRX.cancel; TRX.cancel = nil
-          if not c or fn ~= "QueueTransitionAndWait" then return end
-          local fc = ctx:get()
-          if addrOf(fc) ~= addrOf(c.fc) then return end
-          local ok, e = pcall(function()
-            local d = c.data:get()
-            d.mTransitionDuration = 0; d.mUseAtlasTransition = true; d.mTransitionMask = 0
-            local sl, r = S.six:K2_GetActorLocation(), S.six:K2_GetActorRotation()
-            local yr = math.rad(r.Yaw)
-            fc:QueueTransition(d, { X = sl.X, Y = sl.Y, Z = sl.Z }, { X = math.cos(yr), Y = math.sin(yr), Z = 0 }, nil)
-          end)
-          log("переход Шестой: дальний (сцена для ИИ-напарницы) — прерван переходом на месте: %s", ok and "ok" or tostring(e))
+          -- v0.9.85: НЕ СРАБОТАЛО (00:21:45: мгновенный переход встал в очередь, полёт тот же) — снято; вместо этого сцене нет напарницы
         end)
       end)
     end)
@@ -25235,8 +25225,11 @@ function pinTick(force)
       if S.frames >= untilF then SCN.pin[la] = nil end
     end
     for la, untilF in pairs(SCN.pinMono or {}) do
-      if S.frames < untilF and valid(SCN.obj[la]) and not (SCN.pin[la] and S.frames < SCN.pin[la]) then add(SCN.obj[la], 4, "сценарий: Моно вошёл в его зону") end
-      if S.frames >= untilF then SCN.pinMono[la] = nil end
+      if S.frames < untilF and valid(SCN.obj[la]) and not (SCN.pin[la] and S.frames < SCN.pin[la]) then
+        local far = SCN.pinMonoFar and SCN.pinMonoFar[la]
+        add(SCN.obj[la], far and 12 or 4, far and "сценарий: Моно вошёл в его зону, Шестая далеко — напарника нет" or "сценарий: Моно вошёл в его зону")
+      end
+      if S.frames >= untilF then SCN.pinMono[la] = nil; if SCN.pinMonoFar then SCN.pinMonoFar[la] = nil end end
     end
   end)
   local keys = {}; for k in pairs(want) do keys[#keys + 1] = k end; table.sort(keys)

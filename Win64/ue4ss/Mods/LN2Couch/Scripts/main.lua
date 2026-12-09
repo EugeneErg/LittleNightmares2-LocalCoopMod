@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.78"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.79"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -25888,6 +25888,23 @@ function heroRefsTick()
 end
 local function Tick()
   S.frames = S.frames + 1
+  -- v0.9.79: ПРИВЯЗКИ ИГРОКА 1 — И БЕЗ КООПЕРАТИВА. Пользователь (v0.9.78): «Моно не просыпается, геймпад не реагирует, даже паузу
+  -- не нажать». Мост wake1/bind2 23:39: Моно спит (SleepIdle, ждёт ввода), у контроллера игрока 1 InputComponent пуст (axis=0
+  -- actions=0) — игра при загрузке включила пару привязок второго игрока (подключён в главном меню). sixPlayerBindP1 (v7.00)
+  -- звался только при включённом кооперативе; раньше кооператив включался всегда (мод создавал Шестую / «без Шестой»), с v0.9.78
+  -- на точке без Шестой он не включается. Теперь раз в секунду, пока второй игрок движка есть, а кооператив выключен
+  if SIX_PLAYER and EARLY_P2 and not S.coop and S.frames % 30 == 17 then
+    pcall(function()
+      local pc1, n = nil, 0
+      for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do if valid(c) then n = n + 1; if c.Player.ControllerId == 0 then pc1 = c end end end
+      if not (valid(pc1) and n > 1) then return end
+      S.pc1 = pc1
+      local was = AV.bindOutP1
+      sixPlayerBindP1(true)
+      local out = AV.bindOutP1 or ""
+      if out:find("сделано") and out ~= was then log("второй игрок есть, кооператив выключен — привязки игрока 1 восстановлены: %s", (out:gsub("\n", " | "))) end
+    end)
+  end
   pcall(heroRefsTick)
   if S.frames % 15 == 0 then local okB, eB = pcall(bridgeTick); if not okB then log("мост: ошибка %s", tostring(eB)) end end
   -- v7.21: база точек теперь из пака (docs/smartpoints, sp_categories.txt) — сбор в игре выключен (SPDB_ON)

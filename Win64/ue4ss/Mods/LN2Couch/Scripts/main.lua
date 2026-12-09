@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.54"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.55"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18534,7 +18534,7 @@ function phBusy(p)
 end
 function phFindPoint(p, other)
   local ml = p:K2_GetActorLocation()
-  local best, bd, bl, bdir = nil, 150, nil, nil
+  local best, bd, bl, bdir = nil, 300, nil, nil   -- v0.9.55: до 3 м (было 1,5 — «стоять прямо в точке»)
   for _, o in ipairs(FindAllOf("HoistPlayerInteraction_C") or {}) do
     pcall(function()
       if o:GetFName():ToString():find("CabinLivingRoom") then return end
@@ -18575,12 +18575,22 @@ function p2pHoistTick()
       if not held then st.t = nil
       elseif not (HT and (HT.state or HT.sh)) and not (ost and ost.state and ost.state ~= "cool") and not phBusy(h.p) then
         st.t = (st.t or 0) + 1
-        if st.t >= 12 then
+        if st.t >= 8 then   -- v0.9.55: 0,27 с (было 0,4 — «долго держу кнопку»)
           st.t = nil
           local o, d, L, D = phFindPoint(h.p, ost)
           if o then
             st.o, st.loc, st.dir, st.state, st.at = o, L, D, "approach", S.frames
             msLock(h.pc, true)
+            -- v0.9.55: подход ПЕРЕХОДОМ ИГРЫ (FlowControlComponent.QueueTransition с данными места TransitionStart — так игра
+            -- сама ведёт героя к точке: шагом/бегом с её анимацией). Проба моста qt1: у Моно-игрока переход сработал (прошёл
+            -- 1,3 м к цели). Не вышло — прежний подход
+            st.qt = false
+            local okQ, eQ = pcall(function()
+              local ml = h.p:K2_GetActorLocation()
+              h.p.mFlowControlComponent:QueueTransition(o.TransitionStart, { X = L.X, Y = L.Y, Z = ml.Z }, { X = D.X, Y = D.Y, Z = 0 }, nil)
+            end)
+            st.qt = okQ
+            if not okQ then log("подсадка игроками: переход игры к месту не вышел (%s) — подход модом", tostring(eQ)) end
             log("подсадка игроками: %s идёт в стойку к %s (%.0f см)", h.who, o:GetFName():ToString(), d)
           else
             st.state = "cool"   -- рядом места нет: обычный хват, до отпускания не ищем
@@ -18594,16 +18604,21 @@ function p2pHoistTick()
         local ml = h.p:K2_GetActorLocation()
         local dx, dy = st.loc.X - ml.X, st.loc.Y - ml.Y
         local dist = math.sqrt(dx * dx + dy * dy)
-        -- v0.9.54: подход — бегом самим движением героя, а не сдвигом по 7 см за такт (пользователь: «доплывают», у ИИ
-        -- добегала). Ввод «к месту» с силой (bForce — мимо запрета ввода), предел скорости на время подхода — бег
-        -- (как ускорение Шестой: max(база × 1,6, 340)); добежал до 12 см или 2 с прошло — довод точно
-        if dist > 12 and S.frames - st.at < 60 then
+        local spd = 0; pcall(function() local v = h.p:GetVelocity(); spd = math.sqrt(v.X * v.X + v.Y * v.Y) end)
+        local n = S.frames - st.at
+        local going
+        if st.qt then
+          going = n < 90 and not (dist <= 15 or (n > 15 and spd < 5 and dist < 40))
+        else
+          going = dist > 12 and n < 60
+        end
+        if going and not st.qt then
           local ux, uy = dx / dist, dy / dist
-          if st.mws == nil then
-            pcall(function() local cm = h.p.CharacterMovement; st.mws = cm.MaxWalkSpeed; cm.MaxWalkSpeed = math.max(st.mws * 1.6, 340) end)
-          end
-          pcall(function() h.p:ConsumeMovementInputVector() end)
-          pcall(function() h.p:AddMovementInput({ X = ux, Y = uy, Z = 0 }, 1.0, true) end)
+          local stp = math.min(dist, 9)
+          pcall(function() h.p:K2_SetActorLocation({ X = ml.X + ux * stp, Y = ml.Y + uy * stp, Z = ml.Z }, true, {}, false) end)
+        end
+        if going then
+          -- ждём
         else
           if st.mws then local v = st.mws; st.mws = nil; pcall(function() h.p.CharacterMovement.MaxWalkSpeed = v end) end
           if dist > 12 then log("подсадка игроками: %s не добежал до места за 2 с (осталось %.0f см) — довожу", h.who, dist) end
@@ -18612,7 +18627,10 @@ function p2pHoistTick()
           -- убрала позу мода, решив по режиму 6, что стойку ведёт игра (ошибка: режим 6 давала сама поза мода) — героя
           -- в стойке не было видно (журнал 20:01:59, 20:02:25: режим 1). Поза снова своя; разворот — как велит место
           -- (без +180°: с ним «Моно поворачивается не в ту сторону», v0.9.45)
-          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = phYaw(st.dir) + 180, Roll = 0 }, false, {}, true) end)
+          -- v0.9.55: поворот к месту плавно (такт «turn», до 30°/такт), поза ANIM_Six_HoistReadyFwd без +180°: замер костей
+          -- (мост pz1–pz6, Моно, взгляд −31°): у ReadyFwd таз −35°, голова вперёд по взгляду; у ReadyLoop таз 156° — поза
+          -- снята задом наперёд, отсюда +180° и рывок разворота на 180° перед броском (бросок — взглядом места)
+          pcall(function() h.p:K2_SetActorLocation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, true, {}, true) end)
           -- v0.9.53: НАСТОЯЩАЯ ПРИЧИНА «боком» с v0.9.45: в этом месте файла yawOf — другая функция (стр. ~12665:
           -- поворот → СТРОКА «%.0f» его Yaw), а не направление → градусы (стр. 8248). Взгляд всегда ставился 0°
           -- (журнал v0.9.52 20:33:25: «взгляд 0 (нужен 0)», у места нужно 98°). Своя phYaw. Поза и +180° — как у
@@ -18621,12 +18639,13 @@ function p2pHoistTick()
           -- места (v0.9.47), и при +180° (v0.9.48–50) — у этой позы корень повёрнут на 90°. Должно — лицом к подбегающему.
           -- Мост dir1: у FirstDresserHoist взгляд места помогающего 98° = взгляд умной точки, подсаживаемый — ровно
           -- перед ним (−82° обратно). Актёр — взглядом места, поза «вперёд» (ANIM_Six_HoistReadyFwd)
-          local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
+          local a = msAnim("ANIM_Six_HoistReadyFwd") or msAnim("ANIM_Six_HoistPlayerReadyLoop")
           st.over = msOverride(h.p, a, 1, true)
           st.poseName = a and animName(a) or "нет"
           -- v0.9.52: поворот актёра не держался — герой под контроллером игрока, тот возвращает свой поворот (с ReadyFwd
           -- при взгляде места всё равно «боком», v0.9.51). Ставим поворот и контроллеру, и держим его каждый такт
-          st.yaw = phYaw(st.dir) + 180
+          st.yaw = phYaw(st.dir)
+          if st.poseName == "ANIM_Six_HoistPlayerReadyLoop" then st.yaw = st.yaw + 180 end
           pcall(function() h.pc:SetControlRotation({ Pitch = 0, Yaw = st.yaw, Roll = 0 }) end)
           st.spWas = nil; pcall(function() st.spWas = st.o.SmartPoint:IsEnabled() end)
           local ok1, e1 = pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
@@ -18651,8 +18670,9 @@ function p2pHoistTick()
         if st.yaw and ay then
           local dY = (ay - st.yaw + 540) % 360 - 180
           if math.abs(dY) > 3 then
-            if not st.yawSaid then st.yawSaid = true; log("подсадка игроками: %s в стойке развернуло на %.0f° (взгляд %.0f, нужен %.0f) — держу", h.who, dY, ay, st.yaw) end
-            pcall(function() h.p:K2_SetActorRotation({ Pitch = 0, Yaw = st.yaw, Roll = 0 }, true) end)
+            if not st.yawSaid and S.frames - st.at > 15 then st.yawSaid = true; log("подсадка игроками: %s в стойке развернуло на %.0f° (взгляд %.0f, нужен %.0f) — держу", h.who, dY, ay, st.yaw) end
+            local stepY = math.max(-30, math.min(30, -dY))
+            pcall(function() h.p:K2_SetActorRotation({ Pitch = 0, Yaw = ay + stepY, Roll = 0 }, true) end)
           end
         end
         if S.frames - st.at == 15 then

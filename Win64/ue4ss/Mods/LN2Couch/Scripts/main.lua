@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.81"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.82"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17469,7 +17469,21 @@ function zoneLogHook()
           if not valid(lsa) then return end
           local la = addrOf(lsa)
           SCN.obj[la] = lsa
-          if who == "Моно" then SCN.monoIn[la] = S.frames; return end
+          if who == "Моно" then
+            SCN.monoIn[la] = S.frames
+            -- v0.9.82: ЗОНУ ПРОШЁЛ МОНО — СЦЕНАРИЙ НА «КТО ИГРОК» ПОЛУЧАЕТ МОНО. Пользователь: «Моно ушёл далеко вперёд, Шестая к нему
+            -- полетела». Журнал 00:01:26.94: Моно вошёл в BarnToSwampTransitionTrigger; байт-код LVL_1_550_Swamp (r34, вход 26282 →
+            -- 13471): DoOnce «SlideIntoSwamp» → AlignAndTransition(GetHeliosPlayerPawn()) — съезд в болото. Рядом был охотник, и правило
+            -- «сценарий уровня — ближний к врагу» (v8.38, lvlenemy) отдало Шестую (она в сарае, ближе к нему) — её выровняло и повело
+            -- переходом через 53 м (режим 6 в 26.99). Теперь вход Моно в зону сценария привязывает этот сценарий к Моно (флаг 4,
+            -- раньше правила врага) на 10 тактов — сцена, запущенная его входом, идёт над ним
+            if fn == "OnBeginOverlap" then
+              SCN.pinMono = SCN.pinMono or {}
+              SCN.pinMono[la] = S.frames + 10; SCN.pin[la] = nil
+              PINS.sig = "#"; pcall(pinTick, true)
+            end
+            return
+          end
           local inM = false; pcall(function() inM = vol:IsPawnOverlapping(S.mono) end)
           if inM then return end
           local zn = ""; pcall(function() zn = vol:GetFName():ToString() end)
@@ -25135,6 +25149,10 @@ function pinTick(force)
     for la, untilF in pairs(SCN.pin) do
       if S.frames < untilF and S.frames - (SCN.monoIn[la] or -1000) > 15 and valid(SCN.obj[la]) then add(SCN.obj[la], 1, "сценарий: Шестая в его зоне") end
       if S.frames >= untilF then SCN.pin[la] = nil end
+    end
+    for la, untilF in pairs(SCN.pinMono or {}) do
+      if S.frames < untilF and valid(SCN.obj[la]) and not (SCN.pin[la] and S.frames < SCN.pin[la]) then add(SCN.obj[la], 4, "сценарий: Моно вошёл в его зону") end
+      if S.frames >= untilF then SCN.pinMono[la] = nil end
     end
   end)
   local keys = {}; for k in pairs(want) do keys[#keys + 1] = k end; table.sort(keys)

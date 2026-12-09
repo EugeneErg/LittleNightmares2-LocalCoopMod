@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.60"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.61"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -9763,6 +9763,7 @@ SCATCH = SCATCH or { state = nil }
 SFR = SFR or {}
 function sixFallRescueTick()
   if not (SIXP and SIXP.on and SIX_PLAYER) then SFR.p = nil; return end
+  if FALLX and FALLX.ok then SFR.p = nil; return end   -- v0.9.61: перенос отменяет перехват (fallxPost), костыль не нужен
   local six = S.six; if not valid(six) then SFR.p = nil; return end
   if (MC and MC.state) or (SCATCH and SCATCH.state) or S.msLift or (HT and (HT.state or HT.sh)) then SFR.p = nil; return end
   local p = six:K2_GetActorLocation()
@@ -18894,6 +18895,70 @@ function playerOnlyLandingTick()
     end
   end
 end
+-- v0.9.61: ПАДЕНИЕ ШЕСТОЙ-ИГРОКА — КАК У МОНО, БЕЗ КОСТЫЛЯ. Разбор (байт-код r31/r32): у моста (LVL_1_100_TutorialJumpLong)
+-- зона TriggerBox6_2 при входе пешки ТИПА «напарник» (GetPawnType) переносит напарника на HackTeleportTarget
+-- (GetHeliosPlaypalPawn → K2_SetActorLocation) — «спасение напарника» сценарием. Ниже — BP_DeathVolume (SupportedPawnTypes 6,
+-- PlayPitfallDeathScream): MatchesPawnTypeMask → DeathSystem.Kill + крик падения. Моно спасения нет — он долетает и гибнет.
+-- Прежний способ (v8.94, sixFallRescueTick): дать перенести, потом убить — виден перенос, нет крика, ловит только похожие случаи.
+-- Теперь: (1) перехват переноса — любой сценарий, переносящий Шестую-игрока ВВЕРХ (> 1 м) во время падения (вниз быстрее
+-- 400 см/с), отменяется в тот же такт: место и скорость возвращаются, она падает дальше в зону смерти игры (крик и смерть
+-- игры). (2) Зоны смерти, где маска героев без напарника, на время «Шестая у игрока» берут и её (маска |= 4, как PFE у зон)
+FALLX = FALLX or { pre = nil, n = 0, dv = {} }
+function fallxPre(ctx)
+  FALLX.pre = nil
+  if not (SIXP and SIXP.on and valid(S.six)) then return end
+  local a = nil; pcall(function() a = ctx:get() end)
+  if not a or addrOf(a) ~= addrOf(S.six) then return end
+  pcall(function()
+    local v = S.six:GetVelocity()
+    if v.Z < -400 then FALLX.pre = { p = S.six:K2_GetActorLocation(), v = { X = v.X, Y = v.Y, Z = v.Z } } end
+  end)
+end
+function fallxPost(ctx)
+  local pre = FALLX.pre; FALLX.pre = nil
+  if not pre then return end
+  pcall(function()
+    local np = S.six:K2_GetActorLocation()
+    local up = np.Z - pre.p.Z
+    local dh = math.sqrt((np.X - pre.p.X) ^ 2 + (np.Y - pre.p.Y) ^ 2)
+    if up < 100 then return end
+    S.six:K2_SetActorLocation(pre.p, false, {}, true)
+    pcall(function() S.six.CharacterMovement.Velocity = pre.v end)
+    pcall(function() S.six.CharacterMovement:SetMovementMode(3, 0) end)
+    FALLX.n = FALLX.n + 1
+    log("падение Шестой-игрока: сценарий перенёс её вверх на %.0f см (вбок %.0f) — «спасение напарника»; отменил, падает дальше, как Моно (раз %d)", up, dh, FALLX.n)
+  end)
+end
+function fallxHook()
+  if FALLX.hooked then return end
+  FALLX.hooked = true
+  local res = {}
+  for _, fn in ipairs({ "/Script/Engine.Actor:K2_SetActorLocation", "/Script/Engine.Actor:K2_SetActorLocationAndRotation", "/Script/Engine.Actor:K2_TeleportTo" }) do
+    local ok, e = pcall(function() RegisterHook(fn, function(ctx) fallxPre(ctx) end, function(ctx) fallxPost(ctx) end) end)
+    if ok and fn:find("K2_SetActorLocation$") then FALLX.ok = true end
+    res[#res + 1] = fn:match(":(.+)$") .. " " .. (ok and "есть" or ("нет: " .. tostring(e)))
+  end
+  log("падение Шестой-игрока: перехват переноса сценарием — %s", table.concat(res, "; "))
+end
+function fallxDeathVolumesTick()
+  local on = SIXP and SIXP.on and valid(S.six)
+  for _, dv in ipairs(FindAllOf("BP_DeathVolume_C") or {}) do
+    pcall(function()
+      local k = addrOf(dv)
+      local m = dv.SupportedPawnTypes
+      local rec = FALLX.dv[k]
+      if on then
+        if (m // 4) % 2 == 0 then
+          FALLX.dv[k] = { r = refOf(dv), was = m }
+          dv.SupportedPawnTypes = m + 4
+          log("падение Шестой-игрока: зона смерти %s — маска %d → %d (и Шестая, пока она у игрока)", dv:GetFName():ToString(), m, m + 4)
+        end
+      elseif rec then
+        dv.SupportedPawnTypes = rec.was; FALLX.dv[k] = nil
+      end
+    end)
+  end
+end
 function sixPlayerSupportTick()
   pcall(sixPlayerPostWatch)
   pcall(poiSixTick)
@@ -25558,6 +25623,7 @@ local function Tick()
   pcall(snWatch)
   pcall(nomeWatch)
   SPT("такт: начало")
+  if S.frames % 60 == 23 and FALLX and next(FALLX.dv) ~= nil and not (SIXP and SIXP.on) then pcall(fallxDeathVolumesTick) end   -- v0.9.61: вернуть маски зон смерти
   if S.swap then S.pc1 = S.swap.pc
   -- (реже: пока героя нет — меню/загрузка — частый перебор объектов опасен, игра их как раз удаляет)
   elseif (not valid(S.pc1) and S.frames % 30 == 0) or (S.frames % 120 == 0) then S.pc1 = findPC1() end
@@ -25871,6 +25937,8 @@ local function Tick()
       if not S.paused then local okS, eS = pcall(sixPlayerSupportTick); if not okS and not S.spsErr then S.spsErr = true; log("Шестая-игрок: поддержка — ошибка %s", tostring(eS)) end end
       if not S.paused then local okP, eP = pcall(p2pHoistTick); if not okP and not S.phErr then S.phErr = true; log("подсадка игроками: ошибка %s", tostring(eP)) end end
       if not S.paused then local okL, eL = pcall(playerOnlyLandingTick); if not okL and not S.polErr then S.polErr = true; log("прыжки Шестой (только для игрока): ошибка %s", tostring(eL)) end end
+      if not FALLX.hooked then pcall(fallxHook) end
+      if S.frames % 60 == 23 then pcall(fallxDeathVolumesTick) end
     elseif P2early() then
       -- v6.62: кооператив включён, клон ещё не встал (Шестая спит) — экран уже делится, второй вид на Шестой
       SPT("такт: экран (до клона)")

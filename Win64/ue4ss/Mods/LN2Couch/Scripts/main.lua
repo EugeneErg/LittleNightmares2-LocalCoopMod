@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.59"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.60"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18860,6 +18860,40 @@ function p2pHoistTick()
     end
   end
 end
+-- v0.9.60: ПРЫЖКИ ШЕСТОЙ-ИГРОКА ПО ПРЕДМЕТАМ «ТОЛЬКО ДЛЯ ИГРОКА». Пользователь: клетка на вереске (PP_FallingCage) рвётся,
+-- когда прыгает Моно, от Шестой — ничего. Байт-код (r30): зона TV_PlayerDetection при входе пешки проверяет GetPawnType ==
+-- «игрок» и только тогда подписывается на её события (PlayerStateEvent: прыгнул → приземлился → PlayerLanded: TimesJumped+1,
+-- ≥ JumpsRequired — CageFall, иначе BounceCage). Это проверка ТИПА пешки — не фильтр зоны (его чиним системно, PFE) и не
+-- «кто игрок» (GetHeliosPlayerPawn — подменяет библиотека). Шестая-игрок прыгнула и приземлилась в зоне — зовём то же, что
+-- игра зовёт для Моно. Таблица: класс → зона и событие; новые такие предметы — сюда
+PLAYER_ONLY_LANDING = {
+  PP_FallingCage_C = { zone = "TV_PlayerDetection", call = "PlayerLanded", done = function(o) local t, r = 0, 99; pcall(function() t = o.TimesJumped; r = o.JumpsRequired end); return t >= r end },
+}
+POL = POL or { prev = nil, jumped = false }
+function playerOnlyLandingTick()
+  if not (SIXP and SIXP.on and valid(S.six)) then return end
+  local m = 0; pcall(function() m = S.six.CharacterMovement.MovementMode end)
+  local prev = POL.prev; POL.prev = m
+  if m == 3 and prev ~= 3 then
+    local vz = 0; pcall(function() vz = S.six:GetVelocity().Z end)
+    POL.jumped = vz > 100
+  end
+  if not (m == 1 and prev == 3 and POL.jumped) then return end
+  POL.jumped = false
+  for cls, cfg in pairs(PLAYER_ONLY_LANDING) do
+    for _, o in ipairs(FindAllOf(cls) or {}) do
+      pcall(function()
+        if cfg.done and cfg.done(o) then return end
+        local z = o[cfg.zone]
+        local inZone = false; pcall(function() inZone = z:IsOverlappingActor(S.six) end)
+        if not inZone then return end
+        local ok, e = pcall(function() o[cfg.call](o) end)
+        local t, r = "?", "?"; pcall(function() t = tostring(o.TimesJumped); r = tostring(o.JumpsRequired) end)
+        log("Шестая-игрок: приземлилась на %s — %s (как у Моно): %s; прыжков %s из %s", o:GetFName():ToString(), cfg.call, ok and "ok" or tostring(e), t, r)
+      end)
+    end
+  end
+end
 function sixPlayerSupportTick()
   pcall(sixPlayerPostWatch)
   pcall(poiSixTick)
@@ -25836,6 +25870,7 @@ local function Tick()
       if not S.paused then local okI, eI = pcall(sixPlayerInsertTick); if not okI and not S.spiErr then S.spiErr = true; log("Шестая-игрок: вставка — ошибка %s", tostring(eI)) end end
       if not S.paused then local okS, eS = pcall(sixPlayerSupportTick); if not okS and not S.spsErr then S.spsErr = true; log("Шестая-игрок: поддержка — ошибка %s", tostring(eS)) end end
       if not S.paused then local okP, eP = pcall(p2pHoistTick); if not okP and not S.phErr then S.phErr = true; log("подсадка игроками: ошибка %s", tostring(eP)) end end
+      if not S.paused then local okL, eL = pcall(playerOnlyLandingTick); if not okL and not S.polErr then S.polErr = true; log("прыжки Шестой (только для игрока): ошибка %s", tostring(eL)) end end
     elseif P2early() then
       -- v6.62: кооператив включён, клон ещё не встал (Шестая спит) — экран уже делится, второй вид на Шестой
       SPT("такт: экран (до клона)")

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.75"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.76"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18470,6 +18470,32 @@ end
 -- +0x18 RawValue (FVector), +0x24 Value (FVector). Находим без жёстких чисел: перебираем массивы в объекте, элемент
 -- годится, только если его Value совпадает с тем, что отдаёт GetInputAnalogKeyState, — затем пишем нули в RawValue/Value
 P2AX = P2AX or { stride = 0x1E0 }
+-- v0.9.76: КАМЕРА ПРИЛЕТАЕТ С НАЧАЛЬНОЙ ТОЧКИ УРОВНЯ. Разбор v0.9.75 (журнал 23:27:20): игрок 2 движка до взятия Шестой стоит на
+-- PLVLInitialPlayerStart (−5096, −48434) — его камера там; Possess(Шестая) в 20.24 → камера игрока 2 летит к ней 600 м (−46625 →
+-- −26747 → 11277), и в тот же кадр камера ИГРОКА 1 (была у Моно, −6374, 11249) оказывается на её пути (−31446) и ~4 с летит назад
+-- (камеры комнат общие). Срез: 5 с после взятия у каждого игрока, если камера дальше 30 м от того, на кого смотрит, —
+-- CameraManager.TeleportFixup(разница) (так игра двигает камеру при переносе героя), не больше 10 раз
+CAMFIX = CAMFIX or {}
+function camFixTick()
+  if not CAMFIX.untilT then return end
+  if os.clock() > CAMFIX.untilT then CAMFIX.untilT = nil; CAMFIX.n = nil; return end
+  for _, pc in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+    pcall(function()
+      if not valid(pc) then return end
+      local cm = pc.PlayerCameraManager; if not valid(cm) then return end
+      local vt = pc:GetViewTarget(); if not valid(vt) then return end
+      if cname(vt):find("Controller") then return end
+      local cl, tl = cm:GetCameraLocation(), vt:K2_GetActorLocation()
+      local dx, dy, dz = tl.X - cl.X, tl.Y - cl.Y, tl.Z - cl.Z
+      local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+      if d < 3000 then return end
+      CAMFIX.n = (CAMFIX.n or 0) + 1
+      if CAMFIX.n > 10 then return end
+      local ok, e = pcall(function() cm:TeleportFixup({ X = dx, Y = dy, Z = dz }, false) end)
+      log("камера: игрок %s — камера в %.0f м от %s (прилёт издалека) — перенос сразу: %s", tostring(pc.Player.ControllerId + 1), d / 100, cname(vt), ok and "ok" or tostring(e))
+    end)
+  end
+end
 -- v0.9.70: ОСЬ ОТ ОДНОГО ТОЛЧКА. Пользователь: «разбудил Шестую стиком влево — проснулась и бесконечно бежит влево, хотя стик
 -- не держу». Тот же корень, что v0.9.14/15: пока у контроллера игрока 2 нет пешки (Шестая спит под ИИ), движок не получает
 -- «стик отпущен» и держит последнее значение оси; после Possess игра отдаёт его. Сброс v0.9.15 срабатывал только при |ось| >
@@ -23975,6 +24001,12 @@ function sixPlayerTakeCore(c, six)
   end
   EP.placed = EP.placed or {}; EP.placed[addrOf(six)] = true
   pcall(function() c:UnPossess() end)
+  -- v0.9.76: камеру игрока 2 — сразу к Шестой (до Possess она у начальной точки уровня, иначе летит через весь уровень)
+  pcall(function()
+    local cm = c.PlayerCameraManager; local cl, tl = cm:GetCameraLocation(), six:K2_GetActorLocation()
+    local dx, dy, dz = tl.X - cl.X, tl.Y - cl.Y, tl.Z - cl.Z
+    if dx * dx + dy * dy + dz * dz > 3000 * 3000 then cm:TeleportFixup({ X = dx, Y = dy, Z = dz }, false); log("камера: игрок 2 — камера перенесена к Шестой до взятия (была в %.0f м)", math.sqrt(dx * dx + dy * dy + dz * dz) / 100) end
+  end)
   local okP = p2Possess(c, six)
   pcall(function() c:SetActorTickEnabled(true) end); EP.tickOff = nil
   pcall(p1Listener, "Шестая взята вторым игроком")   -- v8.14: как при клоне («герой игрока 2 взят»)
@@ -24029,6 +24061,7 @@ function sixPlayerTakeCore(c, six)
     if math.abs(ax) > 1.05 or math.abs(ay) > 1.05 then log("Шестая — второй игрок: ось стика накоплена (%.2f, %.2f) — сброс: %s", ax, ay, tostring(p2AxisReset(c))) end
   end)
   SIXP.axUntil = S.frames + 45   -- v0.9.70: 3 с после взятия сверяем ось движка с настоящим стиком (p2AxisStaleTick)
+  CAMFIX.untilT = os.clock() + 5   -- v0.9.76: 5 с после взятия — камеры не прилетают издалека (camFixTick)
   log("Шестая — второй игрок: взял (Possess %s, связи %s, набор поверх %s)", okP and "ok" or "ошибка", w, valid(SIXP.set) and SIXP.set:GetFName():ToString() or "-")
   -- v7.41: зоны, которые ИИ Шестой прошёл, пока доигрывал сцену, сценарий мог ещё не ждать (журнал v7.39: Шестая под ИИ
   -- вошла в зоны у выхода из комнаты подвала за 1 с до конца шага ComeOut; дверь открылась, только когда их прошёл Моно).
@@ -24123,6 +24156,7 @@ function sixPlayerTick()
   if S.coop then sixPlayerBindP1(false) end
   if SIXP.on then pcall(sixPlayerDiag) end
   if SIXP.on and SIXP.axUntil then pcall(p2AxisStaleTick) end
+  if CAMFIX.untilT then pcall(camFixTick) end
   if not (S.coop and valid(S.mono) and valid(S.pc1)) then if SIXP.on then sixPlayerRelease("кооператив выключен") end; return end
   local six = S.six
   -- v0.9.35: ШЕСТАЯ ПОЯВИЛАСЬ, КОГДА КООПЕРАТИВ УЖЕ ВКЛЮЧЁН БЕЗ НЕЁ. Пользователь: «дошёл до неё — ведёт себя как ИИ и

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.68"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.69"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -15629,6 +15629,46 @@ end
 -- смерти/перезапуска (Kill героя в кооперативе, RespawnPlayer, ConfirmKill) у всех спаунеров Шестой WakeUpImmediately =
 -- true, через 20 с — как было (первое появление Шестой по сюжету не трогаем)
 SIXWAKE = SIXWAKE or { orig = {} }
+-- v0.9.69: ШЕСТАЯ ПОЯВЛЯЕТСЯ СПЯЩЕЙ, КАК МОНО, И ПРОСЫПАЕТСЯ ОТ ИГРОКА 2. Пользователь (v0.9.68): «Шестая появляется стоя, когда
+-- Моно правильно появляется спящим». v0.9.64–68 включали спаунерам WakeUpImmediately — сон пропадал. Теперь сон как в игре
+-- (ИИ: SleepOnSpawn, байт-код r33: просыпается по ключу доски «/Spawn/Wake Up Override», который спаунер ставит по событию мира
+-- PlayerStartWakeUp через DelayAfterPlayerWakeUp — то есть после пробуждения Моно). Игрок 2 будит её сам, как игрок 1 Моно:
+-- любое нажатие/стик на геймпаде 2, пока она спит, — мод зовёт у её спаунера тот же обработчик события PlayerStartWakeUp
+-- с задержкой 0. Проснулась — взятие как обычно (сразу после анимации пробуждения)
+SIX_SPAWN_AWAKE = false
+SIXSLEEP = SIXSLEEP or {}
+function sixSleepWakeTick(six)
+  if SIXSLEEP.restoreT and os.clock() > SIXSLEEP.restoreT then
+    SIXSLEEP.restoreT = nil
+    pcall(function() local r = SIXSLEEP.rst; if r and valid(r.sp) then r.sp.DelayAfterPlayerWakeUp.Min = r.mn; r.sp.DelayAfterPlayerWakeUp.Max = r.mx end end)
+    SIXSLEEP.rst = nil
+  end
+  if not valid(six) or (SIXP and SIXP.on) then return end
+  local stn = nil; pcall(function() stn = six.mAnimationControlComponent.mCurrentStateName:ToString() end)
+  if not (stn and stn:find("^Sleep")) then return end
+  if SIXSLEEP.a == addrOf(six) then return end
+  local slot = pickP2Slot(); local p = slot and PADS and PADS.slots and PADS.slots[slot]
+  if not p then return end
+  local b = (p.buttons or 0) - ((p.buttons // 0x0020) % 2) * 0x0020 - ((p.buttons // 0x0010) % 2) * 0x0010   -- без «-» (кооператив) и Start (пауза)
+  local act = b ~= 0 or math.abs(p.lx) > 0.35 or math.abs(p.ly) > 0.35 or p.lt > 0.3 or p.rt > 0.3
+  if not act then return end
+  SIXSLEEP.a = addrOf(six)
+  local sp = nil
+  for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do
+    pcall(function() if valid(a) and valid(a.mPawnReference) and addrOf(a.mPawnReference) == addrOf(six) then sp = a end end)
+  end
+  if not sp then log("пробуждение: игрок 2 будит Шестую — её спаунер не найден (проснётся после Моно, как в игре)"); return end
+  pcall(function()
+    local d = sp.DelayAfterPlayerWakeUp
+    SIXSLEEP.rst = { sp = sp, mn = d.Min, mx = d.Max }
+    d.Min = 0; d.Max = 0
+    SIXSLEEP.restoreT = os.clock() + 3
+  end)
+  local ok, e = pcall(function()
+    sp["BndEvt__WorldEventReceiver_K2Node_ComponentBoundEvent_0_WorldEventDelegate__DelegateSignature"](sp, { mCustomEventID = FName("PlayerStartWakeUp") }, 0.0)
+  end)
+  log("пробуждение: игрок 2 будит Шестую (%s) — событие PlayerStartWakeUp у %s: %s", stn, sp:GetFName():ToString(), ok and "ok" or tostring(e))
+end
 -- v0.9.68: от Kill/RespawnPlayer до пересоздания героев (Моно сменился) или 15 с кооператив не включается (см. ниже)
 function rstpBlocks(m)
   if not (RSTP and valid(m)) then return false end
@@ -15640,6 +15680,8 @@ end
 function sixWakeArm(why)
   if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then return end
   SIXWAKE.untilT = os.clock() + 20
+  -- v0.9.69: спаунеры больше не трогаем — Шестая появляется спящей, как Моно, и просыпается от геймпада 2 (sixSleepWakeTick)
+  if not SIX_SPAWN_AWAKE then return end
   local n = 0
   for _, sp in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do
     pcall(function()
@@ -24035,6 +24077,7 @@ function sixPlayerTick()
     end
   end
   if not valid(six) then return end
+  pcall(sixSleepWakeTick, six)
   -- v7.12: возраст Шестой считаем с первого кадра, когда мод её видит (журнал v7.11: «только появилась» спустя 10 с —
   -- отсчёт начинался с первого вопроса «готова ли», а до него такт выходил раньше по причинам «занята»)
   SIXP.born = SIXP.born or {}

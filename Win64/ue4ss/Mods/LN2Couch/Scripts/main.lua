@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.80"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.81"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -15459,8 +15459,34 @@ function p2MortalTick()
         hd.mImmuneToDamage = want
         log("смерть: Шестая игрока 2 — неуязвимость %s (как у Моно)", tostring(want))
       end
+      -- v0.9.81: СМЕРТИ КАК У МОНО. Пользователь: «в Моно выстрел — брызги, падает и умирает; в Шестую — ничего, чуть бегает и
+      -- исчезает». Мост dh1: таблица смертей HealthAndDamageComponent.mDeathHandlers (вид урона → DeathHandlerDataAsset) у Моно —
+      -- 1 дробь, 2 падение, 3 удар о, 5 взрыв, 7 ток; у Шестой — только 2. Урон дробью без строки в таблице игра смертью не ведёт
+      -- (здоровье ≤ 0, сцены нет) — мод находил гибель по здоровью и перезапускал точку. Теперь пока Шестая у игрока 2 — недостающие
+      -- строки берутся у Моно (TMap:Add, мост dh3), отдали ИИ — добавленные убираются
+      if P2MORT.dt ~= addrOf(six) then
+        local added = {}
+        local mm, sm = mh.mDeathHandlers, hd.mDeathHandlers
+        mm:ForEach(function(k, v)
+          local key = k:get()
+          if not sm:Contains(key) then
+            local okA = pcall(function() sm:Add(key, v:get()) end)
+            if okA then added[#added + 1] = key end
+          end
+        end)
+        P2MORT.dt, P2MORT.dtHd, P2MORT.dtAdded = addrOf(six), refOf(hd), added
+        local nm = {}; for _, k in ipairs(added) do nm[#nm + 1] = DMG_SRC[k] or tostring(k) end
+        log("смерть: Шестой игрока 2 — смерти как у Моно (добавлено: %s)", #nm > 0 and table.concat(nm, ", ") or "ничего")
+      end
     end)
-  elseif P2MORT.a then
+  elseif P2MORT.a or P2MORT.dt then
+    pcall(function()
+      if P2MORT.dt and refAlive(P2MORT.dtHd) then
+        local sm = P2MORT.dtHd.o.mDeathHandlers
+        for _, k in ipairs(P2MORT.dtAdded or {}) do pcall(function() sm:Remove(k) end) end
+      end
+    end)
+    P2MORT.dt, P2MORT.dtHd, P2MORT.dtAdded = nil, nil, nil
     pcall(function() if refAlive(P2MORT.hd) then P2MORT.hd.o.mImmuneToDamage = P2MORT.orig end end)
     P2MORT.a, P2MORT.hd, P2MORT.orig = nil, nil, nil
   end

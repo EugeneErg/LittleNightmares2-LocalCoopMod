@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.45"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.46"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18489,11 +18489,34 @@ P2P_HOIST = true
 PH = PH or { h = {} }
 function phHeroes()
   local t = {}
-  if valid(S.mono) then t[#t + 1] = { k = "mono", who = "Моно", p = S.mono, pc = S.pc1,
-    rt = function() return (PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger") end } end
-  if SIXP and SIXP.on and valid(S.six) then t[#t + 1] = { k = "six", who = "Шестая", p = S.six, pc = SIXP.pc,
-    rt = function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; return (st and st.rt and st.rt > 0.5) or false end } end
+  -- v0.9.46: курок с «отпущен — только 5 тактов подряд» (v0.9.45 читала сырой курок: журнал 19:51:56–19:52:15 — Шестая
+  -- 4 раза «отпустил до стойки» через 0,2–0,5 с, хотя игрок держал; данные геймпада второго мигают)
+  if valid(S.mono) then t[#t + 1] = { k = "mono", who = "Моно", p = S.mono, pc = S.pc1, rt = phRt1 } end
+  if SIXP and SIXP.on and valid(S.six) then t[#t + 1] = { k = "six", who = "Шестая", p = S.six, pc = SIXP.pc, rt = phRt2 } end
   return t
+end
+PH.rt1 = PH.rt1 or { v = false, off = 0 }
+function phRt1()
+  local raw = (PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger")
+  local r = PH.rt1
+  if r.f ~= S.frames then
+    r.f = S.frames
+    if raw then r.v, r.off = true, 0 else r.off = r.off + 1; if r.off >= 5 then r.v = false end end
+  end
+  return r.v
+end
+PH.rt2 = PH.rt2 or { v = false, off = 0 }
+function phRt2()
+  local r = PH.rt2
+  if r.f ~= S.frames then
+    r.f = S.frames
+    local st = nil
+    pcall(function() local sl = pickP2Slot(); st = sl and PADS.slots[sl] end)
+    if st and st.rt then   -- нет данных о геймпаде — прежнее значение
+      if st.rt > 0.5 then r.v, r.off = true, 0 else r.off = r.off + 1; if r.off >= 5 then r.v = false end end
+    end
+  end
+  return r.v
 end
 function phBusy(p)
   local busy = false
@@ -18572,9 +18595,10 @@ function p2pHoistTick()
           pcall(function() h.p:K2_SetActorLocation({ X = ml.X + ux * stp, Y = ml.Y + uy * stp, Z = ml.Z }, true, {}, false) end)
         else
           pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
-          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = yawOf(st.dir) + 180, Roll = 0 }, false, {}, true) end)
-          local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
-          st.over = msOverride(h.p, a, 1, true)
+          -- v0.9.46: стойку ведёт игра (после ActivateInteraction помогающий в её состоянии — режим 6, журнал 19:52:36),
+          -- своя поза мода и разворот на +180° ей мешали — «Моно поворачивается не в ту сторону». Ставим как велит место
+          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = yawOf(st.dir), Roll = 0 }, false, {}, true) end)
+          st.over = false
           st.spWas = nil; pcall(function() st.spWas = st.o.SmartPoint:IsEnabled() end)
           local ok1, e1 = pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
           local ok2, e2 = pcall(function() st.o:ActivateInteraction(true) end)
@@ -18594,6 +18618,19 @@ function p2pHoistTick()
         log("подсадка игроками: игра начала подсадку у %s (помогает %s, подсаживается %s)", st.o:GetFName():ToString(), h.who, who)
       elseif not held then phEnd(h, st, "отпустил стойку")
       else
+        if S.frames - st.at == 15 then
+          local mm = "?"; pcall(function() mm = tostring(h.p.CharacterMovement.MovementMode) end)
+          log("подсадка игроками: %s в стойке 0,5 с — режим движения %s (6 — стойку ведёт игра)", h.who, mm)
+        end
+        -- v0.9.46: место само выключается, если никто не пришёл (журнал 19:52:44→19:52:50, ~6,5 с) — пока держит стойку, включаем снова
+        if (S.frames - st.at) % 15 == 7 then
+          local act = true; pcall(function() act = st.o:IsActive() end)
+          if not act then
+            pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
+            pcall(function() st.o:ActivateInteraction(true) end)
+            if not st.reSaid then st.reSaid = true; log("подсадка игроками: место у %s выключилось само (никто не пришёл) — %s держит стойку, включил снова", st.o:GetFName():ToString(), h.who) end
+          end
+        end
         -- помогающий — наш герой (ИИ Шестой мог занять умную точку и стать помогающим сам)
         if (S.frames - st.at) % 10 == 0 then
           local ia = nil; pcall(function() ia = addrOf(st.o.mInitiator) end)

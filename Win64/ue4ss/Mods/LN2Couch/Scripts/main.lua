@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.62"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.63"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -15618,9 +15618,14 @@ function checkpointSixTick()
 end
 P2DEATH = P2DEATH or {}
 function p2DeathTick()
-  if not P2DEATH.at then return end
-  if S.frames - P2DEATH.at < 75 then return end
-  P2DEATH.at = nil
+  if P2DEATH.cf then
+    if os.clock() < P2DEATH.cf then return end
+    P2DEATH.cf = nil
+  else
+    if not P2DEATH.at then return end
+    if S.frames - P2DEATH.at < 75 then return end
+    P2DEATH.at = nil
+  end
   local monoAlive = true; pcall(function() monoAlive = S.mono:IsAlive() ~= false end)
   if not monoAlive then log("смерть: Моно тоже погиб — возрождением занимается игра"); return end
   local pc = nil
@@ -23460,7 +23465,16 @@ function playpalBoundsTick()
             -- v0.9.62: игра подтвердила смерть — перезапуск с точки её путём; своё возрождение Шестой (p2DeathTick) отменяем.
             -- Журнал 21:48:34–40: зона смерти убила Шестую-игрока → ConfirmKill → игра пересоздала героев (38.6), а через 2,5 с
             -- мод ещё раз позвал RespawnPlayer (40.7) — второй игрок пропал, «Шестая остаётся под ИИ»
-            if P2DEATH and P2DEATH.at then P2DEATH.at = nil; log("смерть: игра подтвердила смерть — своё возрождение Шестой отменено") end
+            -- v0.9.63: …но это было неверно. Журнал v0.9.62 21:53:46–21:54:25: Kill Шестой-игрока → ConfirmKill у её
+            -- BP_Pitfall_DeathHandler → второй игрок снят → игра НЕ перезапустила точку (Моно играл дальше; «появился» в
+            -- журнале — сторож мода после сброса ссылок, не пересоздание), через 37 с спаунер вернул Шестую. Подтверждённая
+            -- смерть НАПАРНИЦЫ игру не перезапускает — перезапуск делает мод тем же вызовом, что «Начать с точки» в меню
+            -- (SpawningSystemsLibrary.RespawnPlayer), через 3,5 с после ConfirmKill (столько же игра ждёт после смерти Моно,
+            -- v8.61: 44.44 → 47.2). Если за это время игра сама перезапустила (счёт возрождений/другой Моно) — не трогаем
+            if P2DEATH and P2DEATH.at then
+              P2DEATH.at = nil; P2DEATH.cf = os.clock() + 3.5
+              log("смерть: игра подтвердила смерть Шестой-игрока — напарницу игра не возрождает; перезапуск с точки через 3,5 с")
+            end
             -- v8.61: смерть — тоже сразу в ConfirmKill. Отсчёт от Kill (+45 тактов ≈ 4 с) опоздал: журнал v8.60 20:02 —
             -- Kill 42.57, ConfirmKill 44.44, герои пересозданы в 47.2, второй игрок не убран → его контроллер уничтожен,
             -- LocalPlayer id=1 остался пустым, CreatePlayer — nil, Шестая у ИИ до конца (то же 19:58)

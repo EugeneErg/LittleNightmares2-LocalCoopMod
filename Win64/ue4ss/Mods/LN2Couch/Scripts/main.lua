@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.53"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.54"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18549,6 +18549,7 @@ function phFindPoint(p, other)
   return best, bd, bl, bdir
 end
 function phEnd(h, st, why)
+  if st.mws then local v = st.mws; st.mws = nil; pcall(function() h.p.CharacterMovement.MaxWalkSpeed = v end) end
   if st.over then msStop(h.p); st.over = false end
   msLock(h.pc, false)
   if st.o and valid(st.o) and st.activated then
@@ -18593,12 +18594,19 @@ function p2pHoistTick()
         local ml = h.p:K2_GetActorLocation()
         local dx, dy = st.loc.X - ml.X, st.loc.Y - ml.Y
         local dist = math.sqrt(dx * dx + dy * dy)
-        if dist > 6 and S.frames - st.at < 45 then
+        -- v0.9.54: подход — бегом самим движением героя, а не сдвигом по 7 см за такт (пользователь: «доплывают», у ИИ
+        -- добегала). Ввод «к месту» с силой (bForce — мимо запрета ввода), предел скорости на время подхода — бег
+        -- (как ускорение Шестой: max(база × 1,6, 340)); добежал до 12 см или 2 с прошло — довод точно
+        if dist > 12 and S.frames - st.at < 60 then
           local ux, uy = dx / dist, dy / dist
+          if st.mws == nil then
+            pcall(function() local cm = h.p.CharacterMovement; st.mws = cm.MaxWalkSpeed; cm.MaxWalkSpeed = math.max(st.mws * 1.6, 340) end)
+          end
+          pcall(function() h.p:ConsumeMovementInputVector() end)
           pcall(function() h.p:AddMovementInput({ X = ux, Y = uy, Z = 0 }, 1.0, true) end)
-          local stp = math.min(dist, 7)
-          pcall(function() h.p:K2_SetActorLocation({ X = ml.X + ux * stp, Y = ml.Y + uy * stp, Z = ml.Z }, true, {}, false) end)
         else
+          if st.mws then local v = st.mws; st.mws = nil; pcall(function() h.p.CharacterMovement.MaxWalkSpeed = v end) end
+          if dist > 12 then log("подсадка игроками: %s не добежал до места за 2 с (осталось %.0f см) — довожу", h.who, dist) end
           pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
           -- v0.9.47: позу стойки игра игроку НЕ ставит — её ставит только поведение ИИ Шестой у умной точки. v0.9.46
           -- убрала позу мода, решив по режиму 6, что стойку ведёт игра (ошибка: режим 6 давала сама поза мода) — героя

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.46"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.47"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18595,10 +18595,13 @@ function p2pHoistTick()
           pcall(function() h.p:K2_SetActorLocation({ X = ml.X + ux * stp, Y = ml.Y + uy * stp, Z = ml.Z }, true, {}, false) end)
         else
           pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
-          -- v0.9.46: стойку ведёт игра (после ActivateInteraction помогающий в её состоянии — режим 6, журнал 19:52:36),
-          -- своя поза мода и разворот на +180° ей мешали — «Моно поворачивается не в ту сторону». Ставим как велит место
+          -- v0.9.47: позу стойки игра игроку НЕ ставит — её ставит только поведение ИИ Шестой у умной точки. v0.9.46
+          -- убрала позу мода, решив по режиму 6, что стойку ведёт игра (ошибка: режим 6 давала сама поза мода) — героя
+          -- в стойке не было видно (журнал 20:01:59, 20:02:25: режим 1). Поза снова своя; разворот — как велит место
+          -- (без +180°: с ним «Моно поворачивается не в ту сторону», v0.9.45)
           pcall(function() h.p:K2_SetActorLocationAndRotation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = yawOf(st.dir), Roll = 0 }, false, {}, true) end)
-          st.over = false
+          local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
+          st.over = msOverride(h.p, a, 1, true)
           st.spWas = nil; pcall(function() st.spWas = st.o.SmartPoint:IsEnabled() end)
           local ok1, e1 = pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
           local ok2, e2 = pcall(function() st.o:ActivateInteraction(true) end)
@@ -18620,7 +18623,7 @@ function p2pHoistTick()
       else
         if S.frames - st.at == 15 then
           local mm = "?"; pcall(function() mm = tostring(h.p.CharacterMovement.MovementMode) end)
-          log("подсадка игроками: %s в стойке 0,5 с — режим движения %s (6 — стойку ведёт игра)", h.who, mm)
+          log("подсадка игроками: %s в стойке 0,5 с — поза %s, режим движения %s", h.who, st.over and "ok" or "НЕТ", mm)
         end
         -- v0.9.46: место само выключается, если никто не пришёл (журнал 19:52:44→19:52:50, ~6,5 с) — пока держит стойку, включаем снова
         if (S.frames - st.at) % 15 == 7 then

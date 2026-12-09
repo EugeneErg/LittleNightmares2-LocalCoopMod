@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.55"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.56"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -9795,6 +9795,7 @@ function nativeCatchPoint(p)
   return hit
 end
 function monoCatchTick()
+  if P2P_CATCH then return end   -- v0.9.56: ловлю ведёт p2pHoistTick через место игры (прежняя сборка мода — выкл.)
   if not (valid(S.mono) and valid(S.six)) then return end
   local p1 = (PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger")
   if not SCATCH.state then catchTickFor(MC, S.mono, S.six, p1, S.pc1, "Моно", "Шестая") end
@@ -18532,21 +18533,36 @@ function phBusy(p)
   pcall(function() if valid(p.PlayerPickupInterface:GetCurrentlyHeldPickup()) then busy = true end end)
   return busy
 end
+-- v0.9.56: та же схема для ЛОВЛИ В ПРЫЖКЕ. Места LongJumpPlayerInteractionWilderness / LongJumpPlayerInteractionB — тот же
+-- родитель GenericPlayerInteraction_Placeable (байт-код r27/r29): своей проверки «напарник на месте» нет, запуск — «схватить»
+-- (/FlowControl/Grab, мост lj2), можно в воздухе (mAllowAirborneInteractor). B включает свою сферу по ходу умной точки
+-- (EnableLongJump) — включаем сами. PlayerInteractionJumpGap не берём: его запуск играет анимацию ИИ (mAnimationControlComponent
+-- зарезервировавшего ИИ) — с героем игрока не пойдёт
+P2P_CATCH = true
+function phKind(o)
+  local cn = ""; pcall(function() cn = o:GetClass():GetFName():ToString() end)
+  if cn:find("^HoistPlayerInteraction") then
+    if o:GetFName():ToString():find("CabinLivingRoom") or cn:find("CabinLivingRoom") then return nil end
+    return P2P_HOIST and "hoist" or nil
+  end
+  if cn == "LongJumpPlayerInteractionWilderness_C" or cn == "LongJumpPlayerInteractionB_C" then return P2P_CATCH and "catch" or nil end
+  return nil
+end
 function phFindPoint(p, other)
   local ml = p:K2_GetActorLocation()
-  local best, bd, bl, bdir = nil, 300, nil, nil   -- v0.9.55: до 3 м (было 1,5 — «стоять прямо в точке»)
-  for _, o in ipairs(FindAllOf("HoistPlayerInteraction_C") or {}) do
+  local best, bd, bl, bdir, bk = nil, 300, nil, nil, nil   -- v0.9.55: до 3 м (было 1,5 — «стоять прямо в точке»)
+  for _, o in ipairs(FindAllOf("HeliosP2PInteraction") or {}) do
     pcall(function()
-      if o:GetFName():ToString():find("CabinLivingRoom") then return end
+      local kind = phKind(o); if not kind then return end
       if other and other.o and addrOf(other.o) == addrOf(o) then return end   -- место уже у другого помогающего
       local L, D = {}, {}; o:GetInitiatorVectors(L, D)
       if L.X and math.abs(L.X) + math.abs(L.Y) > 1 then
         local d = d2(L, ml)
-        if d < bd and math.abs(L.Z - ml.Z) < 120 then best, bd, bl, bdir = o, d, { X = L.X, Y = L.Y, Z = L.Z }, { X = D.X or 0, Y = D.Y or 0 } end
+        if d < bd and math.abs(L.Z - ml.Z) < 120 then best, bd, bl, bdir, bk = o, d, { X = L.X, Y = L.Y, Z = L.Z }, { X = D.X or 0, Y = D.Y or 0 }, kind end
       end
     end)
   end
-  return best, bd, bl, bdir
+  return best, bd, bl, bdir, bk
 end
 function phEnd(h, st, why)
   if st.mws then local v = st.mws; st.mws = nil; pcall(function() h.p.CharacterMovement.MaxWalkSpeed = v end) end
@@ -18556,6 +18572,7 @@ function phEnd(h, st, why)
     local inP = false; pcall(function() inP = st.o:IsInteractionInProgress() end)
     if not inP then pcall(function() st.o:ActivateInteraction(false) end) end
     if st.spWas == false then pcall(function() st.o.SmartPoint:SetEnabled(false, 0) end) end
+    if st.kind == "catch" and st.spWas == false then pcall(function() st.o:EnableLongJump(false) end) end
   end
   log("подсадка игроками: %s — конец (%s)", h.who, why)
   PH.h[h.k] = { state = "cool" }
@@ -18577,9 +18594,9 @@ function p2pHoistTick()
         st.t = (st.t or 0) + 1
         if st.t >= 8 then   -- v0.9.55: 0,27 с (было 0,4 — «долго держу кнопку»)
           st.t = nil
-          local o, d, L, D = phFindPoint(h.p, ost)
+          local o, d, L, D, kind = phFindPoint(h.p, ost)
           if o then
-            st.o, st.loc, st.dir, st.state, st.at = o, L, D, "approach", S.frames
+            st.o, st.loc, st.dir, st.state, st.at, st.kind = o, L, D, "approach", S.frames, kind
             msLock(h.pc, true)
             -- v0.9.55: подход ПЕРЕХОДОМ ИГРЫ (FlowControlComponent.QueueTransition с данными места TransitionStart — так игра
             -- сама ведёт героя к точке: шагом/бегом с её анимацией). Проба моста qt1: у Моно-игрока переход сработал (прошёл
@@ -18591,7 +18608,7 @@ function p2pHoistTick()
             end)
             st.qt = okQ
             if not okQ then log("подсадка игроками: переход игры к месту не вышел (%s) — подход модом", tostring(eQ)) end
-            log("подсадка игроками: %s идёт в стойку к %s (%.0f см)", h.who, o:GetFName():ToString(), d)
+            log("подсадка игроками: %s идёт в стойку (%s) к %s (%.0f см)", h.who, kind == "catch" and "ловля" or "подсадка", o:GetFName():ToString(), d)
           else
             st.state = "cool"   -- рядом места нет: обычный хват, до отпускания не ищем
           end
@@ -18639,7 +18656,16 @@ function p2pHoistTick()
           -- места (v0.9.47), и при +180° (v0.9.48–50) — у этой позы корень повёрнут на 90°. Должно — лицом к подбегающему.
           -- Мост dir1: у FirstDresserHoist взгляд места помогающего 98° = взгляд умной точки, подсаживаемый — ровно
           -- перед ним (−82° обратно). Актёр — взглядом места, поза «вперёд» (ANIM_Six_HoistReadyFwd)
-          local a = msAnim("ANIM_Six_HoistReadyFwd") or msAnim("ANIM_Six_HoistPlayerReadyLoop")
+          local a
+          if st.kind == "catch" then
+            -- v0.9.56: поза ловца ANIM_Six_CoOpJumpReadyLoop — лицом вперёд (замер костей cz1–cz2 у места оврага: актёр −90°,
+            -- таз −95°, голова на 44 см вперёд по взгляду); ловец смотрит на прыгающего = взгляд места
+            for _, n in ipairs({ "ANIM_Six_CoOpJumpReadyLoop", "ANIM_Six_CoOpJumpLoopHold", "ANIM_Six_CoOpJumpReadyLoopR", "ANIM_Six_CoOpJumpReadyLoopL" }) do
+              if not a then for _, x in ipairs(FindAllOf("AnimSequence") or {}) do pcall(function() if not a and x:GetFName():ToString() == n then a = x end end) end end
+            end
+          else
+            a = msAnim("ANIM_Six_HoistReadyFwd") or msAnim("ANIM_Six_HoistPlayerReadyLoop")
+          end
           st.over = msOverride(h.p, a, 1, true)
           st.poseName = a and animName(a) or "нет"
           -- v0.9.52: поворот актёра не держался — герой под контроллером игрока, тот возвращает свой поворот (с ReadyFwd
@@ -18651,6 +18677,7 @@ function p2pHoistTick()
           local ok1, e1 = pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
           local ok2, e2 = pcall(function() st.o:ActivateInteraction(true) end)
           st.activated = ok2
+          if st.kind == "catch" then pcall(function() st.o:EnableLongJump(true) end) end
           pcall(msFireReady, st.o)
           st.state, st.at = "ready", S.frames
           log("подсадка игроками: %s в стойке у %s — помогающий: %s, место включено: %s (умная точка была %s)", h.who, st.o:GetFName():ToString(),
@@ -18700,7 +18727,46 @@ function p2pHoistTick()
         -- Моно, Шестая нажала в 151 см — игра не начала (её срабатывание ловит героя по входу в сферу места и команде
         -- «схватить»; герой, уже стоявший в сфере до включения, входом не считается). Игра не начала за 0,3 с —
         -- запускаем подсадку места сами: mInteractor = он, OnInteractionTriggered_Blueprint(он) — то, что зовёт игра
-        if other then
+        if other and st.kind == "catch" then
+          -- v0.9.56: ЛОВЛЯ. (1) Доводка прыжка (как у прежней ловли v8.93): в миг отрыва к ловцу (угол до 45°, 1,5–9 м) —
+          -- полёт до места пойманного (игра удлиняет прыжок только героям игры у своих зон). (2) Прыгающий в воздухе долетел
+          -- до места пойманного (до 160 см по земле, по высоте −250…+150) или нажал «схватить» там — запуск места
+          local L2, D2 = {}, {}; pcall(function() st.o:GetInteractorVectors(L2, D2) end)
+          if L2.X then
+            local jm = 0; pcall(function() jm = other.p.CharacterMovement.MovementMode end)
+            local prevM = st.jmPrev; st.jmPrev = jm
+            if jm == 3 and prevM and prevM ~= 3 then
+              pcall(function()
+                local v = other.p:GetVelocity(); if v.Z < 100 then return end
+                local hv = math.sqrt(v.X * v.X + v.Y * v.Y); if hv < 50 then return end
+                local q = other.p:K2_GetActorLocation()
+                local dx, dy, dz = L2.X - q.X, L2.Y - q.Y, L2.Z - q.Z
+                local hd = math.sqrt(dx * dx + dy * dy)
+                if hd < 150 or hd > 900 then return end
+                if (dx * v.X / hv + dy * v.Y / hv) / hd < math.cos(math.rad(45)) then return end
+                local g = 980; pcall(function() g = math.abs(other.p.CharacterMovement:GetGravityZ()) end)
+                local vz0 = math.max(v.Z, 330)
+                local disc = vz0 * vz0 - 2 * g * dz; if disc < 0 then return end
+                local tf = (vz0 + math.sqrt(disc)) / g
+                local vh = hd / tf
+                other.p:LaunchCharacter({ X = dx / hd * vh, Y = dy / hd * vh, Z = vz0 }, true, true)
+                log("подсадка игроками: прыжок к ловцу (%s): %.0f см, по высоте %+.0f — %.0f см/с по земле (было %.0f)", other.who, hd, dz, vh, hv)
+              end)
+            end
+            local q = other.p:K2_GetActorLocation()
+            local dd = d2(q, L2); local dz = q.Z - L2.Z
+            if jm == 3 and dd < 160 and dz > -250 and dz < 150 then   -- только в полёте: на земле у края — не ловля
+              pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
+              pcall(function() if not st.o:IsActive() then st.o:ActivateInteraction(true) end end)
+              if st.over then msStop(h.p); st.over = false end
+              pcall(function() st.o.mInteractor = other.p end)
+              local okT, eT = pcall(function() st.o:OnInteractionTriggered_Blueprint(other.p) end)
+              st.state, st.at, st.manual = "run", S.frames, true
+              log("подсадка игроками: ловля — %s ловит %s (%s, до места пойманного %.0f см, по высоте %+.0f): %s",
+                h.who, other.who, "в полёте", dd, dz, okT and "ok" or tostring(eT))
+            end
+          end
+        elseif other then
           local og = false; pcall(function() og = other.rt() end)
           local edge = og and not st.og; st.og = og
           if edge then
@@ -18854,6 +18920,7 @@ function sixPlayerSupportTick()
     for _, e in ipairs(smartNear(S.six, 250)) do
       if e.name:find("CabinLivingRoom") then break end   -- v7.58: особое место — там подсаживают её, сцену ведёт ИИ
       if P2P_HOIST and e.name:find("Hoist") then goto phSkip end   -- v0.9.45: подсадку ведёт p2pHoistTick, не ИИ
+      if P2P_CATCH and (e.name:find("LongJumpPlayerInteractionWilderness") or e.name:find("LongJumpPlayerInteractionB")) then goto phSkip end   -- v0.9.56: и ловлю
       -- v8.90: выключенное место пропускаем. Журнал v8.89 23:10:48–23:11:06: место ловли LongJumpPlayerInteraction
       -- выключено (сценарий моста включает его только после верёвки и прыжка Шестой: EnableLongJump), а мод всё равно
       -- включал ИИ «к лучшей точке» — ИИ уводил Шестую к другой точке («убегает куда-то»)

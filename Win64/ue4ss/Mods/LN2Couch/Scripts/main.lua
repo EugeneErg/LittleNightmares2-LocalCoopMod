@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.47"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.48"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18599,7 +18599,8 @@ function p2pHoistTick()
           -- убрала позу мода, решив по режиму 6, что стойку ведёт игра (ошибка: режим 6 давала сама поза мода) — героя
           -- в стойке не было видно (журнал 20:01:59, 20:02:25: режим 1). Поза снова своя; разворот — как велит место
           -- (без +180°: с ним «Моно поворачивается не в ту сторону», v0.9.45)
-          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = yawOf(st.dir), Roll = 0 }, false, {}, true) end)
+          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = yawOf(st.dir) + 180, Roll = 0 }, false, {}, true) end)
+          -- v0.9.48: +180° вернул — без него оба «смотрят не в ту сторону» (поза ReadyLoop снята лицом назад)
           local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
           st.over = msOverride(h.p, a, 1, true)
           st.spWas = nil; pcall(function() st.spWas = st.o.SmartPoint:IsEnabled() end)
@@ -18642,26 +18643,44 @@ function p2pHoistTick()
             if not st.stoleSaid then st.stoleSaid = true; log("подсадка игроками: помогающим у %s стал %s — вернул %s", st.o:GetFName():ToString(), tostring(ia and cname(st.o.mInitiator) or "никто"), h.who) end
           end
         end
-        -- разбор: второй нажал «схватить» у места подсаживаемого, а игра не начала — пишем, что видит место
+        -- v0.9.48: второй нажал «схватить» у места подсаживаемого. Журнал v0.9.47 20:07:34: место активно, помогающий
+        -- Моно, Шестая нажала в 151 см — игра не начала (её срабатывание ловит героя по входу в сферу места и команде
+        -- «схватить»; герой, уже стоявший в сфере до включения, входом не считается). Игра не начала за 0,3 с —
+        -- запускаем подсадку места сами: mInteractor = он, OnInteractionTriggered_Blueprint(он) — то, что зовёт игра
         if other then
           local og = false; pcall(function() og = other.rt() end)
-          if og and not st.og then
-            st.og, st.ogAt = true, S.frames
+          local edge = og and not st.og; st.og = og
+          if edge then
             local L2, D2 = {}, {}; pcall(function() st.o:GetInteractorVectors(L2, D2) end)
-            st.ogD = L2.X and d2(other.p:K2_GetActorLocation(), L2) or -1
-          elseif not og then st.og = false end
-          if st.og and st.ogAt and S.frames - st.ogAt == 30 then
-            local act, pin = "?", "?"
-            pcall(function() act = tostring(st.o:IsActive()) end)
-            pcall(function() pin = tostring(st.o["Is Playpal in Position"](st.o)) end)
-            log("подсадка игроками: %s нажал «схватить» (%.0f см от места подсаживаемого), игра не начала за 1 с — место активно %s, помогающий %s, «напарник на месте» %s",
-              other.who, st.ogD or -1, act, (function() local n = "нет"; pcall(function() n = cname(st.o.mInitiator) end); return n end)(), pin)
+            local dd = L2.X and d2(other.p:K2_GetActorLocation(), L2) or 9999
+            local dh = d2(other.p:K2_GetActorLocation(), h.p:K2_GetActorLocation())
+            if dd < 200 or dh < 200 then st.ogAt, st.ogD, st.ogH = S.frames, dd, dh
+            else log("подсадка игроками: %s нажал «схватить» далеко (до места %.0f см, до помогающего %.0f см) — не считаю", other.who, dd, dh) end
+          end
+          if st.ogAt and S.frames - st.ogAt >= 10 then
+            st.ogAt = nil
+            if st.over then msStop(h.p); st.over = false end
+            pcall(function() st.o.mInteractor = other.p end)
+            local okT, eT = pcall(function() st.o:OnInteractionTriggered_Blueprint(other.p) end)
+            st.state, st.at, st.manual = "run", S.frames, true
+            log("подсадка игроками: игра сама не начала — запустил подсадку места: помогает %s, подсаживается %s (до места %.0f см, до помогающего %.0f см): %s",
+              h.who, other.who, st.ogD or -1, st.ogH or -1, okT and "ok" or tostring(eT))
           end
         end
       end
     elseif st.state == "run" then
       local inP = false; pcall(function() inP = st.o:IsInteractionInProgress() end)
-      if not inP or S.frames - st.at > 600 then phEnd(h, st, inP and "дольше 20 с" or "подсадка закончилась") end
+      -- запуск модом: игра «в процессе» может не ставить — ждём 6 с минимум, до 12 с
+      local minF = st.manual and 180 or 0
+      if S.frames - st.at == 30 then
+        local mi, mx = "?", "?"
+        pcall(function() mi = tostring(h.p.CharacterMovement.MovementMode) end)
+        pcall(function() local pp = (PH.h.mono == st) and S.six or S.mono; mx = tostring(pp.CharacterMovement.MovementMode) end)
+        log("подсадка игроками: через 1 с — в процессе %s, режим помогающего %s, второго %s", tostring(inP), mi, mx)
+      end
+      if S.frames - st.at > 360 or (not inP and S.frames - st.at > minF) then
+        phEnd(h, st, (S.frames - st.at > 360) and "12 с прошло" or "подсадка закончилась")
+      end
     end
   end
 end

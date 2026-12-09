@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.61"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.62"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18911,7 +18911,12 @@ function fallxPre(ctx)
   if not a or addrOf(a) ~= addrOf(S.six) then return end
   pcall(function()
     local v = S.six:GetVelocity()
-    if v.Z < -400 then FALLX.pre = { p = S.six:K2_GetActorLocation(), v = { X = v.X, Y = v.Y, Z = v.Z } } end
+    if v.Z < -400 then
+      FALLX.pre = { p = S.six:K2_GetActorLocation(), v = { X = v.X, Y = v.Y, Z = v.Z }, boxes = {} }
+      for _, b in ipairs(FindAllOf("TriggerBox") or {}) do
+        pcall(function() if b:IsOverlappingActor(S.six) then FALLX.pre.boxes[#FALLX.pre.boxes + 1] = b end end)
+      end
+    end
   end)
 end
 function fallxPost(ctx)
@@ -18922,6 +18927,22 @@ function fallxPost(ctx)
     local up = np.Z - pre.p.Z
     local dh = math.sqrt((np.X - pre.p.X) ^ 2 + (np.Y - pre.p.Y) ^ 2)
     if up < 100 then return end
+    -- v0.9.62: зону, что переносит, выключаем (пока Шестая у игрока): иначе, вернув её на место, мы снова ставили её в ту же
+    -- зону — сценарий переносил опять (журнал 21:48:19–24: ~200 переносов подряд, «ничего не изменилось»). Зона —
+    -- простой TriggerBox сценария; зоны смерти (BP_DeathVolume) — другой класс, их не трогаем
+    local names = {}
+    for _, b in ipairs(pre.boxes or {}) do
+      pcall(function()
+        local k = addrOf(b)
+        if not FALLX.box then FALLX.box = {} end
+        if not FALLX.box[k] then
+          FALLX.box[k] = { r = refOf(b) }
+          b:SetActorEnableCollision(false)
+          names[#names + 1] = b:GetFName():ToString()
+        end
+      end)
+    end
+    if #names > 0 then log("падение Шестой-игрока: зона «спасения напарника» выключена, пока Шестая у игрока: %s", table.concat(names, ", ")) end
     S.six:K2_SetActorLocation(pre.p, false, {}, true)
     pcall(function() S.six.CharacterMovement.Velocity = pre.v end)
     pcall(function() S.six.CharacterMovement:SetMovementMode(3, 0) end)
@@ -18957,6 +18978,10 @@ function fallxDeathVolumesTick()
         dv.SupportedPawnTypes = rec.was; FALLX.dv[k] = nil
       end
     end)
+  end
+  if not on and FALLX.box and next(FALLX.box) then
+    for k, e in pairs(FALLX.box) do pcall(function() if refAlive(e.r) then e.r.o:SetActorEnableCollision(true) end end); FALLX.box[k] = nil end
+    log("падение Шестой-игрока: зоны «спасения напарника» снова включены (Шестая у ИИ)")
   end
 end
 function sixPlayerSupportTick()
@@ -23432,6 +23457,10 @@ function playpalBoundsTick()
           -- v8.83: и когда отсчёт не был взведён вовсе (журнал 21:51:28: смерть от дротика, Kill не пойман, hpWatch не
           -- успел — ConfirmKill без S.deathTDAt, второй игрок остался без контроллера, Шестая у ИИ)
           elseif SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and (not S.deathTDAt or S.deathTDAt > S.frames + 2) then
+            -- v0.9.62: игра подтвердила смерть — перезапуск с точки её путём; своё возрождение Шестой (p2DeathTick) отменяем.
+            -- Журнал 21:48:34–40: зона смерти убила Шестую-игрока → ConfirmKill → игра пересоздала героев (38.6), а через 2,5 с
+            -- мод ещё раз позвал RespawnPlayer (40.7) — второй игрок пропал, «Шестая остаётся под ИИ»
+            if P2DEATH and P2DEATH.at then P2DEATH.at = nil; log("смерть: игра подтвердила смерть — своё возрождение Шестой отменено") end
             -- v8.61: смерть — тоже сразу в ConfirmKill. Отсчёт от Kill (+45 тактов ≈ 4 с) опоздал: журнал v8.60 20:02 —
             -- Kill 42.57, ConfirmKill 44.44, герои пересозданы в 47.2, второй игрок не убран → его контроллер уничтожен,
             -- LocalPlayer id=1 остался пустым, CreatePlayer — nil, Шестая у ИИ до конца (то же 19:58)
@@ -25623,7 +25652,7 @@ local function Tick()
   pcall(snWatch)
   pcall(nomeWatch)
   SPT("такт: начало")
-  if S.frames % 60 == 23 and FALLX and next(FALLX.dv) ~= nil and not (SIXP and SIXP.on) then pcall(fallxDeathVolumesTick) end   -- v0.9.61: вернуть маски зон смерти
+  if S.frames % 60 == 23 and FALLX and (next(FALLX.dv) ~= nil or (FALLX.box and next(FALLX.box) ~= nil)) and not (SIXP and SIXP.on) then pcall(fallxDeathVolumesTick) end   -- v0.9.61: вернуть маски зон смерти
   if S.swap then S.pc1 = S.swap.pc
   -- (реже: пока героя нет — меню/загрузка — частый перебор объектов опасен, игра их как раз удаляет)
   elseif (not valid(S.pc1) and S.frames % 30 == 0) or (S.frames % 120 == 0) then S.pc1 = findPC1() end

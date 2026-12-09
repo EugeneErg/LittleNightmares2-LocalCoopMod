@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.67"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.68"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -15629,6 +15629,14 @@ end
 -- смерти/перезапуска (Kill героя в кооперативе, RespawnPlayer, ConfirmKill) у всех спаунеров Шестой WakeUpImmediately =
 -- true, через 20 с — как было (первое появление Шестой по сюжету не трогаем)
 SIXWAKE = SIXWAKE or { orig = {} }
+-- v0.9.68: от Kill/RespawnPlayer до пересоздания героев (Моно сменился) или 15 с кооператив не включается (см. ниже)
+function rstpBlocks(m)
+  if not (RSTP and valid(m)) then return false end
+  if RSTP.mono and addrOf(m) ~= RSTP.mono then RSTP = nil; return false end
+  if os.clock() - RSTP.t > 15 then RSTP = nil; return false end
+  if not RSTP.said then RSTP.said = true; log("кооператив: идёт перезапуск — жду, пока игра пересоздаст героев") end
+  return true
+end
 function sixWakeArm(why)
   if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then return end
   SIXWAKE.untilT = os.clock() + 20
@@ -15773,6 +15781,7 @@ function deathHooksInit()
     RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
       pcall(sixWakeArm, "перезапуск с точки")
+      pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, t = os.clock() } end)
       pcall(function()
         local recentKill = S.killAt and S.frames - S.killAt < 900
         if COOPCFG and COOPCFG.coop and not S.modRespawn and not recentKill then
@@ -15797,6 +15806,7 @@ function deathHooksInit()
         local p = pawn:get()
         S.killAt = S.frames
         pcall(sixWakeArm, "смерть героя")
+        pcall(function() if S.coop then RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, t = os.clock() } end end)
         -- v8.13: герой второго игрока (Шестая) равен Моно: её смерть — тот же путь
         local p2hero = SIXP and SIXP.on and valid(S.six) and addrOf(p) == addrOf(S.six)
         if ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero) and S.coop then S.deathTDAt = S.frames + 45 end
@@ -25818,6 +25828,7 @@ local function Tick()
   -- v5.80: загрузка / возврат к точке с записанными местами — Шестую сразу (не ждём 2–10 с)
   if AVATAR_TEST and not WATCH_AI and not S.coop and S.coopWant and POS and POS.armed and S.frames % 3 == 0 then
     local m, s6 = findHeroes()
+    if rstpBlocks(m) then m = nil; S.seenBoth = nil end
     if valid(m) and valid(s6) then
       S.spawnWant = nil; S.noSixAt = nil; S.monoOk = nil
       S.seenBoth = S.seenBoth or S.frames
@@ -25847,6 +25858,11 @@ local function Tick()
   local fastBoth = SIXWAKE and SIXWAKE.untilT and os.clock() < SIXWAKE.untilT
   if AVATAR_TEST and not WATCH_AI and not S.coop and S.coopWant and S.frames % (fastBoth and 3 or 15) == 0 then
     local m, s6 = findHeroes()
+    -- v0.9.68: ПЕРЕЗАПУСК ЕЩЁ НЕ ДОШЁЛ ДО ПЕРЕСОЗДАНИЯ ГЕРОЕВ — не включаем. Журнал v0.9.67 22:20:30–38: «Начать с точки» →
+    -- 31.13 выдержка 0,6 с (v0.9.66) включила кооператив со СТАРЫМИ героями, игрок 2 взял старую Шестую; 34.50 игра
+    -- пересоздала героев — второй игрок не был снят заранее, его контроллер уничтожен, Шестая у ИИ до 38+ с. Прежняя выдержка
+    -- 2 с это случайно закрывала. Теперь от Kill/RespawnPlayer до смены Моно (или 15 с) включение ждёт
+    if rstpBlocks(m) then m = nil; S.seenBoth = nil; S.seenBothT = nil; S.seenPair = nil end
     if valid(m) and valid(s6) then
       local pair = tostring(addrOf(m)) .. ":" .. tostring(addrOf(s6))
       if S.seenPair ~= pair then S.seenPair = pair; S.seenBoth = nil; S.seenBothT = nil end

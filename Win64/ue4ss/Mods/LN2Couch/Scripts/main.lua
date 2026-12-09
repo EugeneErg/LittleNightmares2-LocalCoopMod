@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.71"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.72"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24770,7 +24770,9 @@ function posLevelOfName(full) return full and full:match("([%w_]+):PersistentLev
 function posRoomOf(pawn)
   if not valid(pawn) then return nil end
   local r = nil
-  pcall(function() local b = pawn:GetMovementBase(); if valid(b) then r = posLevelOfName(b:GetFullName()) end end)
+  -- v0.9.72: GetMovementBase в этой сборке не UFunction («attempt to call a TrivialObject», мост room1) — v0.9.71 всегда давала nil;
+  -- опора — свойство BasedMovement.MovementBase (мост room1: StaticMeshComponent …/LVL_GC_161_Shed.LVL_GC_161_Shed:PersistentLevel…)
+  pcall(function() local b = pawn.BasedMovement.MovementBase; if valid(b) then r = posLevelOfName(b:GetFullName()) end end)
   return r
 end
 function posSpotsIn(cls, room, at)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.69"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.70"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18441,6 +18441,27 @@ end
 -- +0x18 RawValue (FVector), +0x24 Value (FVector). Находим без жёстких чисел: перебираем массивы в объекте, элемент
 -- годится, только если его Value совпадает с тем, что отдаёт GetInputAnalogKeyState, — затем пишем нули в RawValue/Value
 P2AX = P2AX or { stride = 0x1E0 }
+-- v0.9.70: ОСЬ ОТ ОДНОГО ТОЛЧКА. Пользователь: «разбудил Шестую стиком влево — проснулась и бесконечно бежит влево, хотя стик
+-- не держу». Тот же корень, что v0.9.14/15: пока у контроллера игрока 2 нет пешки (Шестая спит под ИИ), движок не получает
+-- «стик отпущен» и держит последнее значение оси; после Possess игра отдаёт его. Сброс v0.9.15 срабатывал только при |ось| >
+-- 1,05 (накопление), а одиночный толчок даёт ≤ 1. Теперь 3 с после взятия: стик геймпада 2 в покое (XInput |x|,|y| < 0,15),
+-- а ось движка > 0,15 — ось в ноль (p2AxisReset), не больше 5 раз
+function p2AxisStaleTick()
+  if not SIXP.axUntil then return end
+  if S.frames > SIXP.axUntil then SIXP.axUntil = nil; SIXP.axN = nil; return end
+  local c = SIXP.pc; if not valid(c) then return end
+  local slot = pickP2Slot(); local p = slot and PADS and PADS.slots and PADS.slots[slot]
+  if not p then return end
+  if math.abs(p.lx) >= 0.15 or math.abs(p.ly) >= 0.15 then return end
+  local ax, ay = 0, 0
+  pcall(function() ax, ay = c:GetInputAnalogKeyState(key("Gamepad_LeftX")), c:GetInputAnalogKeyState(key("Gamepad_LeftY")) end)
+  if math.abs(ax) <= 0.15 and math.abs(ay) <= 0.15 then return end
+  SIXP.axN = (SIXP.axN or 0) + 1
+  if SIXP.axN > 5 then SIXP.axUntil = nil; return end
+  local r = "?"; pcall(function() r = tostring(p2AxisReset(c)) end)
+  pcall(function() c.mBodyAnimator:ClearMoveInput() end)
+  log("Шестая — второй игрок: стик в покое, а ось движка (%.2f, %.2f) — осталась от толчка до взятия; сброс: %s", ax, ay, r)
+end
 function p2AxisReset(c)
   local pi = nil; pcall(function() pi = c.PlayerInput end)
   if not valid(pi) then return "нет PlayerInput" end
@@ -23968,6 +23989,7 @@ function sixPlayerTakeCore(c, six)
     local ax, ay = c:GetInputAnalogKeyState(key("Gamepad_LeftX")), c:GetInputAnalogKeyState(key("Gamepad_LeftY"))
     if math.abs(ax) > 1.05 or math.abs(ay) > 1.05 then log("Шестая — второй игрок: ось стика накоплена (%.2f, %.2f) — сброс: %s", ax, ay, tostring(p2AxisReset(c))) end
   end)
+  SIXP.axUntil = S.frames + 45   -- v0.9.70: 3 с после взятия сверяем ось движка с настоящим стиком (p2AxisStaleTick)
   log("Шестая — второй игрок: взял (Possess %s, связи %s, набор поверх %s)", okP and "ok" or "ошибка", w, valid(SIXP.set) and SIXP.set:GetFName():ToString() or "-")
   -- v7.41: зоны, которые ИИ Шестой прошёл, пока доигрывал сцену, сценарий мог ещё не ждать (журнал v7.39: Шестая под ИИ
   -- вошла в зоны у выхода из комнаты подвала за 1 с до конца шага ComeOut; дверь открылась, только когда их прошёл Моно).
@@ -24061,6 +24083,7 @@ function sixPlayerTick()
   -- загрузке выдала второму игроку героя и включила его пару; Моно не управлялся, пока мост не включил пару 0
   if S.coop then sixPlayerBindP1(false) end
   if SIXP.on then pcall(sixPlayerDiag) end
+  if SIXP.on and SIXP.axUntil then pcall(p2AxisStaleTick) end
   if not (S.coop and valid(S.mono) and valid(S.pc1)) then if SIXP.on then sixPlayerRelease("кооператив выключен") end; return end
   local six = S.six
   -- v0.9.35: ШЕСТАЯ ПОЯВИЛАСЬ, КОГДА КООПЕРАТИВ УЖЕ ВКЛЮЧЁН БЕЗ НЕЁ. Пользователь: «дошёл до неё — ведёт себя как ИИ и

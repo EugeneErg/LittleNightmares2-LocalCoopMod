@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.58"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.59"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18775,11 +18775,19 @@ function p2pHoistTick()
             end
             local q = other.p:K2_GetActorLocation()
             local dd = d2(q, L2); local dz = q.Z - L2.Z
-            if jm == 3 and dd < 160 and dz > -250 and dz < 150 then   -- только в полёте: на земле у края — не ловля
+            local inP1 = false; pcall(function() inP1 = st.o:IsInteractionInProgress() end)
+            if inP1 then
+              st.state, st.at, st.manual = "run", S.frames, false
+              log("подсадка игроками: игра сама начала ловлю — свой запуск не нужен")
+            elseif jm == 3 and dd < 160 and dz > -250 and dz < 150 then   -- только в полёте: на земле у края — не ловля
               pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
               pcall(function() if not st.o:IsActive() then st.o:ActivateInteraction(true) end end)
               if st.over then msStop(h.p); st.over = false end
               pcall(function() st.o.mInteractor = other.p end)
+              -- v0.9.59: ДВОЙНОЙ ЗАПУСК. Журнал 21:24:47–59: у пойманной «Custom State» дважды (5,6 с + 5,9 с) — мод запустил
+              -- место, а игра запустила его ещё раз сама («схватить» в полёте — её родной запуск); ход так и не кончился
+              -- («в процессе» 30 с, мод бросил на 12 с) — после этого Моно «хромал». Место закрываем ДО своего запуска
+              pcall(function() st.o.mIsActive = false end); st.closed = true
               local okT, eT = pcall(function() st.o:OnInteractionTriggered_Blueprint(other.p) end)
               st.state, st.at, st.manual = "run", S.frames, true
               log("подсадка игроками: ловля — %s ловит %s (%s, до места пойманного %.0f см, по высоте %+.0f): %s",
@@ -18814,6 +18822,14 @@ function p2pHoistTick()
             pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
             pcall(function() if not st.o:IsActive() then st.o:ActivateInteraction(true) end end)
             pcall(function() st.o.mInteractor = other.p end)
+            -- v0.9.59: место закрыть до своего запуска — иначе родной запуск по тому же «схватить» второй раз
+            local inP0 = false; pcall(function() inP0 = st.o:IsInteractionInProgress() end)
+            if inP0 then
+              st.state, st.at, st.manual = "run", S.frames, false
+              log("подсадка игроками: игра сама начала подсадку — свой запуск не нужен")
+              return
+            end
+            pcall(function() st.o.mIsActive = false end); st.closed = true
             local okT, eT = pcall(function() st.o:OnInteractionTriggered_Blueprint(other.p) end)
             st.state, st.at, st.manual = "run", S.frames, true
             log("подсадка игроками: запустил подсадку места: помогает %s, подсаживается %s (до места %.0f см, до помогающего %.0f см; взгляд точки %s): %s",
@@ -18836,6 +18852,9 @@ function p2pHoistTick()
         log("подсадка игроками: через 1 с — в процессе %s, режим помогающего %s, второго %s", tostring(inP), mi, mx)
       end
       if S.frames - st.at > 360 or (not inP and S.frames - st.at > minF) then
+        -- v0.9.59: ход места висит дольше 12 с — завершаем его по-игровому (TerminateInteraction), иначе герои остаются в
+        -- состоянии взаимодействия (после такого Моно «хромал»)
+        if inP then local okX = pcall(function() st.o:TerminateInteraction(true) end); log("подсадка игроками: ход места висит 12 с — завершил (TerminateInteraction): %s", okX and "ok" or "ошибка") end
         phEnd(h, st, (S.frames - st.at > 360) and "12 с прошло" or "подсадка закончилась")
       end
     end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.63"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.64"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3467,6 +3467,7 @@ end
 function curtainTick()
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)
   SPT("ct: p2DeathTick"); pcall(p2DeathTick)
+  pcall(sixWakeTick)
   SPT("ct: p2TraitTick"); pcall(p2TraitTick)
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
@@ -15616,6 +15617,41 @@ function checkpointSixTick()
     end)
   end
 end
+-- v0.9.64: ПОСЛЕ ВОЗРОЖДЕНИЯ ШЕСТАЯ СРАЗУ У ИГРОКА 2. Пользователь: «когда Шестая умирает, некоторое время ей после
+-- возрождения управляет ИИ, хотя причин нет». Журнал v0.9.63 22:01:24–31: кооператив включён в 24.25, ИИ Шестой играет
+-- SleepOnSpawn (SleepIdle 4,9 с → WakeUp 1,4 с), потом идёт GoUseBestSmartPointPattern, игроку 2 — в 31.24 (7 с).
+-- Байт-код BP_PlaypalSixSpawner (r33): OnSpawnedAI → AddSleepAnimsToChalkboard: если WakeUpImmediately — ключи сна
+-- (Key_Sleeping/Key_WakeUp) снимаются и сразу PawnFinishedWakeUp (сценарии получают «проснулась»), иначе — сон на доске
+-- ИИ. Сон после возрождения — это поведение ИИ (у Моно сон ведёт игра под игроком), игроку 2 он не нужен: на время
+-- смерти/перезапуска (Kill героя в кооперативе, RespawnPlayer, ConfirmKill) у всех спаунеров Шестой WakeUpImmediately =
+-- true, через 20 с — как было (первое появление Шестой по сюжету не трогаем)
+SIXWAKE = SIXWAKE or { orig = {} }
+function sixWakeArm(why)
+  if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then return end
+  SIXWAKE.untilT = os.clock() + 20
+  local n = 0
+  for _, sp in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do
+    pcall(function()
+      if not valid(sp) then return end
+      local a = addrOf(sp)
+      if SIXWAKE.orig[a] == nil then SIXWAKE.orig[a] = { o = sp, v = sp.WakeUpImmediately } end
+      if not sp.WakeUpImmediately then sp.WakeUpImmediately = true; n = n + 1 end
+    end)
+  end
+  if n > 0 or not SIXWAKE.said then log("возрождение: Шестая проснётся сразу (у игрока 2, без сна ИИ) — спаунеров переключено %d (%s)", n, tostring(why)) end
+  SIXWAKE.said = true
+end
+function sixWakeTick()
+  if not SIXWAKE.untilT then return end
+  if os.clock() < SIXWAKE.untilT then return end
+  SIXWAKE.untilT = nil; SIXWAKE.said = nil
+  local n = 0
+  for a, r in pairs(SIXWAKE.orig) do
+    pcall(function() if valid(r.o) and addrOf(r.o) == a then r.o.WakeUpImmediately = r.v; n = n + 1 end end)
+  end
+  SIXWAKE.orig = {}
+  if n > 0 then log("возрождение: спаунеры Шестой — «сразу проснуться» как было (%d)", n) end
+end
 P2DEATH = P2DEATH or {}
 function p2DeathTick()
   if P2DEATH.cf then
@@ -15733,6 +15769,7 @@ function deathHooksInit()
   pcall(function()
     RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
+      pcall(sixWakeArm, "перезапуск с точки")
       pcall(function()
         local recentKill = S.killAt and S.frames - S.killAt < 900
         if COOPCFG and COOPCFG.coop and not S.modRespawn and not recentKill then
@@ -15756,6 +15793,7 @@ function deathHooksInit()
       pcall(function()
         local p = pawn:get()
         S.killAt = S.frames
+        pcall(sixWakeArm, "смерть героя")
         -- v8.13: герой второго игрока (Шестая) равен Моно: её смерть — тот же путь
         local p2hero = SIXP and SIXP.on and valid(S.six) and addrOf(p) == addrOf(S.six)
         if ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero) and S.coop then S.deathTDAt = S.frames + 45 end
@@ -23995,7 +24033,9 @@ function sixPlayerTick()
   if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); local rr = ORL.cur; if rr then pcall(orlUnrootAll, rr) end; ORL.cur = nil end end
   pcall(orlWatch)
   if SIXP.on and SIXP.six ~= addrOf(six) then SIXP.on = false; SIXP.ovrFor = nil; SIXP.loco = nil; SIXP.ucry = nil; SIXP.set = nil; log("Шестая — второй игрок: новая Шестая (уровень/возрождение) — возьму заново") end
-  if S.frames % 15 ~= 4 then return end
+  -- v0.9.64: Шестая не у игрока 2 — проверка «можно ли взять» каждые 3 такта (было 15 ≈ 1 с: журнал v0.9.63 — ИИ вёл её
+  -- ещё 0,9 с после пробуждения), взятая — как прежде
+  if SIXP.on then if S.frames % 15 ~= 4 then return end elseif S.frames % 3 ~= 1 then return end
   local c = sixpPC2()
   if not valid(c) then
     if SIXP.noPcSaid ~= S.frames // 300 then SIXP.noPcSaid = S.frames // 300; log("Шестая — второй игрок: второго игрока движка нет (включите кооператив до загрузки)") end

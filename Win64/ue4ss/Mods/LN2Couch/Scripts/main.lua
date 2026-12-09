@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.83"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.84"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24219,6 +24219,32 @@ function trxHook()
           pcall(function() local l = S.mono:K2_GetActorLocation(); t[#t + 1] = string.format("Моно (%.0f, %.0f, %.0f)", l.X, l.Y, l.Z) end)
           t[#t + 1] = "мод: " .. ((PH and PH.h and next(PH.h) and "подсадка/ловля идёт") or "-")
           log("переход Шестой (разбор): %s", table.concat(t, " | "))
+          -- v0.9.84: ДАЛЬНИЙ ПЕРЕХОД — СЦЕНА ДЛЯ ШЕСТОЙ ПОД ИИ. Журнал v0.9.83 00:17:01.48: Моно вошёл в BarnToSwampTransitionTrigger →
+          -- QueueTransitionAndWait у Шестой, «куда» (-4900, 35677) при ней в (-4900, 29657) — 60 м, скорость 210 («полёт»). Байт-код
+          -- LVL_1_550_Swamp (r34, 6644–6735): DoOnce «SixSlideIntoSwamp» → BP_TransitionUsingRootMotion2_2.AlignAndTransition(
+          -- GetHeliosPlaypalPawn()) — напарница съезжает в болото вслед за игроком. Сцена рассчитана на ИИ, который держится рядом;
+          -- у игрока 2 она тащит Шестую через полкарты и роняет. Переход Шестой-игрока дальше 6 м от неё — прерываем мгновенным
+          -- переходом на месте: первый получает отказ, и BP_TransitionUsingRootMotion съезд не играет (ветка OnTransitionFailure)
+          if fn == "QueueTransitionAndWait" then
+            local far = false
+            pcall(function() local l, sl = a2:get(), S.six:K2_GetActorLocation(); far = math.sqrt((l.X - sl.X)^2 + (l.Y - sl.Y)^2 + (l.Z - sl.Z)^2) > 600 end)
+            if far then TRX.cancel = { fc = fc, data = a1, t = os.clock() } end
+          end
+        end)
+      end, function(ctx, a1)
+        pcall(function()
+          local c = TRX.cancel; TRX.cancel = nil
+          if not c or fn ~= "QueueTransitionAndWait" then return end
+          local fc = ctx:get()
+          if addrOf(fc) ~= addrOf(c.fc) then return end
+          local ok, e = pcall(function()
+            local d = c.data:get()
+            d.mTransitionDuration = 0; d.mUseAtlasTransition = true; d.mTransitionMask = 0
+            local sl, r = S.six:K2_GetActorLocation(), S.six:K2_GetActorRotation()
+            local yr = math.rad(r.Yaw)
+            fc:QueueTransition(d, { X = sl.X, Y = sl.Y, Z = sl.Z }, { X = math.cos(yr), Y = math.sin(yr), Z = 0 }, nil)
+          end)
+          log("переход Шестой: дальний (сцена для ИИ-напарницы) — прерван переходом на месте: %s", ok and "ok" or tostring(e))
         end)
       end)
     end)

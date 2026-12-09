@@ -17481,6 +17481,16 @@ function zoneLogHook()
               SCN.pinMono = SCN.pinMono or {}
               SCN.pinMono[la] = S.frames + 10; SCN.pin[la] = nil
               PINS.sig = "#"; pcall(pinTick, true)
+              if LVLEN and LVLEN.a and LVLEN.a ~= 0 then
+                pcall(function()
+                  local zn = vol:GetFName():ToString()
+                  local en = nil; for _, pa in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do pcall(function() if addrOf(pa.mPawnSelf) == LVLEN.a then en = pa.mPawnSelf end end) end
+                  local dm, ds = -1, -1
+                  if valid(en) then local el, ml, sl = en:K2_GetActorLocation(), S.mono:K2_GetActorLocation(), S.six:K2_GetActorLocation()
+                    dm = math.sqrt((el.X - ml.X)^2 + (el.Y - ml.Y)^2 + (el.Z - ml.Z)^2); ds = math.sqrt((el.X - sl.X)^2 + (el.Y - sl.Y)^2 + (el.Z - sl.Z)^2) end
+                  log("сценарий %s: Моно вошёл в %s при враге рядом (до Моно %.0f, до Шестой %.0f см) — «кто игрок» для сцены Моно", cname(lsa), zn, dm, ds)
+                end)
+              end
             end
             return
           end

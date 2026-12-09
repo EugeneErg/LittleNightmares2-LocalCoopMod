@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.70"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.71"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24760,6 +24760,54 @@ function stepsRestoreTick()
   end
   if all then STEPS.pending = nil end
 end
+-- v0.9.71: МЕСТА ПОСЛЕ ЗАГРУЗКИ — ТОЧКИ ВОЗРОЖДЕНИЯ ИГРЫ В КОМНАТЕ. Пользователь: «при “Продолжить”, загрузке, возврате к
+-- точке используются фактические координаты — иногда это создаёт баги. Шестая: есть в сохранённой комнате место появления
+-- Шестой — в ближайшее, иначе точка Моно — в ближайшую, иначе где запомнили. Моно — наоборот». Комната — часть уровня
+-- (подуровень LVL_…), на полу которой герой стоял в миг сохранения (GetMovementBase → полное имя → «LVL_…:PersistentLevel»).
+-- Места считаются в миг сохранения (тогда комната загружена) и пишутся в pos.txt вместо координат; все пути загрузки
+-- (posLookup) берут их. Записи старых точек — как раньше (координаты)
+function posLevelOfName(full) return full and full:match("([%w_]+):PersistentLevel") or nil end
+function posRoomOf(pawn)
+  if not valid(pawn) then return nil end
+  local r = nil
+  pcall(function() local b = pawn:GetMovementBase(); if valid(b) then r = posLevelOfName(b:GetFullName()) end end)
+  return r
+end
+function posSpotsIn(cls, room, at)
+  local best, bd = nil, nil
+  if not room then return nil end
+  for _, a in ipairs(FindAllOf(cls) or {}) do
+    pcall(function()
+      if not valid(a) then return end
+      local full = a:GetFullName()
+      if posLevelOfName(full) ~= room then return end
+      local o = POSST and POSST.orig and POSST.orig[full]
+      local l = o and o.loc or a:K2_GetActorLocation()
+      local yaw = o and o.rot.Yaw or a:K2_GetActorRotation().Yaw
+      local d = (l.X - at.x)^2 + (l.Y - at.y)^2 + (l.Z - at.z)^2
+      if not bd or d < bd then bd = d; best = { x = l.X, y = l.Y, z = l.Z, yaw = yaw, name = a:GetFName():ToString(), d = math.sqrt(d) } end
+    end)
+  end
+  return best
+end
+function posSpotFor(rec, first, second, fname, sname)
+  local sp = posSpotsIn(first, rec.room, rec)
+  if sp then return sp, string.format("%s %s (%.0f см)", fname, sp.name, sp.d) end
+  sp = posSpotsIn(second, rec.room, rec)
+  if sp then return sp, string.format("%s %s (%.0f см)", sname, sp.name, sp.d) end
+  return rec, "записанное"
+end
+function posSpots(m, c)
+  local sm, wm = posSpotFor(m, "BP_HeliosPlayerStart_C", "BP_PlaypalSixSpawner_C", "точка Моно", "место Шестой")
+  local sc, wc = posSpotFor(c, "BP_PlaypalSixSpawner_C", "BP_HeliosPlayerStart_C", "место Шестой", "точка Моно")
+  sm = { x = sm.x, y = sm.y, z = sm.z, yaw = sm.yaw }; sc = { x = sc.x, y = sc.y, z = sc.z, yaw = sc.yaw }
+  -- оба в одну точку — Шестую на 80 см позади
+  if (sm.x - sc.x)^2 + (sm.y - sc.y)^2 < 60 * 60 and math.abs(sm.z - sc.z) < 100 then
+    local r = math.rad(sc.yaw or 0); sc.x = sc.x - math.cos(r) * 80; sc.y = sc.y - math.sin(r) * 80
+    wc = wc .. ", на 80 см позади Моно"
+  end
+  return sm, sc, wm, wc
+end
 function posTick()
   if not S.coop then return end
   if not valid(S.pc1) then return end
@@ -24768,6 +24816,8 @@ function posTick()
     local ok, m, c = pcall(function() return posOf(S.mono), posOf(P2PAWN()) end)
     if ok and m and c then
       local ar = nil; if STEPS and next(STEPS.armed or {}) then ar = {}; for _, a in pairs(STEPS.armed) do ar[#ar + 1] = a.path .. "\t" .. a.fn end end
+      if S.frames % 10 == 0 or not POS.roomAt then POS.roomAt = S.frames; POS.roomM = posRoomOf(S.mono); POS.roomC = posRoomOf(P2PAWN()) end
+      m.room, c.room = POS.roomM, POS.roomC   -- v0.9.71: комната (часть уровня под ногами)
       POS.ring[#POS.ring + 1] = { w = w, m = m, c = c, ip = STEPS and STEPS.cur or nil, ar = ar }   -- v8.17/8.18: шаги в работе, взведённое
       while #POS.ring > 0 and w - POS.ring[1].w > 40 do table.remove(POS.ring, 1) end
     end
@@ -24836,8 +24886,15 @@ function posReqTick()
       if best then
         local o = io.open(dir .. "\\pos.txt", "w")
         if o then
-          o:write(string.format("mono\t%.1f\t%.1f\t%.1f\t%.1f\n", best.m.x, best.m.y, best.m.z, best.m.yaw))
-          o:write(string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f\n", best.c.x, best.c.y, best.c.z, best.c.yaw))
+          -- v0.9.71: место для загрузки — точка возрождения игры в комнате героя (см. posSpots); записанное — строками raw
+          local sm, sc, wm, wc = best.m, best.c, "записанное", "записанное"
+          pcall(function() sm, sc, wm, wc = posSpots(best.m, best.c) end)
+          o:write(string.format("mono\t%.1f\t%.1f\t%.1f\t%.1f\n", sm.x, sm.y, sm.z, sm.yaw))
+          o:write(string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f\n", sc.x, sc.y, sc.z, sc.yaw))
+          o:write(string.format("rawmono\t%.1f\t%.1f\t%.1f\t%.1f\t%s\n", best.m.x, best.m.y, best.m.z, best.m.yaw, tostring(best.m.room)))
+          o:write(string.format("rawclone\t%.1f\t%.1f\t%.1f\t%.1f\t%s\n", best.c.x, best.c.y, best.c.z, best.c.yaw, tostring(best.c.room)))
+          log("позиции: точка %s — места для загрузки: Моно — %s (комната %s), Шестая — %s (комната %s)", hash:sub(1, 8), wm, tostring(best.m.room), wc, tostring(best.c.room))
+          best = { m = sm, c = sc, ip = best.ip, ar = best.ar }
           local stl = {}
           for path in pairs(best.ip or {}) do o:write("step\t" .. path .. "\n"); stl[#stl + 1] = path end
           local arl = {}
@@ -24860,7 +24917,7 @@ function posRead(path)
   local r = {}
   for l in f:lines() do
     local who, x, y, z, yaw = l:match("^(%a+)\t([%-%d%.]+)\t([%-%d%.]+)\t([%-%d%.]+)\t([%-%d%.]+)")
-    if who then r[who == "mono" and "m" or "c"] = { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw) } end
+    if who == "mono" or who == "clone" then r[who == "mono" and "m" or "c"] = { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw) } end
     local sp = l:match("^step\t(.+)$"); if sp then r.steps = r.steps or {}; r.steps[#r.steps + 1] = sp:gsub("\r$", "") end
     local ap = l:match("^arm\t(.+)$"); if ap then r.arms = r.arms or {}; r.arms[#r.arms + 1] = ap:gsub("\r$", "") end
   end

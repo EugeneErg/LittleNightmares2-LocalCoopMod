@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.73"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.74"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3464,9 +3464,37 @@ function rlvTick()
   local ok, e = pcall(function() pc:RestartLevel() end)
   log("перезапуск с точки / смерть → перезагрузка уровня (как загрузка того же): %s", ok and "ok" or tostring(e))
 end
+-- v0.9.74: ПРОВАЛ КАМЕРЫ МЕЖДУ ГЕРОЯМИ. Пользователь: «при загрузке камера улетала, через секунду норм». Журнал 23:09:55–58
+-- («Начать с точки»): RespawnPlayer 55.75 → прежний Моно удалён ≈58.3, новый — 58.72; в эти 0,4 с вид игрока 1 — сам контроллер
+-- (камера-скачок 305 см, наклон 18°, «вид BP_PlayerPawnController_C»). Мод камеру тогда не трогает (кооператив выключен) — так
+-- ведёт себя игра. Закрываем только этот провал: от RespawnPlayer чёрный экран у игрока 1, пока вид не вернётся на героя
+-- (+0,3 с), не дольше 8 с. Занавес при появлении (CURTAIN_BLACK, v6.58) не включаем
+GAPF = GAPF or {}
+function gapFadeArm() GAPF.t = os.clock(); GAPF.on = true; GAPF.okT = nil end
+function gapFadeTick()
+  if not GAPF.on then return end
+  local cm, vt = nil, nil
+  pcall(function() for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do if valid(c) and c.Player.ControllerId == 0 then cm = c.PlayerCameraManager; vt = c:GetViewTarget() end end end)
+  local gap = valid(vt) and cname(vt):find("Controller") ~= nil   -- вид — сам контроллер (героя нет); камеры сцен — не провал
+  local now = os.clock()
+  if gap then GAPF.seenGap = true; GAPF.okT = nil elseif GAPF.seenGap then GAPF.okT = GAPF.okT or now end
+  local done = (GAPF.okT and now - GAPF.okT > 0.3) or now - GAPF.t > 8 or (not GAPF.seenGap and now - GAPF.t > 6)
+  if done then
+    GAPF.on = false; GAPF.seenGap = nil
+    if GAPF.black and valid(cm) then pcall(function() cm:SetManualCameraFade(0.0, { R = 0, G = 0, B = 0, A = 1 }, false); cm:StopCameraFade() end) end
+    if GAPF.black then log("камера: провал между героями закрыт (%.1f с)", now - GAPF.t) end
+    GAPF.black = nil
+    return
+  end
+  if GAPF.seenGap and valid(cm) then
+    pcall(function() cm:SetManualCameraFade(1.0, { R = 0, G = 0, B = 0, A = 1 }, false) end)
+    GAPF.black = true
+  end
+end
 function curtainTick()
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)
   SPT("ct: p2DeathTick"); pcall(p2DeathTick)
+  pcall(gapFadeTick)
   pcall(sixWakeTick)
   SPT("ct: p2TraitTick"); pcall(p2TraitTick)
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
@@ -15824,6 +15852,7 @@ function deathHooksInit()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
       pcall(sixWakeArm, "перезапуск с точки")
       pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, t = os.clock() } end)
+      pcall(gapFadeArm)
       pcall(function()
         local recentKill = S.killAt and S.frames - S.killAt < 900
         if COOPCFG and COOPCFG.coop and not S.modRespawn and not recentKill then
@@ -24918,7 +24947,7 @@ function posReqTick()
           o:write(string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f\n", sc.x, sc.y, sc.z, sc.yaw))
           o:write(string.format("rawmono\t%.1f\t%.1f\t%.1f\t%.1f\t%s\n", best.m.x, best.m.y, best.m.z, best.m.yaw, tostring(best.m.room)))
           o:write(string.format("rawclone\t%.1f\t%.1f\t%.1f\t%.1f\t%s\n", best.c.x, best.c.y, best.c.z, best.c.yaw, tostring(best.c.room)))
-          log("позиции: точка %s — места для загрузки: Моно — %s (комната %s), Шестая — %s (комната %s)", hash:sub(1, 8), wm, tostring(best.m.room), wc, tostring(best.c.room))
+          log("позиции: точка %s — места для загрузки: Моно — %s (комната %s), Шестая — %s (комната %s)", hash:sub(1, 8), wm, tostring(mr.room), wc, tostring(cr.room))
           best = { m = sm, c = sc, ip = best.ip, ar = best.ar }
           local stl = {}
           for path in pairs(best.ip or {}) do o:write("step\t" .. path .. "\n"); stl[#stl + 1] = path end

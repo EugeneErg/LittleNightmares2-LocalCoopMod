@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.72"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.73"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24877,20 +24877,43 @@ function posReqTick()
     if hash then
       local t = tonumber(ms) / 1000
       local best, bd = nil, nil
+      POS.stale = nil
       -- v5.43: миг, когда оба на земле (режим 1): ближайший к сохранению в пределах 1.5 с, иначе
       -- последний такой за 10 с до него; иначе — ничего (висящая/лезущая Шестая встала бы в мебель)
       local function grounded(e) return e.m.mode == 1 and e.c.mode == 1 end
       for _, e in ipairs(POS.ring) do local d = math.abs(e.w - t); if grounded(e) and d <= 1.5 and (not bd or d < bd) then best, bd = e, d end end
       if not best then
         for _, e in ipairs(POS.ring) do if grounded(e) and e.w <= t + 1.5 and e.w >= t - 10 and (not best or e.w > best.w) then best = e; bd = math.abs(e.w - t) end end
-        if best then log("позиции: в миг сохранения кто-то не стоял на земле — беру миг за %.1f с до него", t - best.w) end
+        if best then log("позиции: в миг сохранения кто-то не стоял на земле — беру миг за %.1f с до него", t - best.w); POS.stale = true end
       end
       if best then
         local o = io.open(dir .. "\\pos.txt", "w")
         if o then
           -- v0.9.71: место для загрузки — точка возрождения игры в комнате героя (см. posSpots); записанное — строками raw
           local sm, sc, wm, wc = best.m, best.c, "записанное", "записанное"
-          pcall(function() sm, sc, wm, wc = posSpots(best.m, best.c) end)
+          -- v0.9.73: МИГ НЕ ТОТ. Пользователь: «вылезли из сарая через люк — игра сохранилась; загрузка — снова в сарае (люк уже
+          -- отработал), выйти — только умереть». Журнал v0.9.71 22:50:33: «в миг сохранения кто-то не стоял на земле — беру миг за
+          -- 4,4 с до него» — герои падали из люка наружу, а взят миг, когда они ещё стояли в сарае. Если миг не у самого сохранения
+          -- (> 1,5 с), комната — та, где точка возрождения этой контрольной точки (BP_HeliosPlayerStart_C, IsCurrentCheckpoint), а
+          -- «ближайшее» считается от неё (записанные координаты — из другого места)
+          local mr, cr = best.m, best.c
+          if POS.stale then
+            pcall(function()
+              for _, st in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
+                if valid(st) and st:IsCurrentCheckpoint() then
+                  local full = st:GetFullName()
+                  local o = POSST and POSST.orig and POSST.orig[full]
+                  local l = o and o.loc or st:K2_GetActorLocation()
+                  local yaw = o and o.rot.Yaw or st:K2_GetActorRotation().Yaw
+                  local room = posLevelOfName(full)
+                  mr = { x = l.X, y = l.Y, z = l.Z, yaw = yaw, room = room }
+                  cr = { x = l.X, y = l.Y, z = l.Z, yaw = yaw, room = room }
+                  log("позиции: точка %s — миг за %.1f с до сохранения устарел: места — по комнате точки игры %s (%s)", hash:sub(1, 8), t - best.w, st:GetFName():ToString(), tostring(room))
+                end
+              end
+            end)
+          end
+          pcall(function() sm, sc, wm, wc = posSpots(mr, cr) end)
           o:write(string.format("mono\t%.1f\t%.1f\t%.1f\t%.1f\n", sm.x, sm.y, sm.z, sm.yaw))
           o:write(string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f\n", sc.x, sc.y, sc.z, sc.yaw))
           o:write(string.format("rawmono\t%.1f\t%.1f\t%.1f\t%.1f\t%s\n", best.m.x, best.m.y, best.m.z, best.m.yaw, tostring(best.m.room)))

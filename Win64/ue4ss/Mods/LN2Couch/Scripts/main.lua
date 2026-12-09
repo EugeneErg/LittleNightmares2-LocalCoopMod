@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.82"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.83"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24196,6 +24196,53 @@ function sixPlayerDiag()
   if bo then t[#t + 1] = "привязки: " .. bo:gsub("\n", " | ") end
   log("Шестая — второй игрок (разбор): %s", table.concat(t, "; "))
 end
+-- v0.9.83 (разбор «Шестая летит к Моно»): журналы 00:01:26.99 и 00:11:02.80 — в тот же миг, как Моно входит в
+-- BarnToSwampTransitionTrigger, Шестая-игрок переходит в режим 6 на 12–13 с: скорость 209 постоянно, «ввод героини» (0, 1)
+-- при любом стике, без анимации состояния; затем гибель от падения. Сцена съезда (AlignAndTransition) по привязке v0.9.82
+-- получает Моно — значит, ведёт её что-то другое. Перехват переходов FlowControl у Шестой-игрока (кто и с какими данными) и
+-- срез состояния, пока она в режиме 6 без анимации
+TRX = TRX or {}
+function trxHook()
+  if TRX.hooked then return end
+  TRX.hooked = true
+  for _, fn in ipairs({ "QueueTransitionAndWait", "QueueTransition", "ForceStopTransition", "StopTransition" }) do
+    pcall(function()
+      RegisterHook("/Script/Helios.FlowControlComponent:" .. fn, function(ctx, a1, a2, a3)
+        pcall(function()
+          if not (SIXP and SIXP.on) then return end
+          local fc = ctx:get(); local o = fc:GetOwner()
+          if not (valid(o) and addrOf(o) == addrOf(S.six)) then return end
+          local t = { fn }
+          pcall(function() local d = a1:get(); t[#t + 1] = string.format("длит %.2f, скор %.0f, маска %s, атлас %s", d.mTransitionDuration or -1, d.mTranslationSpeed or -1, tostring(d.mTransitionMask), tostring(d.mUseAtlasTransition)) end)
+          pcall(function() local l = a2:get(); t[#t + 1] = string.format("куда (%.0f, %.0f, %.0f)", l.X, l.Y, l.Z) end)
+          pcall(function() local l = S.six:K2_GetActorLocation(); t[#t + 1] = string.format("Шестая (%.0f, %.0f, %.0f)", l.X, l.Y, l.Z) end)
+          pcall(function() local l = S.mono:K2_GetActorLocation(); t[#t + 1] = string.format("Моно (%.0f, %.0f, %.0f)", l.X, l.Y, l.Z) end)
+          t[#t + 1] = "мод: " .. ((PH and PH.h and next(PH.h) and "подсадка/ловля идёт") or "-")
+          log("переход Шестой (разбор): %s", table.concat(t, " | "))
+        end)
+      end)
+    end)
+  end
+end
+function mode6DiagTick(six)
+  if not (SIXP and SIXP.on and valid(six)) then TRX.m6 = nil; return end
+  local mm, st = nil, "None"
+  pcall(function() mm = six.CharacterMovement.MovementMode end)
+  pcall(function() st = six.mAnimationControlComponent.mCurrentStateName:ToString() end)
+  if mm ~= 6 or st ~= "None" then TRX.m6 = nil; TRX.m6said = nil; return end
+  TRX.m6 = TRX.m6 or S.frames
+  if TRX.m6said or S.frames - TRX.m6 < 10 then return end
+  TRX.m6said = true
+  local t = {}
+  pcall(function() t[#t + 1] = "свой режим " .. tostring(six.CharacterMovement.CustomMovementMode) end)
+  pcall(function() local v = six:GetVelocity(); t[#t + 1] = string.format("скорость (%.0f, %.0f, %.0f)", v.X, v.Y, v.Z) end)
+  pcall(function() local a = six:GetAttachParentActor(); t[#t + 1] = "прицеплена к " .. (valid(a) and a:GetFullName() or "-") end)
+  pcall(function() local b = six.BasedMovement.MovementBase; t[#t + 1] = "опора " .. (valid(b) and b:GetFullName() or "-") end)
+  pcall(function() local mo = six.Mesh:GetAnimInstance():GetCurrentActiveMontage(); t[#t + 1] = "монтаж " .. (valid(mo) and mo:GetFName():ToString() or "-") end)
+  pcall(function() local tc = six.mFlowControlComponent.mTransitionManager.mTransitionController; tc:GetClass():ForEachProperty(function(p) local n = p:GetFName():ToString(); pcall(function() local x = tc[n]; local v = type(x) == "userdata" and ((x.IsValid and x:IsValid()) and x:GetFName():ToString() or tostring(x)) or tostring(x); t[#t + 1] = "tc." .. n .. "=" .. v end) end) end)
+  pcall(function() local nav = SIXP.pc.mNavigator; nav:GetClass():ForEachProperty(function(p) local n = p:GetFName():ToString(); if n:find("Mov") or n:find("Path") or n:find("Dest") or n:find("Goal") or n:find("Target") then pcall(function() local x = nav[n]; t[#t + 1] = "nav." .. n .. "=" .. (type(x) == "userdata" and ((x.IsValid and x:IsValid()) and x:GetFName():ToString() or tostring(x)) or tostring(x)) end) end end) end)
+  log("Шестая в режиме 6 без анимации (разбор): %s", table.concat(t, " | "))
+end
 function sixPlayerTick()
   if SIXP.resetting then return end
   -- v7.00: привязки игроку 1 — всегда в кооперативе, не только после взятия Шестой. Журнал 11:04 (другое сохранение:
@@ -24221,6 +24268,7 @@ function sixPlayerTick()
     end
   end
   if not valid(six) then return end
+  pcall(trxHook); pcall(mode6DiagTick, six)
   pcall(sixSleepWakeTick, six)
   -- v7.12: возраст Шестой считаем с первого кадра, когда мод её видит (журнал v7.11: «только появилась» спустя 10 с —
   -- отсчёт начинался с первого вопроса «готова ли», а до него такт выходил раньше по причинам «занята»)

@@ -25,7 +25,7 @@ In the game Six is always the AI companion. With LN2Couch a second person on the
 
 ### Enemies and death
 - **Enemies hunt both of you.** In the single-player game enemies only go after Mono. With LN2Couch they chase, grab and shoot whichever hero is closer, Six included.
-- **Six can die,** like Mono: from enemies, shots and falls. She falls into pits with a scream, like Mono. After either hero dies, the game restarts the checkpoint, both heroes appear asleep, and Player 2 wakes Six with any button on their gamepad.
+- **Six can die,** like Mono: from enemies, shots and falls, with the same death scenes as Mono. She falls into pits with a scream, like Mono. After either hero dies, the game restarts the checkpoint, both heroes appear asleep, and Player 2 wakes Six with any button on their gamepad.
 
 ### Camera, screen and sound
 - **Shared screen when you are together, split screen when you are apart.** When the heroes are in different places, the screen splits; walk back together and it merges again.
@@ -106,7 +106,7 @@ After:   Player 1 ─ PlayerController 1 ─ Mono
 
 ## Compatibility
 
-Mod version: **v0.9.80 (alpha)**.
+Mod version: **v0.9.81 (alpha)**.
 
 Works with any PC build of Little Nightmares II Enhanced: the helper finds what it needs in the game executable by byte patterns, not by fixed addresses. Tested on the Steam version of Little Nightmares II Enhanced (December 2026) with this game executable:
 

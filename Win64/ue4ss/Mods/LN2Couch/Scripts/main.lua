@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.74"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.75"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -23552,6 +23552,16 @@ function camJerkTick()
         if d > 40 or dy > 4 or dp > 4 then
           local vt = "-"; pcall(function() vt = cname(pc:GetViewTarget()) end)
           log("камера-скачок: экран %d, кадр %d — сдвиг %.0f см, поворот %.1f°, наклон %.1f° | вид %s | внешняя %s | Шестая %s", i, S.frames, d, dy, dp, vt, tostring(EXT and EXT.on), (AV and AV.state == "on") and "клон" or "спит/ИИ")
+          -- v0.9.75 (разбор «камера улетает после загрузки из меню», журнал 23:13:57: скачок 439 м, потом ~1 с подлёт): откуда
+          -- и куда, где герой, где начальная точка уровня и точка контрольной точки, какая камера игры активна
+          if d > 1000 then
+            local t = { string.format("было (%.0f, %.0f, %.0f) → стало (%.0f, %.0f, %.0f)", o.x, o.y, o.z, cur.x, cur.y, cur.z) }
+            pcall(function() local v = pc:GetViewTarget(); local l2 = v:K2_GetActorLocation(); t[#t + 1] = string.format("вид %s (%.0f, %.0f, %.0f)", v:GetFName():ToString(), l2.X, l2.Y, l2.Z) end)
+            pcall(function() for _, ps in ipairs(FindAllOf("PlayerStart") or {}) do local nm = ps:GetFName():ToString(); if nm:find("Initial") or (ps.IsCurrentCheckpoint and ps:IsCurrentCheckpoint()) then local l3 = ps:K2_GetActorLocation(); t[#t + 1] = string.format("%s (%.0f, %.0f, %.0f)", nm, l3.X, l3.Y, l3.Z) end end end)
+            pcall(function() local ca = cm.ViewTarget.Target; if valid(ca) then t[#t + 1] = "цель менеджера " .. ca:GetFName():ToString() end end)
+            pcall(function() for _, k in ipairs({ "mActiveCamera", "mCurrentCamera", "ActiveCamera" }) do local a = cm[k]; if valid(a) then t[#t + 1] = k .. " " .. a:GetFName():ToString() end end end)
+            log("камера-скачок (разбор): %s", table.concat(t, " | "))
+          end
         end
       end
       CJT.last[i] = cur

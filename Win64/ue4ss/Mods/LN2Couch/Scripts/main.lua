@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.64"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.65"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4922,6 +4922,9 @@ local function setCoop(on, allowNoSix)
   else
     S.coop = false
     S.noSix = nil
+    -- v0.9.64→65: отложенное «убрать второго игрока» (S.deathTDAt) исполняется только при включённом кооперативе; взведённое,
+    -- когда он уже выключен, сработало бы ПОСЛЕ нового включения и сняло бы игрока 2 ещё раз (журнал 22:08:32 → 37.31)
+    if S.deathTDAt then log("смерть: отложенное снятие второго игрока отменено — кооператив выключен"); S.deathTDAt = nil end
     if SN and SN.state == "on" then pcall(snOff, "кооператив выключен") end
     if MODE == "drive" and valid(S.anim) then pcall(function() S.anim:ClearMoveInput() end) end
     if valid(S.six) and valid(S.ai) then
@@ -23494,12 +23497,12 @@ function playpalBoundsTick()
           -- LocalPlayer), потом подключает заново (v7.62). Без этого игра уничтожала контроллер второго, а LocalPlayer id=1
           -- оставался пустым (мост bk22) — CreatePlayer после этого nil. RestartLevel (v8.10/8.11) убран: полная
           -- перезагрузка, опыт bk42 — фатал. Места — как после загрузки (POS.restart, v5.79, перехват RespawnPlayer)
-          if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and nmOf(ctx):find("RestartFromCheckpoint") and not S.deathTDAt then
+          if SIX_PLAYER and COOPCFG and COOPCFG.coop and S.coop and short:find("ConfirmKill") and nmOf(ctx):find("RestartFromCheckpoint") and not S.deathTDAt then
             S.deathTDAt = S.frames + 2
             log("перезапуск с точки: как смерть — убираю второго игрока до пересоздания героев, потом подключу заново")
           -- v8.83: и когда отсчёт не был взведён вовсе (журнал 21:51:28: смерть от дротика, Kill не пойман, hpWatch не
           -- успел — ConfirmKill без S.deathTDAt, второй игрок остался без контроллера, Шестая у ИИ)
-          elseif SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and (not S.deathTDAt or S.deathTDAt > S.frames + 2) then
+          elseif SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and not nmOf(ctx):find("RestartFromCheckpoint") and (not S.deathTDAt or S.deathTDAt > S.frames + 2) then
             -- v0.9.62: игра подтвердила смерть — перезапуск с точки её путём; своё возрождение Шестой (p2DeathTick) отменяем.
             -- Журнал 21:48:34–40: зона смерти убила Шестую-игрока → ConfirmKill → игра пересоздала героев (38.6), а через 2,5 с
             -- мод ещё раз позвал RespawnPlayer (40.7) — второй игрок пропал, «Шестая остаётся под ИИ»
@@ -23516,8 +23519,10 @@ function playpalBoundsTick()
             -- v8.61: смерть — тоже сразу в ConfirmKill. Отсчёт от Kill (+45 тактов ≈ 4 с) опоздал: журнал v8.60 20:02 —
             -- Kill 42.57, ConfirmKill 44.44, герои пересозданы в 47.2, второй игрок не убран → его контроллер уничтожен,
             -- LocalPlayer id=1 остался пустым, CreatePlayer — nil, Шестая у ИИ до конца (то же 19:58)
-            S.deathTDAt = S.frames + 2
-            log("смерть: подтверждена — убираю второго игрока до пересоздания героев, потом подключу заново")
+            if S.coop then
+              S.deathTDAt = S.frames + 2
+              log("смерть: подтверждена — убираю второго игрока до пересоздания героев, потом подключу заново")
+            end
           end
         end)
       end)

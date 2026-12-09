@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.44"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.45"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8748,6 +8748,7 @@ function monoSupportTick()
   local p1edge = p1 and not MS.p1prev; MS.p1prev = p1
   if MS.state == nil then
     if not p1edge then return end
+    if P2P_HOIST then return end   -- v0.9.45: стойку Моно ведёт p2pHoistTick (место игры)
     if S.hoisting then return end
     -- v7.67: Шестая (игрок 2) уже в стойке подсадки (sixPlayerSupportTick) — хват Моно это его часть (запрыгнуть),
     -- а не вторая стойка; у люка подсадку ведёт hatchPlayersTick
@@ -18474,6 +18475,156 @@ function sixPlayerPostWatch()
   log("после поддержки: Шестая сдвинулась на %.0f см (скорость %.0f), у %s, режим %s, стик игрока 2 (%.2f, %.2f), ось движка (%s), ввод тела (%s), ускорение (%s), ИИ ведёт [%s]",
     math.sqrt((l.X - P.p0.X) ^ 2 + (l.Y - P.p0.Y) ^ 2), v, cname(S.six.Controller), tostring(S.six.CharacterMovement.MovementMode), lx, ly, ex, mi, ac, table.concat(run, ","))
 end
+-- v0.9.45: ПОДСАДКА ИГРОКАМИ ЧЕРЕЗ МЕСТО ИГРЫ (без ИИ и без своего броска). Разбор (мост cls1–cls4, пробы r21–r24,
+-- 09.12.2026): место подсадки (HoistPlayerInteraction_C < HeliosP2PInteraction) — пара ролей: помогающий
+-- (mInitiator, задаёт SetupPawnToPawnInteraction) и подсаживаемый (mInteractor — кто нажал «схватить» в сфере места:
+-- mTriggerCommand = /FlowControl/Grab, mPawnFilter = 6 — Моно и Шестая). Анимации по высоте игра выбирает сама
+-- (DT_Hoists). У игры помогающего назначает сценарий ИИ Шестой; теперь — мод тому герою, кто встал в стойку:
+-- держит «схватить» у места подсадки 0,4 с → подходит к месту, стойка, SetupPawnToPawnInteraction(он) +
+-- ActivateInteraction(true). Второй жмёт «схватить» в сфере — подсадку ведёт игра. У каждого места своя пара — две
+-- подсадки в разных местах не мешают друг другу. ActivateInteraction включает и умную точку места — её может занять
+-- ИИ Шестой (проба r24: через ~10 с помогающим стала Шестая): пока стойка, помогающего держим своим.
+-- Люк (CabinLivingRoom) — своя сцена (hatchPlayersTick), здесь не трогаем
+P2P_HOIST = true
+PH = PH or { h = {} }
+function phHeroes()
+  local t = {}
+  if valid(S.mono) then t[#t + 1] = { k = "mono", who = "Моно", p = S.mono, pc = S.pc1,
+    rt = function() return (PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger") end } end
+  if SIXP and SIXP.on and valid(S.six) then t[#t + 1] = { k = "six", who = "Шестая", p = S.six, pc = SIXP.pc,
+    rt = function() local sl = pickP2Slot(); local st = sl and PADS.slots[sl]; return (st and st.rt and st.rt > 0.5) or false end } end
+  return t
+end
+function phBusy(p)
+  local busy = false
+  pcall(function() if p.CharacterMovement.MovementMode ~= 1 then busy = true end end)
+  for _, n in ipairs({ "PlayerPickupInterface", "PlayerEntityGrabInterface", "PlayerDragInterface", "ClimbingInterface", "PlayerHangableInterface", "LedgeClimbingInterface", "PlayerLeverGrabInterface" }) do
+    pcall(function() local c = p[n]; if valid(c) and c.mGrabbingState ~= 0 then busy = true end end)
+  end
+  pcall(function() if valid(p.PlayerPickupInterface:GetCurrentlyHeldPickup()) then busy = true end end)
+  return busy
+end
+function phFindPoint(p, other)
+  local ml = p:K2_GetActorLocation()
+  local best, bd, bl, bdir = nil, 150, nil, nil
+  for _, o in ipairs(FindAllOf("HoistPlayerInteraction_C") or {}) do
+    pcall(function()
+      if o:GetFName():ToString():find("CabinLivingRoom") then return end
+      if other and other.o and addrOf(other.o) == addrOf(o) then return end   -- место уже у другого помогающего
+      local L, D = {}, {}; o:GetInitiatorVectors(L, D)
+      if L.X and math.abs(L.X) + math.abs(L.Y) > 1 then
+        local d = d2(L, ml)
+        if d < bd and math.abs(L.Z - ml.Z) < 120 then best, bd, bl, bdir = o, d, { X = L.X, Y = L.Y, Z = L.Z }, { X = D.X or 0, Y = D.Y or 0 } end
+      end
+    end)
+  end
+  return best, bd, bl, bdir
+end
+function phEnd(h, st, why)
+  if st.over then msStop(h.p); st.over = false end
+  msLock(h.pc, false)
+  if st.o and valid(st.o) and st.activated then
+    local inP = false; pcall(function() inP = st.o:IsInteractionInProgress() end)
+    if not inP then pcall(function() st.o:ActivateInteraction(false) end) end
+    if st.spWas == false then pcall(function() st.o.SmartPoint:SetEnabled(false, 0) end) end
+  end
+  log("подсадка игроками: %s — конец (%s)", h.who, why)
+  PH.h[h.k] = { state = "cool" }
+end
+function p2pHoistTick()
+  if not P2P_HOIST then return end
+  local heroes = phHeroes()
+  for _, h in ipairs(heroes) do
+    local st = PH.h[h.k] or { state = nil }; PH.h[h.k] = st
+    local other = nil
+    for _, x in ipairs(heroes) do if x.k ~= h.k then other = x end end
+    local ost = other and PH.h[other.k] or nil
+    local held = false; pcall(function() held = h.rt() end)
+    if st.state == "cool" then
+      if not held then PH.h[h.k] = { state = nil } end
+    elseif st.state == nil then
+      if not held then st.t = nil
+      elseif not (HT and (HT.state or HT.sh)) and not (ost and ost.state and ost.state ~= "cool") and not phBusy(h.p) then
+        st.t = (st.t or 0) + 1
+        if st.t >= 12 then
+          st.t = nil
+          local o, d, L, D = phFindPoint(h.p, ost)
+          if o then
+            st.o, st.loc, st.dir, st.state, st.at = o, L, D, "approach", S.frames
+            msLock(h.pc, true)
+            log("подсадка игроками: %s идёт в стойку к %s (%.0f см)", h.who, o:GetFName():ToString(), d)
+          else
+            st.state = "cool"   -- рядом места нет: обычный хват, до отпускания не ищем
+          end
+        end
+      end
+    elseif not valid(st.o) then
+      phEnd(h, st, "место выгружено")
+    elseif st.state == "approach" then
+      if not held then phEnd(h, st, "отпустил до стойки") else
+        local ml = h.p:K2_GetActorLocation()
+        local dx, dy = st.loc.X - ml.X, st.loc.Y - ml.Y
+        local dist = math.sqrt(dx * dx + dy * dy)
+        if dist > 6 and S.frames - st.at < 45 then
+          local ux, uy = dx / dist, dy / dist
+          pcall(function() h.p:AddMovementInput({ X = ux, Y = uy, Z = 0 }, 1.0, true) end)
+          local stp = math.min(dist, 7)
+          pcall(function() h.p:K2_SetActorLocation({ X = ml.X + ux * stp, Y = ml.Y + uy * stp, Z = ml.Z }, true, {}, false) end)
+        else
+          pcall(function() h.p.CharacterMovement:StopMovementImmediately() end)
+          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = st.loc.X, Y = st.loc.Y, Z = ml.Z }, { Pitch = 0, Yaw = yawOf(st.dir) + 180, Roll = 0 }, false, {}, true) end)
+          local a = msAnim("ANIM_Six_HoistPlayerReadyLoop") or msAnim("ANIM_Six_HoistReadyFwd")
+          st.over = msOverride(h.p, a, 1, true)
+          st.spWas = nil; pcall(function() st.spWas = st.o.SmartPoint:IsEnabled() end)
+          local ok1, e1 = pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
+          local ok2, e2 = pcall(function() st.o:ActivateInteraction(true) end)
+          st.activated = ok2
+          pcall(msFireReady, st.o)
+          st.state, st.at = "ready", S.frames
+          log("подсадка игроками: %s в стойке у %s — помогающий: %s, место включено: %s (умная точка была %s)", h.who, st.o:GetFName():ToString(),
+            ok1 and "ok" or tostring(e1), ok2 and "ok" or tostring(e2), tostring(st.spWas))
+        end
+      end
+    elseif st.state == "ready" then
+      local inP = false; pcall(function() inP = st.o:IsInteractionInProgress() end)
+      if inP then
+        if st.over then msStop(h.p); st.over = false end
+        st.state, st.at = "run", S.frames
+        local who = "?"; pcall(function() who = cname(st.o.mInteractor) end)
+        log("подсадка игроками: игра начала подсадку у %s (помогает %s, подсаживается %s)", st.o:GetFName():ToString(), h.who, who)
+      elseif not held then phEnd(h, st, "отпустил стойку")
+      else
+        -- помогающий — наш герой (ИИ Шестой мог занять умную точку и стать помогающим сам)
+        if (S.frames - st.at) % 10 == 0 then
+          local ia = nil; pcall(function() ia = addrOf(st.o.mInitiator) end)
+          if ia ~= addrOf(h.p) then
+            pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
+            if not st.stoleSaid then st.stoleSaid = true; log("подсадка игроками: помогающим у %s стал %s — вернул %s", st.o:GetFName():ToString(), tostring(ia and cname(st.o.mInitiator) or "никто"), h.who) end
+          end
+        end
+        -- разбор: второй нажал «схватить» у места подсаживаемого, а игра не начала — пишем, что видит место
+        if other then
+          local og = false; pcall(function() og = other.rt() end)
+          if og and not st.og then
+            st.og, st.ogAt = true, S.frames
+            local L2, D2 = {}, {}; pcall(function() st.o:GetInteractorVectors(L2, D2) end)
+            st.ogD = L2.X and d2(other.p:K2_GetActorLocation(), L2) or -1
+          elseif not og then st.og = false end
+          if st.og and st.ogAt and S.frames - st.ogAt == 30 then
+            local act, pin = "?", "?"
+            pcall(function() act = tostring(st.o:IsActive()) end)
+            pcall(function() pin = tostring(st.o["Is Playpal in Position"](st.o)) end)
+            log("подсадка игроками: %s нажал «схватить» (%.0f см от места подсаживаемого), игра не начала за 1 с — место активно %s, помогающий %s, «напарник на месте» %s",
+              other.who, st.ogD or -1, act, (function() local n = "нет"; pcall(function() n = cname(st.o.mInitiator) end); return n end)(), pin)
+          end
+        end
+      end
+    elseif st.state == "run" then
+      local inP = false; pcall(function() inP = st.o:IsInteractionInProgress() end)
+      if not inP or S.frames - st.at > 600 then phEnd(h, st, inP and "дольше 20 с" or "подсадка закончилась") end
+    end
+  end
+end
 function sixPlayerSupportTick()
   pcall(sixPlayerPostWatch)
   pcall(poiSixTick)
@@ -18576,6 +18727,7 @@ function sixPlayerSupportTick()
   pcall(function()
     for _, e in ipairs(smartNear(S.six, 250)) do
       if e.name:find("CabinLivingRoom") then break end   -- v7.58: особое место — там подсаживают её, сцену ведёт ИИ
+      if P2P_HOIST and e.name:find("Hoist") then goto phSkip end   -- v0.9.45: подсадку ведёт p2pHoistTick, не ИИ
       -- v8.90: выключенное место пропускаем. Журнал v8.89 23:10:48–23:11:06: место ловли LongJumpPlayerInteraction
       -- выключено (сценарий моста включает его только после верёвки и прыжка Шестой: EnableLongJump), а мод всё равно
       -- включал ИИ «к лучшей точке» — ИИ уводил Шестую к другой точке («убегает куда-то»)
@@ -18603,6 +18755,7 @@ function sixPlayerSupportTick()
         SIXP.supOffSaid = true
         log("Шестая-игрок: место %s рядом, но выключено сценарием — поддержки нет", e.name:match("PersistentLevel%.([^%.]+)") or "?")
       end
+      ::phSkip::
     end
   end)
   if not pt then return end
@@ -25446,6 +25599,7 @@ local function Tick()
       if not S.paused then local okH, eH = pcall(hatchPlayersTick); if not okH and not S.htErr then S.htErr = true; log("люк (игроки): ошибка %s", tostring(eH)) end end
       if not S.paused then local okI, eI = pcall(sixPlayerInsertTick); if not okI and not S.spiErr then S.spiErr = true; log("Шестая-игрок: вставка — ошибка %s", tostring(eI)) end end
       if not S.paused then local okS, eS = pcall(sixPlayerSupportTick); if not okS and not S.spsErr then S.spsErr = true; log("Шестая-игрок: поддержка — ошибка %s", tostring(eS)) end end
+      if not S.paused then local okP, eP = pcall(p2pHoistTick); if not okP and not S.phErr then S.phErr = true; log("подсадка игроками: ошибка %s", tostring(eP)) end end
     elseif P2early() then
       -- v6.62: кооператив включён, клон ещё не встал (Шестая спит) — экран уже делится, второй вид на Шестой
       SPT("такт: экран (до клона)")

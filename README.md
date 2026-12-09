@@ -25,7 +25,7 @@ In the game Six is always the AI companion. With LN2Couch a second person on the
 
 ### Enemies and death
 - **Enemies hunt both of you.** In the single-player game enemies only go after Mono. With LN2Couch they chase, grab and shoot whichever hero is closer, Six included.
-- **Six can die,** like Mono: from enemies, shots and falls. After a death both heroes come back at the checkpoint, and Player 2 takes Six again on their own.
+- **Six can die,** like Mono: from enemies, shots and falls. She falls into pits with a scream, like Mono. After either hero dies, the game restarts the checkpoint, both heroes appear asleep, and Player 2 wakes Six with any button on their gamepad.
 
 ### Camera, screen and sound
 - **Shared screen when you are together, split screen when you are apart.** When the heroes are in different places, the screen splits; walk back together and it merges again.
@@ -36,7 +36,7 @@ In the game Six is always the AI companion. With LN2Couch a second person on the
 - **Co-op menu** in the main menu and in the pause menu: turn Player 2 on or off, choose the split, turn on logs for bug reports.
 - **The mod remembers** whether you play alone or together. Next time just load your save.
 - **Checkpoint archive.** Every checkpoint you reach is kept with a thumbnail, and the game's Load menu lets you pick any of them.
-- **Both heroes keep their places.** A checkpoint remembers where each hero stood, and after loading puts them back there.
+- **Both heroes keep their places.** After loading, each hero stands at the nearest game spawn point in the room where they were when the game saved (Six at a Six spawn point, Mono at a Mono spawn point; if there is none, at the other hero's spawn point, otherwise where they stood). If the save happened mid-jump or mid-fall, the room of the checkpoint itself is used.
 - **Speaks your language:** the mod's menu is in Russian or English, following the game's language.
 
 ## Requirements
@@ -101,13 +101,12 @@ After:   Player 1 ─ PlayerController 1 ─ Mono
 
 ## Known issues
 
-- After Six dies, she may stay under the AI for several seconds before Player 2 gets her back.
-- Some animations look wrong in a few places (for example, around the long-jump catch).
+- Some animations look wrong in a few places.
 - Some scripted scenes are still written for the AI Six; if Six gets stuck, open the Co-op menu and turn Two players off and on.
 
 ## Compatibility
 
-Mod version: **v0.9.42 (alpha)**.
+Mod version: **v0.9.80 (alpha)**.
 
 Works with any PC build of Little Nightmares II Enhanced: the helper finds what it needs in the game executable by byte patterns, not by fixed addresses. Tested on the Steam version of Little Nightmares II Enhanced (December 2026) with this game executable:
 

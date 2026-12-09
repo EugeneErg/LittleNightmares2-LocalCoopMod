@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.51"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.52"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18611,6 +18611,10 @@ function p2pHoistTick()
           local a = msAnim("ANIM_Six_HoistReadyFwd") or msAnim("ANIM_Six_HoistPlayerReadyLoop")
           st.over = msOverride(h.p, a, 1, true)
           st.poseName = a and animName(a) or "нет"
+          -- v0.9.52: поворот актёра не держался — герой под контроллером игрока, тот возвращает свой поворот (с ReadyFwd
+          -- при взгляде места всё равно «боком», v0.9.51). Ставим поворот и контроллеру, и держим его каждый такт
+          st.yaw = yawOf(st.dir)
+          pcall(function() h.pc:SetControlRotation({ Pitch = 0, Yaw = st.yaw, Roll = 0 }) end)
           st.spWas = nil; pcall(function() st.spWas = st.o.SmartPoint:IsEnabled() end)
           local ok1, e1 = pcall(function() st.o:SetupPawnToPawnInteraction(h.p) end)
           local ok2, e2 = pcall(function() st.o:ActivateInteraction(true) end)
@@ -18630,9 +18634,17 @@ function p2pHoistTick()
         log("подсадка игроками: игра начала подсадку у %s (помогает %s, подсаживается %s)", st.o:GetFName():ToString(), h.who, who)
       elseif not held then phEnd(h, st, "отпустил стойку")
       else
+        local ay = nil; pcall(function() ay = h.p:K2_GetActorRotation().Yaw end)
+        if st.yaw and ay then
+          local dY = (ay - st.yaw + 540) % 360 - 180
+          if math.abs(dY) > 3 then
+            if not st.yawSaid then st.yawSaid = true; log("подсадка игроками: %s в стойке развернуло на %.0f° (взгляд %.0f, нужен %.0f) — держу", h.who, dY, ay, st.yaw) end
+            pcall(function() h.p:K2_SetActorRotation({ Pitch = 0, Yaw = st.yaw, Roll = 0 }, true) end)
+          end
+        end
         if S.frames - st.at == 15 then
           local mm = "?"; pcall(function() mm = tostring(h.p.CharacterMovement.MovementMode) end)
-          log("подсадка игроками: %s в стойке 0,5 с — поза %s (%s), режим движения %s", h.who, tostring(st.poseName), st.over and "ok" or "НЕТ", mm)
+          log("подсадка игроками: %s в стойке 0,5 с — поза %s (%s), режим движения %s, взгляд %.0f (нужен %.0f)", h.who, tostring(st.poseName), st.over and "ok" or "НЕТ", mm, ay or -999, st.yaw or -999)
         end
         -- v0.9.46: место само выключается, если никто не пришёл (журнал 19:52:44→19:52:50, ~6,5 с) — пока держит стойку, включаем снова
         if (S.frames - st.at) % 15 == 7 then

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.56"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.57"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18602,9 +18602,21 @@ function p2pHoistTick()
             -- сама ведёт героя к точке: шагом/бегом с её анимацией). Проба моста qt1: у Моно-игрока переход сработал (прошёл
             -- 1,3 м к цели). Не вышло — прежний подход
             st.qt = false
+            -- v0.9.57: у мест ловли TransitionStart — рывок за 0,1 с (mTransitionDuration 0.1, без «атласа»: так игра
+            -- подтягивает ловимого) — ловец «телепортировался» (журнал 21:14:56: 42 см за 0,1 с). На время вызова делаем
+            -- его как у подсадки (mUseAtlasTransition = true, длительность 0 — идёт ногами), потом возвращаем
             local okQ, eQ = pcall(function()
               local ml = h.p:K2_GetActorLocation()
-              h.p.mFlowControlComponent:QueueTransition(o.TransitionStart, { X = L.X, Y = L.Y, Z = ml.Z }, { X = D.X, Y = D.Y, Z = 0 }, nil)
+              local ts = o.TransitionStart
+              local d0, a0 = nil, nil
+              if kind == "catch" then
+                pcall(function() d0 = ts.mTransitionDuration; ts.mTransitionDuration = 0 end)
+                pcall(function() a0 = ts.mUseAtlasTransition; ts.mUseAtlasTransition = true end)
+              end
+              local okC, eC = pcall(function() h.p.mFlowControlComponent:QueueTransition(ts, { X = L.X, Y = L.Y, Z = ml.Z }, { X = D.X, Y = D.Y, Z = 0 }, nil) end)
+              if d0 ~= nil then pcall(function() ts.mTransitionDuration = d0 end) end
+              if a0 ~= nil then pcall(function() ts.mUseAtlasTransition = a0 end) end
+              if not okC then error(eC) end
             end)
             st.qt = okQ
             if not okQ then log("подсадка игроками: переход игры к месту не вышел (%s) — подход модом", tostring(eQ)) end
@@ -18623,6 +18635,8 @@ function p2pHoistTick()
         local dist = math.sqrt(dx * dx + dy * dy)
         local spd = 0; pcall(function() local v = h.p:GetVelocity(); spd = math.sqrt(v.X * v.X + v.Y * v.Y) end)
         local n = S.frames - st.at
+        if n <= 3 and st.d0 == nil then st.d0 = dist end
+        if n == 4 and st.d0 and st.d0 - dist > 40 and not st.tpSaid then st.tpSaid = true; log("подсадка игроками: %s к месту — %.0f см за 4 такта (рывок перехода)", h.who, st.d0 - dist) end
         local going
         if st.qt then
           going = n < 90 and not (dist <= 15 or (n > 15 and spd < 5 and dist < 40))
@@ -18803,6 +18817,10 @@ function p2pHoistTick()
       end
     elseif st.state == "run" then
       local inP = false; pcall(function() inP = st.o:IsInteractionInProgress() end)
+      -- v0.9.57: второй запуск того же места. Журнал 21:15:11–27: ловля шла 16 с, место оставалось включённым — игра запустила
+      -- его ещё раз сама, когда Шестая снова оказалась в сфере со «схватить» («поймал второй раз в паре метров»). Игра начала —
+      -- снимаем флаг «активно» напрямую (без ActivateInteraction(false): его событие гасит умную точку и может оборвать ход)
+      if inP and not st.closed then st.closed = true; pcall(function() st.o.mIsActive = false end) end
       -- запуск модом: игра «в процессе» может не ставить — ждём 6 с минимум, до 12 с
       local minF = st.manual and 180 or 0
       if S.frames - st.at == 30 then

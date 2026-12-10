@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.97"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.98"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24554,7 +24554,20 @@ function crouchDiagTick(six)
       pcall(function() if valid(v) and v:IsOverlappingActor(six) then zs[#zs + 1] = v:GetFName():ToString(); if cls == "BP_CharacterAbilityOverrideVolume_C" then pcall(abVolDump, v) end end end)
     end
   end
-  log("присед Шестой-игрока (разбор): курок %.2f %.1f с | Шестая: %s; %s | Моно: %s; %s | зоны Шестой: %s", lt, CRD.n / 30, st(six), crouchMore(six), st(S.mono), crouchMore(S.mono), #zs > 0 and table.concat(zs, ",") or "-")
+  -- v0.9.98: куда идёт курок. Журнал 23:58:20/31: Шестая не присела, а Моно (спит — игрок 1 не трогает) сидит
+  local inp = {}
+  for _, h in ipairs({ { "к1", S.pc1 }, { "к2", SIXP.pc } }) do
+    pcall(function()
+      local c = h[2]; if not valid(c) then return end
+      local k, ax = -1, -1
+      pcall(function() k = c:GetInputAnalogKeyState(key("Gamepad_LeftTriggerAxis")) end)
+      pcall(function() ax = c:GetInputAxisValue(FName("AxisSneak")) end)
+      local pw = "-"; pcall(function() pw = c.Pawn:GetClass():GetFName():ToString() end)
+      inp[#inp + 1] = string.format("%s(%s) LT %.2f AxisSneak %.2f", h[1], pw, k, ax)
+    end)
+  end
+  pcall(function() for i, sl in pairs(PADS.slots or {}) do inp[#inp + 1] = string.format("геймпад%s LT %.2f", tostring(i), sl.lt or 0) end end)
+  log("присед Шестой-игрока (разбор): курок %.2f %.1f с | Шестая: %s; %s | Моно: %s; %s | зоны Шестой: %s | ввод: %s", lt, CRD.n / 30, st(six), crouchMore(six), st(S.mono), crouchMore(S.mono), #zs > 0 and table.concat(zs, ",") or "-", table.concat(inp, "; "))
 end
 -- v0.9.92: НАСТРОЕНИЕ ИИ НА ШЕСТОЙ ИГРОКА 2. Пользователь: «после первой смерти Шестая опять не приседала». Разбор v0.9.91
 -- (22:25:19–22:27:08): все 4 случая — Шестая в зоне SixAnimOverrideChased (стрельбище, фильтр 4 — только напарница; после
@@ -24575,11 +24588,8 @@ function aovHook()
       -- её собственный набор: взятый модом при первом взятии, иначе — набор по умолчанию её анимации (пока не взята)
       local own6 = (SIXP and valid(SIXP.set)) and SIXP.set or nil
       if not own6 then pcall(function() local si = sixpAnimOf(S.six); local d = si.mDefaultAnimationSet; if valid(d) and d:GetFullName():find("/Characters/Six/", 1, true) then own6 = d end end) end
-      -- v0.9.97: замена — ОСНОВА её анимации (набор Моно, который мод ставит ей в mDefaultAnimationSet), а не её набор.
-      -- Журнал 23:54:01–27: присед работал до входа в SixAnimOverrideChased и пропадал сразу после (bIsCrouched false,
-      -- хотя ось курка доходит); с набором Шестой (в нём нет приседа) на приоритете Default игра не может присесть.
-      -- Основа на приоритете Default — ничего не меняет в её виде, а ручка сценария для ClearOverride остаётся
-      pcall(function() local si = sixpAnimOf(S.six); local d = si.mDefaultAnimationSet; if valid(d) and not d:GetFullName():find("/Characters/Six/", 1, true) then own6 = d end end)
+      -- v0.9.97 подменял основой (набором Моно) — не помогло (журнал 23:58–00:00: присед то есть, то нет в той же зоне);
+      -- у Шестой свой присед есть. Возвращено как в v0.9.92: её собственный набор
       if not own6 then return end
       local comp = ctx:get()
       local own = comp:GetOwner()

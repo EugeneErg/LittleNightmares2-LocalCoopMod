@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.102"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.103"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24578,6 +24578,17 @@ function crouchSnap(six, okCrouch)
     end
   end)
   pcall(function() local a = six.Mesh:GetAnimInstance(); if valid(a) then dumpObj(a, "аним") end end)
+  -- v0.9.103: и ключи «досок» Шестой (снимок v0.9.102: среди 2600 простых полей причины нет — отличаются только
+  -- следствия приседа). Ввод игрок кладёт на доску героя, блокировки там же (InputLockedCounter и т. п.)
+  pcall(function()
+    local boards = {}
+    for _, fn in ipairs({ "GetCharacterChalkboardWrapper", "GetPublicInfoChalkboardWrapper", "GetAIChalkboardWrapper" }) do
+      local b = nil; pcall(function() b = six[fn](six) end); boards[#boards + 1] = { fn:gsub("Get", ""):gsub("ChalkboardWrapper", ""), b }
+    end
+    pcall(function() boards[#boards + 1] = { "тело2", SIXP.pc.mBodyAnimator:GetAnimChalkboard() } end)
+    pcall(function() boards[#boards + 1] = { "телоИИ", S.ai.mBodyAnimator:GetAnimChalkboard() } end)
+    for _, bb in ipairs(boards) do for _, n in ipairs(BOARD_KEYS(bb[2])) do lines[#lines + 1] = "доска." .. bb[1] .. "." .. n .. "=есть" end end
+  end)
   pcall(function()
     local f = io.open(DIR .. "crouch_snaps.txt", "a")
     f:write(string.format("=== %s присела %s полей %d\n", os.date("%H:%M:%S"), tostring(okCrouch), #lines))

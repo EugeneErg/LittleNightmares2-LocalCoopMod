@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.89"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.90"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24309,7 +24309,8 @@ end
 -- оба внутри — фильтры как были, вход последнего игра видит заново (перекрытия капсулы выкл/вкл). Ключ — сценарий
 -- уровня + Моно: новый Моно (смерть, загрузка) — правило снова в силе
 DUOGATE = {
-  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed", "Trigger_GrabRifle" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled" },
+  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed", "Trigger_GrabRifle" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled",
+    view = { inside = "Trigger_PlayerInShed", fn = "SetShedWallHidden", inArg = false, outArg = true } },
 }
 DUOG = DUOG or { st = {}, held = {}, tin = {} }
 function duoRestore(why)
@@ -24381,6 +24382,28 @@ function duoGateTick()
           log("сцена для двоих: %s — оба героя внутри, сцена начинается: %s", g.lvl, res)
         else
           DUOG.wasM, DUOG.wasS = inM, inS
+          -- v0.9.90: ВИД СЦЕНЫ, ПОКА ОНА ЖДЁТ. Пользователь: «у сарая наоборот — нет стенки, пока я снаружи, захожу — появляется».
+          -- Мост wall2 (21:58): Моно в Trigger_PlayerInShed, Шестая в 47 м, фасад сарая (39 актёров, стены CabinWall у камеры)
+          -- виден весь. Прятать фасад, когда вошли, в игре — часть самой сцены (EventEnterShed → Delay → SetShedWallHidden(FALSE)),
+          -- а сцена теперь ждёт обоих. Пока ждёт — вид ведёт мод тем же событием уровня: внутри кто-то — как вошедшему (фасад
+          -- прочь, рамка), внутри никого — как снаружи
+          if g.view then
+            local anyIn = false
+            for _, v in ipairs(vols) do
+              pcall(function()
+                if valid(v) and v:GetFName():ToString() == g.view.inside and v:GetFullName():find("/" .. g.lvl .. ".", 1, true) then
+                  if v:IsOverlappingActor(S.mono) or v:IsOverlappingActor(S.six) then anyIn = true end
+                end
+              end)
+            end
+            local want = anyIn and "in" or "out"
+            if DUOG.view ~= key .. want then
+              local arg = g.view.outArg; if anyIn then arg = g.view.inArg end
+              local ok, e = pcall(function() lsa[g.view.fn](lsa, arg) end)
+              if DUOG.view or anyIn then log("сцена для двоих: %s ждёт — вид %s (%s): %s", g.lvl, anyIn and "как внутри" or "как снаружи", g.view.fn, ok and "ok" or tostring(e)) end
+              DUOG.view = key .. want
+            end
+          end
           local n = 0
           for _, v in ipairs(zones) do
             local a = addrOf(v)

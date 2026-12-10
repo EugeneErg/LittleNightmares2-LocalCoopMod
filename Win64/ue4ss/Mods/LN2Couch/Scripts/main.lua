@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.91"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.92"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2606,6 +2606,12 @@ function forgetLevelRefs(why)
   -- (UE4SS.dll+0x223AAD, steps.txt: последний шаг «ct2: streamKeepTick»): hvwCloneNeeds брал зоны подгрузки из HVW.need.vols,
   -- собранных ещё в прежнем мире (держатся 600 тактов), и звал у удалённой зоны GetActorBounds (вывод — структура FVector)
   if HVW then HVW.vols, HVW.volsAt, HVW.lvc = nil, -9999, {}; HVW.need = { at = -9999, set = {}, vols = nil, volsAt = -9999 } end
+  -- v0.9.92: ФАТАЛ ПРИ ВЫХОДЕ В МЕНЮ (22:30:40, дамп UE4CC-…4F905C2D: exe+0x14BD490, чтение 0x100, вызов из Lua через ProcessEvent):
+  -- «новый мир» забыл ссылки, а зона «вышел» сарая (LEAVEVOL, v0.9.89) осталась в LVG.off — такт без кооператива звал
+  -- SetGenerateOverlapEvents у компонента удалённого мира. Зоны сцены для двоих (DUOG.held) — то же. Забываем без вызовов
+  if LVG then LVG.off = {} end
+  if DUOG then DUOG.held, DUOG.st, DUOG.view, DUOG.tin, DUOG.offAt = {}, {}, nil, {}, nil end
+  if SHED then SHED.lvl, SHED.last = nil, nil end
   if MNEED then MNEED.at = -9999 end
   if EXT then EXT.list, EXT.listAt = nil, 0 end
   if NAVAV then NAVAV.list, NAVAV.listAt, NAVAV.saved = nil, -999, {} end
@@ -24309,7 +24315,7 @@ end
 -- оба внутри — фильтры как были, вход последнего игра видит заново (перекрытия капсулы выкл/вкл). Ключ — сценарий
 -- уровня + Моно: новый Моно (смерть, загрузка) — правило снова в силе
 DUOGATE = {
-  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled",
+  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed", "Trigger_GrabRifle" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled",
     view = { inside = "Trigger_PlayerInShed", fn = "SetShedWallHidden", inArg = false, outArg = true } },
 }
 DUOG = DUOG or { st = {}, held = {}, tin = {} }
@@ -24506,6 +24512,45 @@ function crouchDiagTick(six)
   end
   log("присед Шестой-игрока (разбор): курок %.2f %.1f с | Шестая: %s | Моно: %s | зоны Шестой: %s", lt, CRD.n / 30, st(six), st(S.mono), #zs > 0 and table.concat(zs, ",") or "-")
 end
+-- v0.9.92: НАСТРОЕНИЕ ИИ НА ШЕСТОЙ ИГРОКА 2. Пользователь: «после первой смерти Шестая опять не приседала». Разбор v0.9.91
+-- (22:25:19–22:27:08): все 4 случая — Шестая в зоне SixAnimOverrideChased (стрельбище, фильтр 4 — только напарница; после
+-- смерти она появляется прямо в ней). Сценарий уровня (байт-код 17914): вход напарницы → AddOverrideAnimationSlots(
+-- SixAnimations_Chased, приоритет 0 Default), выход → ClearOverride. Это вид ИИ «за ней гонятся», а не действие: у Шестой
+-- игрока основа — набор Моно, поверх (приоритет 1) её набор; слоты, которых в её наборе нет (присед), брались из «Chased».
+-- Правило: в кооперативе («Шестая — второй игрок») наборы Шестой с приоритетом Default, которые сценарий кладёт на неё, мод
+-- подменяет её собственным набором (тем, что кладёт сам) — вызов и его «ручка» остаются, ClearOverride сценария снимет как
+-- обычно. Наборы предметов/склонов/сцен (приоритет ≥ 2) не трогаются
+AOV = AOV or { hooked = false, n = 0 }
+function aovHook()
+  if AOV.hooked then return end
+  AOV.hooked = true
+  local ok, e = pcall(RegisterHook, "/Script/Helios.AnimationOverrideComponent:AddOverrideAnimationSlots", function(ctx, pSet, pPrio)
+    pcall(function()
+      -- кооператив задуман (на миг смерти S.coop выключен, а Шестая появляется прямо в зоне — тогда и кладётся набор)
+      if not (SIX_PLAYER and (S.coop or (COOPCFG and COOPCFG.coop)) and valid(S.six)) then return end
+      -- её собственный набор: взятый модом при первом взятии, иначе — набор по умолчанию её анимации (пока не взята)
+      local own6 = (SIXP and valid(SIXP.set)) and SIXP.set or nil
+      if not own6 then pcall(function() local si = sixpAnimOf(S.six); local d = si.mDefaultAnimationSet; if valid(d) and d:GetFullName():find("/Characters/Six/", 1, true) then own6 = d end end) end
+      if not own6 then return end
+      local comp = ctx:get()
+      local own = comp:GetOwner()
+      if not (valid(own) and addrOf(own) == addrOf(S.six)) then return end
+      local prio = -1; pcall(function() prio = pPrio:get() end)
+      if prio ~= 0 then return end
+      local set = pSet:get()
+      if not valid(set) then return end
+      local path = set:GetFullName()
+      if not path:find("/Game/Characters/Six/CharacterAnimationSlots/", 1, true) then return end
+      if addrOf(set) == addrOf(own6) then return end
+      local okS, eS = pcall(function() pSet:set(own6) end)
+      if not okS then if not AOV.err then AOV.err = true; log("вид Шестой: подменить набор не вышло — %s", tostring(eS)) end; return end
+      AOV.n = AOV.n + 1
+      if AOV.n <= 20 then log("вид Шестой: сценарий кладёт набор ИИ %s (приоритет Default) — Шестая у игрока 2, подменяю её набором %s", set:GetFName():ToString(), own6:GetFName():ToString()) end
+    end)
+  end)
+  log("вид Шестой: перехват AddOverrideAnimationSlots — %s", ok and "есть" or tostring(e):sub(1, 120))
+end
+pcall(aovHook)
 function mode6DiagTick(six)
   if not (SIXP and SIXP.on and valid(six)) then TRX.m6 = nil; return end
   local mm, st = nil, "None"

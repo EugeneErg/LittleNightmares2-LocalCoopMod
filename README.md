@@ -106,7 +106,7 @@ After:   Player 1 ─ PlayerController 1 ─ Mono
 
 ## Compatibility
 
-Mod version: **v0.9.81 (alpha)**.
+Mod version: **v0.9.85 (alpha)**.
 
 Works with any PC build of Little Nightmares II Enhanced: the helper finds what it needs in the game executable by byte patterns, not by fixed addresses. Tested on the Steam version of Little Nightmares II Enhanced (December 2026) with this game executable:
 

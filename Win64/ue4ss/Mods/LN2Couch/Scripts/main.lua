@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.85"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.86"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24218,6 +24218,16 @@ function trxHook()
     pcall(function()
       RegisterHook("/Script/Helios.FlowControlComponent:" .. fn, function(ctx, a1, a2, a3)
         pcall(function()
+          -- v0.9.86: в сарае с ружьём — и переходы Моно (нет ли его перехода к ружью в очереди за «споткнулся»)
+          if SHED and SHED.lvl and S.mono then
+            local fc0 = ctx:get(); local o0 = fc0:GetOwner()
+            if valid(o0) and addrOf(o0) == addrOf(S.mono) then
+              local t0 = { fn }
+              pcall(function() local l = a2:get(); t0[#t0 + 1] = string.format("куда (%.0f, %.0f, %.0f)", l.X, l.Y, l.Z) end)
+              pcall(function() local l = S.mono:K2_GetActorLocation(); t0[#t0 + 1] = string.format("Моно (%.0f, %.0f, %.0f)", l.X, l.Y, l.Z) end)
+              log("сарай (разбор): переход Моно %s", table.concat(t0, " | "))
+            end
+          end
           if not (SIXP and SIXP.on) then return end
           local fc = ctx:get(); local o = fc:GetOwner()
           if not (valid(o) and addrOf(o) == addrOf(S.six)) then return end
@@ -24238,6 +24248,40 @@ function trxHook()
         end)
       end)
     end)
+  end
+end
+-- v0.9.86: РАЗБОР САРАЯ С РУЖЬЁМ (LVL_GC_570_ToolShed). Без перехватов функций уровня (v3.91: они ломали сценарий) — только
+-- чтение переменных уровня раз в 10 кадров и запись в журнал при изменении: шаг Шестой у точки SixShed (CurrentSixAction),
+-- ружьё (GunReadyForSix, «Rifle Is On Floor», bPlayerFailed, hunterHasBeenKilled), видимость/столкновения Шестой, кто её ведёт,
+-- переход Моно (FlowControl). Цель — знать, почему Моно не взял ружьё и почему после возрождения Шестую не видно
+SHED = SHED or {}
+function shedDiagTick()
+  if S.frames % 10 ~= 4 then return end
+  local lvl = nil
+  pcall(function() local l = FindFirstOf("LVL_GC_570_ToolShed_C"); if valid(l) then lvl = l end end)
+  if not lvl then if SHED.lvl then log("сарай (разбор): уровень выгружен") end; SHED.lvl = nil; SHED.last = nil; return end
+  if not SHED.lvl then log("сарай (разбор): уровень на месте — слежу") end
+  SHED.lvl = true
+  local t = {}
+  local function add(k, f) local ok, v = pcall(f); t[#t + 1] = k .. "=" .. (ok and tostring(v) or "?") end
+  add("шаг", function() return lvl.CurrentSixAction:ToString() end)
+  add("ружьё_для_Шестой", function() return lvl.GunReadyForSix end)
+  add("ружьё_на_полу", function() return lvl["Rifle Is On Floor"] end)
+  add("провал", function() return lvl.bPlayerFailed end)
+  add("охотник_убит", function() return lvl.hunterHasBeenKilled end)
+  local six = S.six
+  add("Шестая_скрыта", function() return valid(six) and six.bHidden or "нет" end)
+  add("Шестая_столкн", function() return valid(six) and six:GetActorEnableCollision() or "нет" end)
+  add("Шестую_ведёт", function() return valid(six) and cname(six.Controller) or "нет" end)
+  add("Шестая_анимация", function() return valid(six) and six.mAnimationControlComponent.mCurrentStateName:ToString() or "нет" end)
+  add("Моно_анимация", function() return S.mono.mAnimationControlComponent.mCurrentStateName:ToString() end)
+  add("Моно_режим", function() return S.mono.CharacterMovement.MovementMode end)
+  local key = table.concat(t, " ")
+  if key ~= SHED.last then
+    SHED.last = key
+    local pos = ""
+    pcall(function() local a, b = S.mono:K2_GetActorLocation(), six:K2_GetActorLocation(); pos = string.format(" | Моно (%.0f, %.0f, %.0f), Шестая (%.0f, %.0f, %.0f)", a.X, a.Y, a.Z, b.X, b.Y, b.Z) end)
+    log("сарай (разбор): %s%s", key, pos)
   end
 end
 function mode6DiagTick(six)
@@ -24284,7 +24328,7 @@ function sixPlayerTick()
     end
   end
   if not valid(six) then return end
-  pcall(trxHook); pcall(mode6DiagTick, six)
+  pcall(trxHook); pcall(mode6DiagTick, six); pcall(shedDiagTick)
   pcall(sixSleepWakeTick, six)
   -- v7.12: возраст Шестой считаем с первого кадра, когда мод её видит (журнал v7.11: «только появилась» спустя 10 с —
   -- отсчёт начинался с первого вопроса «готова ли», а до него такт выходил раньше по причинам «занята»)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.98"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.99"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24537,7 +24537,7 @@ function crouchDiagTick(six)
   local lt = pad and pad.lt or 0
   if lt < 0.5 then CRD.n = nil; CRD.said = nil; return end
   CRD.n = (CRD.n or 0) + 1
-  if CRD.said or CRD.n < 15 then return end
+  if CRD.said or CRD.n < 6 then return end   -- v0.9.99: 0.2 с (было 0.5 — короткие нажатия у укрытия не попадали)
   CRD.said = true
   local function st(p)
     local t = {}
@@ -24566,7 +24566,7 @@ function crouchDiagTick(six)
       inp[#inp + 1] = string.format("%s(%s) LT %.2f AxisSneak %.2f", h[1], pw, k, ax)
     end)
   end
-  pcall(function() for i, sl in pairs(PADS.slots or {}) do inp[#inp + 1] = string.format("геймпад%s LT %.2f", tostring(i), sl.lt or 0) end end)
+  pcall(function() for i, sl in pairs(PADS.slots or {}) do inp[#inp + 1] = string.format("геймпад%s LT %.2f кнопки 0x%04X%s", tostring(i), sl.lt or 0, sl.buttons or 0, ((sl.buttons or 0) // 0x4000) % 2 == 1 and " (бег)" or "") end end)
   log("присед Шестой-игрока (разбор): курок %.2f %.1f с | Шестая: %s; %s | Моно: %s; %s | зоны Шестой: %s | ввод: %s", lt, CRD.n / 30, st(six), crouchMore(six), st(S.mono), crouchMore(S.mono), #zs > 0 and table.concat(zs, ",") or "-", table.concat(inp, "; "))
 end
 -- v0.9.92: НАСТРОЕНИЕ ИИ НА ШЕСТОЙ ИГРОКА 2. Пользователь: «после первой смерти Шестая опять не приседала». Разбор v0.9.91

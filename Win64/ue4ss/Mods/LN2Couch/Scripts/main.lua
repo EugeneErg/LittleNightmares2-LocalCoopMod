@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.95"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.96"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2941,7 +2941,13 @@ function preSpawnPlace(start)
       local arr = start.mLinkedSpawners
       for i = 1, arr:GetArrayNum() do
         local sp = arr[i]
-        if valid(sp) and cname(sp):find("PlaypalSixSpawner") then ds = move(sp, p.c, "Шестой"); sn = sp:GetFName():ToString() end
+        if valid(sp) and cname(sp):find("PlaypalSixSpawner") then
+          -- v0.9.96: спаунер, которого слушает сценарий (сарай: SpawnSignature → скрыть, шаг EnterShed показывает), — место его:
+          -- журнал 23:01:19 — перенесён на 318 см, новая Шестая скрыта, шаг точки SixShed так и не начался («None» > 1 мин)
+          local nl = nil; pcall(function() nl = spawnListeners(sp) end)
+          if nl and nl > 0 then sn = sp:GetFName():ToString() .. " (его слушает сценарий — не переношу)"; ds = 0
+          else ds = move(sp, p.c, "Шестой"); sn = sp:GetFName():ToString() end
+        end
       end
     end)
     lv = preSpawnLevels({ X = p.c.x, Y = p.c.y, Z = p.c.z })
@@ -3019,6 +3025,12 @@ function preSpawnHook()
       local sp = ctx:get()
       if not (valid(sp) and cname(sp):find("PlaypalSixSpawner")) then return end
       PRESP.spawnAI = (PRESP.spawnAI or 0) + 1
+      -- v0.9.96: для «сцены для двоих» — кто Моно в миг создания (при возврате к точке спаунер срабатывает раньше, чем мод видит нового Моно)
+      pcall(function()
+        local ma = nil
+        for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do pcall(function() if c.Player.ControllerId == 0 and valid(c.Pawn) then ma = addrOf(c.Pawn) end end) end
+        SPAWNSEEN = SPAWNSEEN or {}; SPAWNSEEN[sp:GetFName():ToString()] = { f = S.frames, mono = ma }
+      end)
       log("появление: спаунер Шестой %s создаёт её", sp:GetFName():ToString())
       preSpawnCurrent("перед созданием Шестой")
       -- v7.34: у спаунера своё свойство mIgnoreIfCharacterExists («не создавать, если герой уже есть»). Шестая у игрока 2
@@ -24315,7 +24327,7 @@ end
 -- оба внутри — фильтры как были, вход последнего игра видит заново (перекрытия капсулы выкл/вкл). Ключ — сценарий
 -- уровня + Моно: новый Моно (смерть, загрузка) — правило снова в силе
 DUOGATE = {
-  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled",
+  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled", spawner = "BP_PlaypalSixSpawner_Toolshed",
     view = { inside = "Trigger_PlayerInShed", fn = "SetShedWallHidden", inArg = false, outArg = true } },
 }
 DUOG = DUOG or { st = {}, held = {}, tin = {} }
@@ -24357,6 +24369,15 @@ function duoGateTick()
     if done and next(DUOG.held) then duoRestore(g.lvl .. ": сцена уже сыграна") end
     if #zones > 0 and valid(lsa) and not done then
       local key = tostring(addrOf(lsa)) .. ":" .. tostring(addrOf(S.mono))
+      if DUOG.keyAt == nil or DUOG.keyOf ~= key then DUOG.keyOf = key; DUOG.keyAt = S.frames end
+      -- v0.9.96: сцену уже начал сам уровень (возврат к точке внутри сцены: PlayerStart → EventEnterShed → спаунер) — правило не
+      -- держит зоны и вход не отдаёт (журнал 23:01:22: второй «вход» после старта уровнем — сцена встала)
+      local sw = g.spawner and SPAWNSEEN and SPAWNSEEN[g.spawner]
+      if DUOG.st[g.lvl] ~= key .. ":open" and sw and (sw.mono == addrOf(S.mono) or sw.f >= DUOG.keyAt) then
+        DUOG.st[g.lvl] = key .. ":open"
+        duoRestore(g.lvl .. ": сцену начал уровень")
+        log("сцена для двоих: %s — сцену уже начал уровень (спаунер %s) — вход не отдаю", g.lvl, g.spawner)
+      end
       if DUOG.st[g.lvl] ~= key .. ":open" then
         local inM, inS = false, false
         for _, v in ipairs(area) do
@@ -24486,6 +24507,29 @@ end
 -- журналу не видно. Игрок 2 держит присед (левый курок, XInput) ≥ 0.5 с: пишем состояние Шестой (присела ли, режим движения,
 -- анимация, умения mLocomotion, набор умений) и зоны, в которых она стоит; то же у Моно для сравнения. Раз в эпизод нажатия
 CRD = CRD or {}
+-- v0.9.96: что меняет зона-«переопределитель умений» (BP_CharacterAbilityOverrideVolume). Команда моста ab2 (23:15:31)
+-- уронила игру (чтение 0x10): разбирала объект без проверки. Здесь — только через valid() и только простые поля
+ABD = ABD or {}
+function abVolDump(v)
+  local nm = v:GetFName():ToString()
+  if ABD[nm] then return end
+  ABD[nm] = true
+  local t = {}
+  pcall(function() t[#t + 1] = "типы " .. tostring(v.SupportedPawnTypes) end)
+  local d = nil; pcall(function() d = v.AbilitySetOverrideData end)
+  if not valid(d) then log("зона умений %s: %s, данных нет", nm, table.concat(t, " ")); return end
+  pcall(function() t[#t + 1] = "данные " .. d:GetFName():ToString() .. " (" .. d:GetClass():GetFName():ToString() .. ")" end)
+  pcall(function()
+    d:GetClass():ForEachProperty(function(pr)
+      local n = pr:GetFName():ToString()
+      local ok, x = pcall(function() return d[n] end)
+      local tx = ok and type(x) or "?"
+      if tx == "number" or tx == "boolean" or tx == "string" then t[#t + 1] = n .. "=" .. tostring(x) else t[#t + 1] = n .. ":" .. tx end
+    end)
+  end)
+  pcall(function() local a = d.mAbilitySet; for _, f in ipairs({ "mCategories", "mLocomotion" }) do local ok, x = pcall(function() return a[f] end); if ok and type(x) == "number" then t[#t + 1] = "набор." .. f .. "=" .. tostring(x) end end end)
+  log("зона умений %s: %s", nm, table.concat(t, " "))
+end
 function crouchDiagTick(six)
   if not (SIXP and SIXP.on and valid(six)) then CRD.n = nil; return end
   local slot = nil; pcall(function() slot = pickP2Slot() end)
@@ -24507,7 +24551,7 @@ function crouchDiagTick(six)
   local zs = {}
   for _, cls in ipairs({ "PawnTriggerVolume", "BP_CharacterAbilityOverrideVolume_C", "SmartVolume" }) do
     for _, v in ipairs(FindAllOf(cls) or {}) do
-      pcall(function() if valid(v) and v:IsOverlappingActor(six) then zs[#zs + 1] = v:GetFName():ToString() end end)
+      pcall(function() if valid(v) and v:IsOverlappingActor(six) then zs[#zs + 1] = v:GetFName():ToString(); if cls == "BP_CharacterAbilityOverrideVolume_C" then pcall(abVolDump, v) end end end)
     end
   end
   log("присед Шестой-игрока (разбор): курок %.2f %.1f с | Шестая: %s; %s | Моно: %s; %s | зоны Шестой: %s", lt, CRD.n / 30, st(six), crouchMore(six), st(S.mono), crouchMore(S.mono), #zs > 0 and table.concat(zs, ",") or "-")

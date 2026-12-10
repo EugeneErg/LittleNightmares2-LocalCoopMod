@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.103"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.104"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24645,6 +24645,22 @@ function crouchDiagTick(six)
         local br = "-"; pcall(function() br = cname(pt.mBrain:GetOuter()) end)
         inp[#inp + 1] = "идёт " .. cname(pt) .. "@" .. br
       end)
+    end
+  end)
+  -- v0.9.104: УСЛОВИЕ ПРИСЕДА ИГРЫ (разбор exe, функция AControlledPawn по адресу 0x117C830, по таблице виртуальных):
+  -- если на доске героя есть /FlowControl/LocomotionData и float героя +0x5B8 > 0.1 и у mPawnProperties НЕТ
+  -- динамического признака CarriedByAI (бит 0 mDynamicCharacteristics) — Crouch(), иначе UnCrouch(). Читаем все три
+  pcall(function()
+    for _, h in ipairs({ { "Ш", six }, { "М", S.mono } }) do
+      local p = h[2]
+      local f = "?"; pcall(function() local q = peekRun({ { p:GetAddress() + 0x5B8, 4 } }); if q and q[1] ~= "ERR" then f = string.format("%.2f", PK_f32(q[1], 0)) end end)
+      local dc = "?"; pcall(function() dc = tostring(p.mPawnProperties.mDynamicCharacteristics) end)
+      local ld = "?"; pcall(function()
+        local lib = StaticFindObject("/Script/Helios.Default__ChalkboardBlueprintsLibrary")
+        local k = lib:MakeChalkboardSectionKeyFromName(FName("/FlowControl/LocomotionData"), { mType = { PinCategory = FName("struct") } })
+        ld = tostring(lib:HasChalkboardValue(p:GetCharacterChalkboardWrapper(), k))
+      end)
+      inp[#inp + 1] = string.format("%s: +5B8 %s дин.признаки %s LocomotionData %s", h[1], f, dc, ld)
     end
   end)
   pcall(function() for i, sl in pairs(PADS.slots or {}) do inp[#inp + 1] = string.format("геймпад%s LT %.2f кнопки 0x%04X%s", tostring(i), sl.lt or 0, sl.buttons or 0, ((sl.buttons or 0) // 0x4000) % 2 == 1 and " (бег)" or "") end end)

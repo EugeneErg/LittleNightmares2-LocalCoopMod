@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.104"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.105"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24662,6 +24662,30 @@ function crouchDiagTick(six)
       end)
       inp[#inp + 1] = string.format("%s: +5B8 %s дин.признаки %s LocomotionData %s", h[1], f, dc, ld)
     end
+  end)
+  -- v0.9.105: обработчик оси AxisSneak контроллера (exe 0x12250C0) пишет /FlowControl/CrouchAmountInput, ТОЛЬКО если
+  -- /Controller/InputLockedCounter = 0 (или нет) И /FlowControl/AutoSneak = false (или нет). Где эти ключи есть — пишем
+  pcall(function()
+    local lib = StaticFindObject("/Script/Helios.Default__ChalkboardBlueprintsLibrary")
+    local function key(path, ty) return lib:MakeChalkboardSectionKeyFromName(FName(path), { mType = { PinCategory = FName(ty) } }) end
+    local ks = { { "AutoSneak", key("/FlowControl/AutoSneak", "bool") }, { "InputLocked", key("/Controller/InputLockedCounter", "int") }, { "CrouchIn", key("/FlowControl/CrouchAmountInput", "float") } }
+    local boards = {}
+    for _, h in ipairs({ { "Ш", six }, { "М", S.mono } }) do
+      for _, fn in ipairs({ "GetCharacterChalkboardWrapper", "GetPublicInfoChalkboardWrapper", "GetAIChalkboardWrapper" }) do
+        pcall(function() local b = h[2][fn](h[2]); if valid(b) then boards[#boards + 1] = { h[1] .. "." .. fn:gsub("Get", ""):gsub("ChalkboardWrapper", ""), b } end end)
+      end
+    end
+    pcall(function() boards[#boards + 1] = { "к2.тело", SIXP.pc.mBodyAnimator:GetAnimChalkboard() } end)
+    pcall(function() boards[#boards + 1] = { "к1.тело", S.pc1.mBodyAnimator:GetAnimChalkboard() } end)
+    local t = {}
+    for _, bb in ipairs(boards) do
+      if valid(bb[2]) then
+        local has = {}
+        for _, k in ipairs(ks) do pcall(function() if lib:HasChalkboardValue(bb[2], k[2]) then has[#has + 1] = k[1] end end) end
+        if #has > 0 then t[#t + 1] = bb[1] .. "{" .. table.concat(has, ",") .. "}" end
+      end
+    end
+    inp[#inp + 1] = "доски: " .. (#t > 0 and table.concat(t, " ") or "-")
   end)
   pcall(function() for i, sl in pairs(PADS.slots or {}) do inp[#inp + 1] = string.format("геймпад%s LT %.2f кнопки 0x%04X%s", tostring(i), sl.lt or 0, sl.buttons or 0, ((sl.buttons or 0) // 0x4000) % 2 == 1 and " (бег)" or "") end end)
   pcall(crouchSnap, six, six.bIsCrouched)

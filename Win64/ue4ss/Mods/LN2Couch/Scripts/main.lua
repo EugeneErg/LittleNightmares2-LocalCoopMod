@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.88"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.89"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21442,7 +21442,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(leaveVolTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -24309,9 +24309,9 @@ end
 -- оба внутри — фильтры как были, вход последнего игра видит заново (перекрытия капсулы выкл/вкл). Ключ — сценарий
 -- уровня + Моно: новый Моно (смерть, загрузка) — правило снова в силе
 DUOGATE = {
-  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed", "Trigger_GrabRifle" } },
+  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed", "Trigger_GrabRifle" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled" },
 }
-DUOG = DUOG or { st = {}, held = {} }
+DUOG = DUOG or { st = {}, held = {}, tin = {} }
 function duoRestore(why)
   local n = 0
   for a, h in pairs(DUOG.held) do
@@ -24325,11 +24325,6 @@ function duoGateTick()
   if S.frames % 10 ~= 1 then return end
   local on = SIX_PLAYER and S.coop and valid(S.mono) and valid(S.six)
   if not on then if next(DUOG.held) then duoRestore("кооператив выключен") end; return end
-  if DUOG.reOv then
-    local r = DUOG.reOv; DUOG.reOv = nil
-    pcall(function() r.cap:SetGenerateOverlapEvents(true) end)
-    log("сцена для двоих: %s — вход %s игра видит заново", r.lvl, r.who)
-  end
   local vols = FindAllOf("PawnTriggerVolume") or {}
   for _, g in ipairs(DUOGATE) do
     local area, zones, lsa = {}, {}, nil
@@ -24343,7 +24338,10 @@ function duoGateTick()
         for _, z in ipairs(g.area) do if nm == z then area[#area + 1] = v end end
       end)
     end
-    if #zones > 0 and valid(lsa) then
+    local done = false
+    if g.doneVar and valid(lsa) then pcall(function() done = lsa[g.doneVar] == true end) end
+    if done and next(DUOG.held) then duoRestore(g.lvl .. ": сцена уже сыграна") end
+    if #zones > 0 and valid(lsa) and not done then
       local key = tostring(addrOf(lsa)) .. ":" .. tostring(addrOf(S.mono))
       if DUOG.st[g.lvl] ~= key .. ":open" then
         local inM, inS = false, false
@@ -24351,17 +24349,37 @@ function duoGateTick()
           pcall(function() if v:IsOverlappingActor(S.mono) then inM = true end end)
           pcall(function() if v:IsOverlappingActor(S.six) then inS = true end end)
         end
+        if inM and not DUOG.wasM then DUOG.tin.m = S.frames end
+        if inS and not DUOG.wasS then DUOG.tin.s = S.frames end
         if inM and inS then
+          DUOG.wasM, DUOG.wasS = inM, inS
           duoRestore(g.lvl .. ": оба внутри")
           DUOG.st[g.lvl] = key .. ":open"
-          -- вход игра видит заново у последнего вошедшего (того, кто вошёл, пока зоны были глухи)
-          local last = DUOG.lastIn == "Моно" and S.mono or S.six
-          local cap = nil; pcall(function() cap = last.CapsuleComponent end)
-          if valid(cap) then pcall(function() cap:SetGenerateOverlapEvents(false) end); DUOG.reOv = { cap = cap, lvl = g.lvl, who = DUOG.lastIn == "Моно" and "Моно" or "Шестой" } end
-          log("сцена для двоих: %s — оба героя внутри, сцена может начаться", g.lvl)
+          -- v0.9.89: сцене — вход в её стартовую зону от вошедшего последним (v0.9.88 повторяла перекрытия капсулы: журнал
+          -- 21:44:31 — «последней» по устаревшей отметке оказалась Шестая, уже ушедшая из Trigger_EnterDoor вглубь; сцена не
+          -- началась, пока она не вышла и не вошла снова через 15 с). Теперь событие зоны уровня зовётся прямо (как p2StartEvents)
+          local tm, ts = DUOG.tin.m or 0, DUOG.tin.s or 0
+          local last, lw = S.six, "Шестая"
+          if tm > ts then last, lw = S.mono, "Моно" end
+          local res = "стартовой зоны нет"
+          if g.start then
+            local fname = nil
+            local pat = "^BndEvt__" .. g.start:gsub("%p", "%%%0") .. "_K2Node_ActorBoundEvent_%d+_PawnOverlapEvent__DelegateSignature$"
+            pcall(function() lsa:GetClass():ForEachFunction(function(f) local n = f:GetFName():ToString(); if n:find(pat) then fname = n end end) end)
+            if fname then
+              local la = addrOf(lsa)
+              -- «кто игрок» для этой сцены — вошедший (как при входе в зону, v7.40 / v0.9.82)
+              pcall(function()
+                if lw == "Шестая" then SCN.pin[la] = S.frames + 90; if SCN.pinMono then SCN.pinMono[la] = nil end
+                else SCN.pinMono = SCN.pinMono or {}; SCN.pinMono[la] = S.frames + 10; SCN.pin[la] = nil end
+                PINS.sig = "#"; pinTick(true)
+              end)
+              local ok, e = pcall(function() lsa[fname](lsa, last) end)
+              res = ok and ("вход в " .. g.start .. " от " .. lw .. " отдан сцене") or ("ошибка " .. tostring(e))
+            else res = "события входа " .. g.start .. " у сценария нет" end
+          end
+          log("сцена для двоих: %s — оба героя внутри, сцена начинается: %s", g.lvl, res)
         else
-          if inM and not DUOG.wasM then DUOG.lastIn = "Моно" end
-          if inS and not DUOG.wasS then DUOG.lastIn = "Шестая" end
           DUOG.wasM, DUOG.wasS = inM, inS
           local n = 0
           for _, v in ipairs(zones) do
@@ -24374,6 +24392,55 @@ function duoGateTick()
           end
           if n > 0 then log("сцена для двоих: %s — зоны сцены ждут обоих героев (%d зон глухи; внутри: Моно %s, Шестая %s)", g.lvl, n, tostring(inM), tostring(inS)) end
           DUOG.st[g.lvl] = key
+        end
+      end
+    end
+  end
+end
+-- v0.9.89: ЗОНА «ВЫШЕЛ» — ТОЛЬКО КОГДА ВНУТРИ НИКОГО. Пользователь: «в сарае была стена, мы же вроде системно такое решали»
+-- (v5.56/v6.49: зоны, прячущие части уровня и шлющие «вышел», слушают последнего из героев). Сарай прячет фасад своим
+-- сценарием: TV_PlayerLeavingShed (TriggerBox у двери снаружи, ActorBeginOverlap ЛЮБОГО актёра, байт-код 17774 → 17526) —
+-- фасад «95_HuntersToolshedHutFacade» видимым, чёрная рамка прочь, напарнице StopAllAIOrders + SixRunToShedAbilitySet; прячет
+-- фасад продолжение EventEnterShed (Delay → SetShedWallHidden(FALSE), 8363). В игре дверь проходит только Моно, и только до сцены;
+-- в кооперативе через неё ходят оба — вход второго героя (или выход одного, пока другой внутри) показывал стены внутри сарая.
+-- Теперь у такой зоны перекрытия выключены, пока хоть один герой внутри (зоны inside); внутри никого — включены (стоящий в ней
+-- в этот миг получает «вошёл» — значит вышел последний)
+LEAVEVOL = {
+  { lvl = "LVL_GC_570_ToolShed", vol = "TV_PlayerLeavingShed", inside = { "Trigger_PlayerInShed" } },
+}
+LVG = LVG or { off = {} }
+function leaveVolTick()
+  if S.frames % 5 ~= 3 then return end
+  local on = SIX_PLAYER and S.coop and valid(S.mono) and valid(S.six)
+  if not on then
+    for a, h in pairs(LVG.off) do if valid(h.c) then pcall(function() h.c:SetGenerateOverlapEvents(true) end) end; LVG.off[a] = nil; log("зона «вышел» %s — как в игре (кооператив выключен)", h.name) end
+    return
+  end
+  for _, g in ipairs(LEAVEVOL) do
+    local tv, ins = nil, {}
+    for _, a in ipairs(FindAllOf("TriggerBox") or {}) do
+      pcall(function() if valid(a) and a:GetFName():ToString() == g.vol and a:GetFullName():find("/" .. g.lvl .. ".", 1, true) then tv = a end end)
+    end
+    if tv then
+      for _, v in ipairs(FindAllOf("PawnTriggerVolume") or {}) do
+        pcall(function() if valid(v) and v:GetFullName():find("/" .. g.lvl .. ".", 1, true) then local nm = v:GetFName():ToString(); for _, z in ipairs(g.inside) do if nm == z then ins[#ins + 1] = v end end end end)
+      end
+      local inside = false
+      for _, v in ipairs(ins) do
+        pcall(function() if v:IsOverlappingActor(S.mono) or v:IsOverlappingActor(S.six) then inside = true end end)
+      end
+      local c = nil; pcall(function() c = tv.CollisionComponent end)
+      if not valid(c) then pcall(function() c = tv.RootComponent end) end
+      local a = addrOf(tv)
+      if valid(c) then
+        if inside and not LVG.off[a] then
+          pcall(function() c:SetGenerateOverlapEvents(false) end)
+          LVG.off[a] = { c = c, name = g.vol }
+          log("зона «вышел» %s: внутри герой — зона не слушает (выход/вход другого стены не покажет)", g.vol)
+        elseif not inside and LVG.off[a] then
+          pcall(function() c:SetGenerateOverlapEvents(true) end)
+          LVG.off[a] = nil
+          log("зона «вышел» %s: внутри никого — зона снова слушает", g.vol)
         end
       end
     end

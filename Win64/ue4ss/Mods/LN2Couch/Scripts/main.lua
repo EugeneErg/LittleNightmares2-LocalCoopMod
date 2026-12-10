@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.87"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.88"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24311,22 +24311,22 @@ end
 DUOGATE = {
   { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed", "Trigger_GrabRifle" } },
 }
-DUO = DUO or { st = {}, held = {} }
+DUOG = DUOG or { st = {}, held = {} }
 function duoRestore(why)
   local n = 0
-  for a, h in pairs(DUO.held) do
+  for a, h in pairs(DUOG.held) do
     local v = h.v
     if not S.coop and PFE and PFE.orig and PFE.orig[a] then v = PFE.orig[a].v; PFE.orig[a] = nil end   -- без кооператива — как в игре
-    if valid(h.o) then pcall(function() h.o.mPawnFilter.mPawnFilter = v end); n = n + 1 end; DUO.held[a] = nil
+    if valid(h.o) then pcall(function() h.o.mPawnFilter.mPawnFilter = v end); n = n + 1 end; DUOG.held[a] = nil
   end
   if n > 0 then log("сцена для двоих: фильтры зон как были (%d) — %s", n, why) end
 end
 function duoGateTick()
   if S.frames % 10 ~= 1 then return end
   local on = SIX_PLAYER and S.coop and valid(S.mono) and valid(S.six)
-  if not on then if next(DUO.held) then duoRestore("кооператив выключен") end; return end
-  if DUO.reOv then
-    local r = DUO.reOv; DUO.reOv = nil
+  if not on then if next(DUOG.held) then duoRestore("кооператив выключен") end; return end
+  if DUOG.reOv then
+    local r = DUOG.reOv; DUOG.reOv = nil
     pcall(function() r.cap:SetGenerateOverlapEvents(true) end)
     log("сцена для двоих: %s — вход %s игра видит заново", r.lvl, r.who)
   end
@@ -24345,7 +24345,7 @@ function duoGateTick()
     end
     if #zones > 0 and valid(lsa) then
       local key = tostring(addrOf(lsa)) .. ":" .. tostring(addrOf(S.mono))
-      if DUO.st[g.lvl] ~= key .. ":open" then
+      if DUOG.st[g.lvl] ~= key .. ":open" then
         local inM, inS = false, false
         for _, v in ipairs(area) do
           pcall(function() if v:IsOverlappingActor(S.mono) then inM = true end end)
@@ -24353,27 +24353,27 @@ function duoGateTick()
         end
         if inM and inS then
           duoRestore(g.lvl .. ": оба внутри")
-          DUO.st[g.lvl] = key .. ":open"
+          DUOG.st[g.lvl] = key .. ":open"
           -- вход игра видит заново у последнего вошедшего (того, кто вошёл, пока зоны были глухи)
-          local last = DUO.lastIn == "Моно" and S.mono or S.six
+          local last = DUOG.lastIn == "Моно" and S.mono or S.six
           local cap = nil; pcall(function() cap = last.CapsuleComponent end)
-          if valid(cap) then pcall(function() cap:SetGenerateOverlapEvents(false) end); DUO.reOv = { cap = cap, lvl = g.lvl, who = DUO.lastIn == "Моно" and "Моно" or "Шестой" } end
+          if valid(cap) then pcall(function() cap:SetGenerateOverlapEvents(false) end); DUOG.reOv = { cap = cap, lvl = g.lvl, who = DUOG.lastIn == "Моно" and "Моно" or "Шестой" } end
           log("сцена для двоих: %s — оба героя внутри, сцена может начаться", g.lvl)
         else
-          if inM and not DUO.wasM then DUO.lastIn = "Моно" end
-          if inS and not DUO.wasS then DUO.lastIn = "Шестая" end
-          DUO.wasM, DUO.wasS = inM, inS
+          if inM and not DUOG.wasM then DUOG.lastIn = "Моно" end
+          if inS and not DUOG.wasS then DUOG.lastIn = "Шестая" end
+          DUOG.wasM, DUOG.wasS = inM, inS
           local n = 0
           for _, v in ipairs(zones) do
             local a = addrOf(v)
             local f = nil; pcall(function() f = math.tointeger(v.mPawnFilter.mPawnFilter) end)
-            if f and f ~= 0 and not DUO.held[a] then
-              DUO.held[a] = { o = v, v = f }
+            if f and f ~= 0 and not DUOG.held[a] then
+              DUOG.held[a] = { o = v, v = f }
               pcall(function() v.mPawnFilter.mPawnFilter = 0 end); n = n + 1
             end
           end
           if n > 0 then log("сцена для двоих: %s — зоны сцены ждут обоих героев (%d зон глухи; внутри: Моно %s, Шестая %s)", g.lvl, n, tostring(inM), tostring(inS)) end
-          DUO.st[g.lvl] = key
+          DUOG.st[g.lvl] = key
         end
       end
     end

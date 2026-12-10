@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.100"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.101"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4996,6 +4996,8 @@ local function setCoop(on, allowNoSix)
     -- Моно на чердаке смотрела в стену. Без мода этого нет. При новом
     -- включении кооператива второй игрок создаётся заново
     pcall(removeExtraPlayers, "кооператив выключен")
+    -- v0.9.101: сразу вернуть привязки игроку 1 (стек ввода после ухода второго пуст)
+    if SIX_PLAYER and EARLY_P2 then pcall(sixPlayerBindP1, true) end
     -- v3.55: Шестая снова у ИИ — её точка интереса как в игре. Выключение
     -- разделения (выше) ставило ей усиленную точку, пока клон ещё был, и
     -- она оставалась: общая камера тянулась к Шестой под ИИ — «улетала»
@@ -26546,7 +26548,10 @@ local function Tick()
     pcall(function()
       local pc1, n = nil, 0
       for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do if valid(c) then n = n + 1; if c.Player.ControllerId == 0 then pc1 = c end end end
-      if not (valid(pc1) and n > 1) then return end
+      -- v0.9.101: и когда второго уже нет (n = 1). Пользователь 00:21: «выключил кооператив — Моно не управляется, пауза не
+      -- работает». Мост p1fix1: после removeExtraPlayers стек ввода пуст (STACK 0), у к1 axis=0 actions=0; включение его пары
+      -- вернуло 11 осей / 37 действий. Раньше здесь требовался второй игрок (n > 1)
+      if not valid(pc1) then return end
       S.pc1 = pc1
       local was = AV.bindOutP1
       sixPlayerBindP1(true)

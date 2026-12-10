@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.101"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.102"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24532,6 +24532,58 @@ function abVolDump(v)
   pcall(function() local a = d.mAbilitySet; for _, f in ipairs({ "mCategories", "mLocomotion" }) do local ok, x = pcall(function() return a[f] end); if ok and type(x) == "number" then t[#t + 1] = "набор." .. f .. "=" .. tostring(x) end end end)
   log("зона умений %s: %s", nm, table.concat(t, " "))
 end
+-- v0.9.102: СНИМОК ШЕСТОЙ при каждом приседе (удачном и нет) — все простые поля её самой и её компонентов, в файл
+-- crouch_snaps.txt. Пользователь: «Шестая ни разу под ИИ не присела, даже когда Моно сидел» — значит, дело в ней самой,
+-- не во вводе игрока 2. Сравнить снимки «присела» и «не присела» — какое поле отличается
+function crouchSnap(six, okCrouch)
+  local lines = {}
+  local function dumpObj(o, tag)
+    local k = nil; pcall(function() k = o:GetClass() end)
+    local g = 0
+    while valid(k) and g < 8 do
+      g = g + 1
+      pcall(function()
+        k:ForEachProperty(function(pr)
+          local n = pr:GetFName():ToString()
+          local okv, x = pcall(function() return o[n] end)
+          if okv then
+            local tx = type(x)
+            if tx == "number" or tx == "boolean" then lines[#lines + 1] = tag .. "." .. n .. "=" .. tostring(x)
+            elseif tx == "userdata" then
+              local fn = nil; pcall(function() if x.ToString and not x.IsValid then fn = x:ToString() end end)
+              if fn then lines[#lines + 1] = tag .. "." .. n .. "=" .. fn end
+            end
+          end
+        end)
+      end)
+      local sk = nil; pcall(function() sk = k:GetSuperStruct() end); k = sk
+    end
+  end
+  dumpObj(six, "Ш")
+  pcall(function()
+    local k = six:GetClass(); local g = 0
+    while valid(k) and g < 8 do
+      g = g + 1
+      pcall(function()
+        k:ForEachProperty(function(pr)
+          local n = pr:GetFName():ToString()
+          local okv, x = pcall(function() return six[n] end)
+          if okv and valid(x) then
+            local own = false; pcall(function() own = addrOf(x:GetOwner()) == addrOf(six) end)
+            if own then dumpObj(x, n) end
+          end
+        end)
+      end)
+      local sk = nil; pcall(function() sk = k:GetSuperStruct() end); k = sk
+    end
+  end)
+  pcall(function() local a = six.Mesh:GetAnimInstance(); if valid(a) then dumpObj(a, "аним") end end)
+  pcall(function()
+    local f = io.open(DIR .. "crouch_snaps.txt", "a")
+    f:write(string.format("=== %s присела %s полей %d\n", os.date("%H:%M:%S"), tostring(okCrouch), #lines))
+    table.sort(lines); f:write(table.concat(lines, "\n") .. "\n"); f:close()
+  end)
+end
 function crouchDiagTick(six)
   if not (SIXP and SIXP.on and valid(six)) then CRD.n = nil; return end
   local slot = nil; pcall(function() slot = pickP2Slot() end)
@@ -24585,6 +24637,7 @@ function crouchDiagTick(six)
     end
   end)
   pcall(function() for i, sl in pairs(PADS.slots or {}) do inp[#inp + 1] = string.format("геймпад%s LT %.2f кнопки 0x%04X%s", tostring(i), sl.lt or 0, sl.buttons or 0, ((sl.buttons or 0) // 0x4000) % 2 == 1 and " (бег)" or "") end end)
+  pcall(crouchSnap, six, six.bIsCrouched)
   log("присед Шестой-игрока (разбор): курок %.2f %.1f с | Шестая: %s; %s | Моно: %s; %s | зоны Шестой: %s | ввод: %s", lt, CRD.n / 30, st(six), crouchMore(six), st(S.mono), crouchMore(S.mono), #zs > 0 and table.concat(zs, ",") or "-", table.concat(inp, "; "))
 end
 -- v0.9.92: НАСТРОЕНИЕ ИИ НА ШЕСТОЙ ИГРОКА 2. Пользователь: «после первой смерти Шестая опять не приседала». Разбор v0.9.91

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.86"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.87"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21442,7 +21442,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -23527,7 +23527,7 @@ function heroSpawnGuard(G, pawn, who)
   G.cm = nil; pcall(function() G.cm = pawn.CharacterMovement end)
   if not valid(G.cm) then return end
   if G.cur ~= a then
-    G.cur, G.at, G.done, G.okN, G.names, G.namesAt, G.slip = a, S.frames, false, 0, nil, -999, 0; G.back, G.relAt = 0, nil
+    G.cur, G.at, G.done, G.okN, G.names, G.namesAt, G.slip = a, S.frames, false, 0, nil, -999, 0; G.back, G.relAt, G.moved = 0, nil, 0
     pcall(function() local l = pawn:K2_GetActorLocation(); G.loc = { X = l.X, Y = l.Y, Z = l.Z } end)
     G.grav = nil; pcall(function() G.grav = G.cm.GravityScale end)
     if not G.grav or G.grav == 0 then G.grav = 1.0 end
@@ -23597,6 +23597,24 @@ function heroSpawnGuard(G, pawn, who)
   if missing or #G.names == 0 then G.okN = 0 else G.okN = G.okN + 1 end
   local late = S.frames - G.at > 450 or (#G.names == 0 and S.frames - G.at > 60)
   if G.okN >= 3 or late then
+    -- v0.9.87: части на месте, а пола под местом нет (луч) — место негодное: рядом со вторым героем, где пол есть
+    if not missing and (G.moved or 0) < 2 then
+      local fz = floorZAt(G.loc.X, G.loc.Y, G.loc.Z, { pawn })
+      if fz == false or (fz and fz < G.loc.Z - 200) then
+        local other = (who == "Шестая") and S.mono or (valid(S.six) and S.six or nil)
+        if valid(other) and addrOf(other) ~= addrOf(pawn) then
+          local c, da = spotNearHero(other, 90, { pawn, other })
+          if c then
+            G.moved = (G.moved or 0) + 1
+            G.loc = { X = c.x, Y = c.y, Z = c.z + 5 }; G.okN = 0; G.names = nil
+            pcall(function() pawn:K2_SetActorLocationAndRotation(G.loc, { Pitch = 0, Yaw = c.yaw, Roll = 0 }, false, {}, true) end)
+            log("появление: %s — под местом пола нет (луч), ставлю рядом с %s (%s, 90 см)", who, who == "Шестая" and "Моно" or "Шестой", da == 180 and "позади" or (da == 0 and "впереди" or "сбоку"))
+            return
+          end
+        end
+        log("появление: %s — под местом пола нет (луч), а рядом со вторым героем места нет — отпускаю как есть", who)
+      end
+    end
     pcall(function() G.cm.GravityScale = G.grav or 1.0; G.cm.Velocity = { X = 0, Y = 0, Z = 0 }; G.cm:SetComponentTickEnabled(true) end)
     G.done = true; G.relAt = S.frames
     log("появление: пол у места (%s) %s — отпускаю (%.1f с, частей %d)", who, late and ("так и не появился: " .. tostring(missing)) or "на месте", (S.frames - G.at) / 30, #G.names)
@@ -24267,7 +24285,6 @@ function shedDiagTick()
   add("шаг", function() return lvl.CurrentSixAction:ToString() end)
   add("ружьё_для_Шестой", function() return lvl.GunReadyForSix end)
   add("ружьё_на_полу", function() return lvl["Rifle Is On Floor"] end)
-  add("провал", function() return lvl.bPlayerFailed end)
   add("охотник_убит", function() return lvl.hunterHasBeenKilled end)
   local six = S.six
   add("Шестая_скрыта", function() return valid(six) and six.bHidden or "нет" end)
@@ -24282,6 +24299,84 @@ function shedDiagTick()
     local pos = ""
     pcall(function() local a, b = S.mono:K2_GetActorLocation(), six:K2_GetActorLocation(); pos = string.format(" | Моно (%.0f, %.0f, %.0f), Шестая (%.0f, %.0f, %.0f)", a.X, a.Y, a.Z, b.X, b.Y, b.Z) end)
     log("сарай (разбор): %s%s", key, pos)
+  end
+end
+-- v0.9.87: СЦЕНА ДЛЯ ДВОИХ — НЕ НАЧИНАЕТСЯ, ПОКА ОБА НЕ ВОШЛИ. Пользователь: «пока оба сами не зашли — правило не
+-- срабатывает». Журнал v0.9.86 21:14:41: Моно вошёл в сарай, Шестая игрока 2 в 51 м — Trigger_EnterDoor запустил сцену
+-- (EventEnterShed → спаунер → новая Шестая, приказ SixShed), новая Шестая — на место старой за 50 м, «полёт» обратно, шаг
+-- HoldDoorOpen вместо CloseDoor, ружьё не дошло до Шестой, охотник. Попытка 21:17:40 (Шестая в 4.6 м) прошла целиком.
+-- Зоны сцены (данные — DUOGATE) не видят героев (фильтр 0), пока каждый не стоит в одной из зон «внутри» (area);
+-- оба внутри — фильтры как были, вход последнего игра видит заново (перекрытия капсулы выкл/вкл). Ключ — сценарий
+-- уровня + Моно: новый Моно (смерть, загрузка) — правило снова в силе
+DUOGATE = {
+  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed", "Trigger_GrabRifle" } },
+}
+DUO = DUO or { st = {}, held = {} }
+function duoRestore(why)
+  local n = 0
+  for a, h in pairs(DUO.held) do
+    local v = h.v
+    if not S.coop and PFE and PFE.orig and PFE.orig[a] then v = PFE.orig[a].v; PFE.orig[a] = nil end   -- без кооператива — как в игре
+    if valid(h.o) then pcall(function() h.o.mPawnFilter.mPawnFilter = v end); n = n + 1 end; DUO.held[a] = nil
+  end
+  if n > 0 then log("сцена для двоих: фильтры зон как были (%d) — %s", n, why) end
+end
+function duoGateTick()
+  if S.frames % 10 ~= 1 then return end
+  local on = SIX_PLAYER and S.coop and valid(S.mono) and valid(S.six)
+  if not on then if next(DUO.held) then duoRestore("кооператив выключен") end; return end
+  if DUO.reOv then
+    local r = DUO.reOv; DUO.reOv = nil
+    pcall(function() r.cap:SetGenerateOverlapEvents(true) end)
+    log("сцена для двоих: %s — вход %s игра видит заново", r.lvl, r.who)
+  end
+  local vols = FindAllOf("PawnTriggerVolume") or {}
+  for _, g in ipairs(DUOGATE) do
+    local area, zones, lsa = {}, {}, nil
+    for _, v in ipairs(vols) do
+      pcall(function()
+        if not valid(v) then return end
+        local full = v:GetFullName()
+        if not full:find("/" .. g.lvl .. ".", 1, true) then return end
+        local nm = v:GetFName():ToString()
+        for _, z in ipairs(g.zones) do if nm == z then zones[#zones + 1] = v; lsa = lsa or v:GetOuter().LevelScriptActor end end
+        for _, z in ipairs(g.area) do if nm == z then area[#area + 1] = v end end
+      end)
+    end
+    if #zones > 0 and valid(lsa) then
+      local key = tostring(addrOf(lsa)) .. ":" .. tostring(addrOf(S.mono))
+      if DUO.st[g.lvl] ~= key .. ":open" then
+        local inM, inS = false, false
+        for _, v in ipairs(area) do
+          pcall(function() if v:IsOverlappingActor(S.mono) then inM = true end end)
+          pcall(function() if v:IsOverlappingActor(S.six) then inS = true end end)
+        end
+        if inM and inS then
+          duoRestore(g.lvl .. ": оба внутри")
+          DUO.st[g.lvl] = key .. ":open"
+          -- вход игра видит заново у последнего вошедшего (того, кто вошёл, пока зоны были глухи)
+          local last = DUO.lastIn == "Моно" and S.mono or S.six
+          local cap = nil; pcall(function() cap = last.CapsuleComponent end)
+          if valid(cap) then pcall(function() cap:SetGenerateOverlapEvents(false) end); DUO.reOv = { cap = cap, lvl = g.lvl, who = DUO.lastIn == "Моно" and "Моно" or "Шестой" } end
+          log("сцена для двоих: %s — оба героя внутри, сцена может начаться", g.lvl)
+        else
+          if inM and not DUO.wasM then DUO.lastIn = "Моно" end
+          if inS and not DUO.wasS then DUO.lastIn = "Шестая" end
+          DUO.wasM, DUO.wasS = inM, inS
+          local n = 0
+          for _, v in ipairs(zones) do
+            local a = addrOf(v)
+            local f = nil; pcall(function() f = math.tointeger(v.mPawnFilter.mPawnFilter) end)
+            if f and f ~= 0 and not DUO.held[a] then
+              DUO.held[a] = { o = v, v = f }
+              pcall(function() v.mPawnFilter.mPawnFilter = 0 end); n = n + 1
+            end
+          end
+          if n > 0 then log("сцена для двоих: %s — зоны сцены ждут обоих героев (%d зон глухи; внутри: Моно %s, Шестая %s)", g.lvl, n, tostring(inM), tostring(inS)) end
+          DUO.st[g.lvl] = key
+        end
+      end
+    end
   end
 end
 function mode6DiagTick(six)
@@ -25001,6 +25096,47 @@ end
 -- (подуровень LVL_…), на полу которой герой стоял в миг сохранения (GetMovementBase → полное имя → «LVL_…:PersistentLevel»).
 -- Места считаются в миг сохранения (тогда комната загружена) и пишутся в pos.txt вместо координат; все пути загрузки
 -- (posLookup) берут их. Записи старых точек — как раньше (координаты)
+-- v0.9.87: ПОЛ ПОД МЕСТОМ — ЛУЧОМ. Пользователь: «загрузился — Шестой вообще не было и стены лишние». Журнал 21:12:43–55:
+-- точка F1EBC085 (ShowdownShed) — место Шестой «спаунер BP_PlaypalSixSpawner_Toolshed, на 80 см позади Моно» оказалось в
+-- проёме двери без пола: «провалился — пола у места ещё нет», «сполз на -1177 см», 6 с дёрганья вход/выход Trigger_EnterDoor;
+-- она за стеной (не видно), а её вход в TV_PlayerLeavingShed (любой актёр) показал фасад сарая (байт-код уровня 17526:
+-- setVisibilityOnArray «95_HuntersToolshedHutFacade» TRUE). Части у места загружены — пола там просто нет: спаунер сарая
+-- ставит новую Шестую невидимой и без столкновений (уровень, 27664), это не место, где стоят. Мост tr1: LineTraceSingle из
+-- Lua работает (OutHit заполняется). Теперь место годно, только если луч вниз находит пол (≤ 2.5 м), а от второго героя к
+-- нему нет стены; иначе — место рядом со вторым героем (80 см позади/сбоку/впереди), где это выполняется
+function traceHit(a, b, ign)
+  local hit = {}
+  local ok, r = pcall(function()
+    return UEHelpers.GetKismetSystemLibrary():LineTraceSingle(S.mono or ign[1], { X = a.x, Y = a.y, Z = a.z }, { X = b.x, Y = b.y, Z = b.z }, 0, false, ign or {}, 0, hit, true,
+      { R = 0, G = 0, B = 0, A = 0 }, { R = 0, G = 0, B = 0, A = 0 }, 0)
+  end)
+  if not ok then return nil, "ошибка" end
+  if r and hit.bBlockingHit then return hit end
+  return false
+end
+function floorZAt(x, y, z, ign)
+  local h = traceHit({ x = x, y = y, z = z + 60 }, { x = x, y = y, z = z - 250 }, ign)
+  if h == nil then return nil, "луч не вышел" end
+  if not h then return false end
+  local iz = nil; pcall(function() iz = h.ImpactPoint.Z end)
+  return iz or false
+end
+-- место рядом с героем ref: позади/слева/справа/впереди на dist, с полом и без стены между
+function spotNearHero(ref, dist, ign)
+  local l, yaw = nil, 0
+  pcall(function() local v = ref:K2_GetActorLocation(); l = { x = v.X, y = v.Y, z = v.Z }; yaw = ref:K2_GetActorRotation().Yaw end)
+  if not l then return nil end
+  for _, da in ipairs({ 180, 90, -90, 0, 135, -135, 45, -45 }) do
+    local r = math.rad(yaw + da)
+    local c = { x = l.x + math.cos(r) * dist, y = l.y + math.sin(r) * dist, z = l.z, yaw = yaw }
+    local wall = traceHit({ x = l.x, y = l.y, z = l.z + 20 }, { x = c.x, y = c.y, z = c.z + 20 }, ign)
+    if wall == false then
+      local fz = floorZAt(c.x, c.y, c.z, ign)
+      if fz and fz > l.z - 150 then return c, da end
+    end
+  end
+  return nil
+end
 function posLevelOfName(full) return full and full:match("([%w_]+):PersistentLevel") or nil end
 function posRoomOf(pawn)
   if not valid(pawn) then return nil end
@@ -25022,7 +25158,11 @@ function posSpotsIn(cls, room, at)
       local l = o and o.loc or a:K2_GetActorLocation()
       local yaw = o and o.rot.Yaw or a:K2_GetActorRotation().Yaw
       local d = (l.X - at.x)^2 + (l.Y - at.y)^2 + (l.Z - at.z)^2
-      if not bd or d < bd then bd = d; best = { x = l.X, y = l.Y, z = l.Z, yaw = yaw, name = a:GetFName():ToString(), d = math.sqrt(d) } end
+      -- v0.9.87: места без пола под ним (спаунер сцены: Шестая появляется скрытой, вне комнаты) — не места
+      if bd and d >= bd then return end
+      local fz = floorZAt(l.X, l.Y, l.Z, { S.mono, P2PAWN() })
+      if fz == false then POSFL = POSFL or {}; POSFL[#POSFL + 1] = a:GetFName():ToString(); return end
+      bd = d; best = { x = l.X, y = l.Y, z = l.Z, yaw = yaw, name = a:GetFName():ToString(), d = math.sqrt(d) }
     end)
   end
   return best
@@ -25040,8 +25180,20 @@ function posSpots(m, c)
   sm = { x = sm.x, y = sm.y, z = sm.z, yaw = sm.yaw }; sc = { x = sc.x, y = sc.y, z = sc.z, yaw = sc.yaw }
   -- оба в одну точку — Шестую на 80 см позади
   if (sm.x - sc.x)^2 + (sm.y - sc.y)^2 < 60 * 60 and math.abs(sm.z - sc.z) < 100 then
-    local r = math.rad(sc.yaw or 0); sc.x = sc.x - math.cos(r) * 80; sc.y = sc.y - math.sin(r) * 80
-    wc = wc .. ", на 80 см позади Моно"
+    -- v0.9.87: «позади» может быть за стеной/в проёме (сарай, F1EBC085) — первое из позади/сбоку/впереди с полом и без стены
+    local ign = { S.mono, P2PAWN() }
+    local done = false
+    for _, da in ipairs({ 180, 90, -90, 0 }) do
+      local r = math.rad((sm.yaw or 0) + da)
+      local cx, cy = sm.x + math.cos(r) * 80, sm.y + math.sin(r) * 80
+      local wall = traceHit({ x = sm.x, y = sm.y, z = sm.z + 20 }, { x = cx, y = cy, z = sm.z + 20 }, ign)
+      local fz = wall == false and floorZAt(cx, cy, sm.z, ign) or false
+      if fz and fz > sm.z - 150 then
+        sc.x, sc.y, sc.z = cx, cy, sm.z
+        wc = wc .. string.format(", на 80 см от Моно (%s)", da == 180 and "позади" or (da == 0 and "впереди" or "сбоку")); done = true; break
+      end
+    end
+    if not done then sc.x, sc.y, sc.z = sm.x, sm.y, sm.z; wc = wc .. ", рядом места с полом нет — на месте Моно" end
   end
   return sm, sc, wm, wc
 end

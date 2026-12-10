@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.92"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.93"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21448,7 +21448,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(leaveVolTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -24315,7 +24315,7 @@ end
 -- оба внутри — фильтры как были, вход последнего игра видит заново (перекрытия капсулы выкл/вкл). Ключ — сценарий
 -- уровня + Моно: новый Моно (смерть, загрузка) — правило снова в силе
 DUOGATE = {
-  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed", "Trigger_GrabRifle" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled",
+  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled",
     view = { inside = "Trigger_PlayerInShed", fn = "SetShedWallHidden", inArg = false, outArg = true } },
 }
 DUOG = DUOG or { st = {}, held = {}, tin = {} }
@@ -24551,6 +24551,56 @@ function aovHook()
   log("вид Шестой: перехват AddOverrideAnimationSlots — %s", ok and "есть" or tostring(e):sub(1, 120))
 end
 pcall(aovHook)
+-- v0.9.93: РУЖЬЁ НА СТЕНЕ — ЕГО МОЖНО ВЗЯТЬ. Пользователь: «ружьё нужно мочь брать кем угодно когда угодно, если оно висит на
+-- стене». Ружьё снова вне «сцены для двоих». Беда v0.9.91 (журнал 22:27:33 → 22:28:46): взятие отмечается навсегда (DoOnce
+-- /Persistent/Level/DoOnce/PlayerGrabsRifle на доске уровня), контрольная точка сцены (CreateCheckpoint, байт-код 8740) могла
+-- сохранить отметку, а после перезапуска уровень вешает ружьё обратно (OnWorldReloaded: K2_SetActorTransform(RifleStartLocation),
+-- «Rifle Is On Floor» = false) — висит, а взять нельзя. Правило: после появления героев (новый Моно) в уровне, где сцена не сыграна,
+-- ружьё висит на месте (≤ 50 см от RifleStartLocation, не на полу) — отметки взятия снимаются: взять снова может любой
+ONCEFIX = {
+  { lvl = "LVL_GC_570_ToolShed", keys = { "/Persistent/Level/DoOnce/PlayerGrabsRifle", "/Persistent/Level/DoOnce/PlayerGrabsRifleLying" },
+    doneVar = "hunterHasBeenKilled", item = "BP_RifleToolShed_C", startVar = "RifleStartLocation", floorVar = "Rifle Is On Floor" },
+}
+OFX = OFX or { done = {} }
+function onceFixTick()
+  if S.frames % 30 ~= 11 then return end
+  if not (SIX_PLAYER and valid(S.mono)) then return end
+  local ma = addrOf(S.mono)
+  if OFX.mono ~= ma then OFX.mono = ma; OFX.at = S.frames; OFX.done = {} end
+  if S.frames - OFX.at < 60 then return end
+  for _, g in ipairs(ONCEFIX) do
+    if not OFX.done[g.lvl] then
+      pcall(function()
+        local lsa = FindFirstOf(g.lvl .. "_C")
+        if not valid(lsa) then return end
+        OFX.done[g.lvl] = true
+        if g.doneVar and lsa[g.doneVar] == true then return end
+        if g.floorVar and lsa[g.floorVar] == true then return end
+        local it = FindFirstOf(g.item)
+        if not valid(it) then return end
+        local st = lsa[g.startVar]
+        local a = it:K2_GetActorLocation()
+        local b = st.Translation
+        local d = math.sqrt((a.X - b.X)^2 + (a.Y - b.Y)^2 + (a.Z - b.Z)^2)
+        if d > 50 then return end
+        local lib = StaticFindObject("/Script/Helios.Default__ChalkboardBlueprintsLibrary")
+        local lul = StaticFindObject("/Script/Helios.Default__LevelUtilitiesBlueprintLibrary")
+        local board = lul:GetLevelChalkboard(lsa)
+        if not (valid(lib) and valid(board)) then log("ружьё на стене: доски уровня нет"); return end
+        local t = {}
+        for _, k in ipairs(g.keys) do
+          local had = false; pcall(function() had = lib:HasChalkboardValue(board, { mSectionKeyPath = k }) end)
+          if had then
+            local ok, e = pcall(function() lib:RemoveChalkboardValue(board, { mSectionKeyPath = k }) end)
+            local still = true; pcall(function() still = lib:HasChalkboardValue(board, { mSectionKeyPath = k }) end)
+            t[#t + 1] = k:match("[^/]+$") .. (ok and (still and " — осталась!" or " снята") or (" ошибка " .. tostring(e)))
+          end
+        end
+        if #t > 0 then log("ружьё на стене (%.0f см от места): отметки взятия — %s", d, table.concat(t, ", ")) end
+      end)
+    end
+  end
+end
 function mode6DiagTick(six)
   if not (SIXP and SIXP.on and valid(six)) then TRX.m6 = nil; return end
   local mm, st = nil, "None"

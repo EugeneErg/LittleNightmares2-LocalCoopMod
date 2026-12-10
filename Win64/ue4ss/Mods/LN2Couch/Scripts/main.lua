@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.90"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.91"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24309,7 +24309,7 @@ end
 -- оба внутри — фильтры как были, вход последнего игра видит заново (перекрытия капсулы выкл/вкл). Ключ — сценарий
 -- уровня + Моно: новый Моно (смерть, загрузка) — правило снова в силе
 DUOGATE = {
-  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed", "Trigger_GrabRifle" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled",
+  { lvl = "LVL_GC_570_ToolShed", area = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, zones = { "Trigger_EnterDoor", "Trigger_PlayerInShed" }, start = "Trigger_EnterDoor", doneVar = "hunterHasBeenKilled",
     view = { inside = "Trigger_PlayerInShed", fn = "SetShedWallHidden", inArg = false, outArg = true } },
 }
 DUOG = DUOG or { st = {}, held = {}, tin = {} }
@@ -24325,7 +24325,14 @@ end
 function duoGateTick()
   if S.frames % 10 ~= 1 then return end
   local on = SIX_PLAYER and S.coop and valid(S.mono) and valid(S.six)
-  if not on then if next(DUOG.held) then duoRestore("кооператив выключен") end; return end
+  -- v0.9.91: кооператив выключен на миг смерти/возрождения — зоны не возвращаем (журнал 22:10:26: Моно умер в Trigger_GrabRifle,
+  -- возврат фильтров отдал сцене его вход — мёртвый Моно «взял ружьё»); возвращаем, если выключен дольше 10 с
+  if not on then
+    DUOG.offAt = DUOG.offAt or S.frames
+    if next(DUOG.held) and S.frames - DUOG.offAt > 300 then duoRestore("кооператив выключен") end
+    return
+  end
+  DUOG.offAt = nil
   local vols = FindAllOf("PawnTriggerVolume") or {}
   for _, g in ipairs(DUOGATE) do
     local area, zones, lsa = {}, {}, nil
@@ -24469,6 +24476,36 @@ function leaveVolTick()
     end
   end
 end
+-- v0.9.91: РАЗБОР ПРИСЕДА ШЕСТОЙ-ИГРОКА. Пользователь: «Шестая в некоторые моменты не может присаживаться». Где и почему — по
+-- журналу не видно. Игрок 2 держит присед (левый курок, XInput) ≥ 0.5 с: пишем состояние Шестой (присела ли, режим движения,
+-- анимация, умения mLocomotion, набор умений) и зоны, в которых она стоит; то же у Моно для сравнения. Раз в эпизод нажатия
+CRD = CRD or {}
+function crouchDiagTick(six)
+  if not (SIXP and SIXP.on and valid(six)) then CRD.n = nil; return end
+  local slot = nil; pcall(function() slot = pickP2Slot() end)
+  local pad = slot and PADS and PADS.slots and PADS.slots[slot]
+  local lt = pad and pad.lt or 0
+  if lt < 0.5 then CRD.n = nil; CRD.said = nil; return end
+  CRD.n = (CRD.n or 0) + 1
+  if CRD.said or CRD.n < 15 then return end
+  CRD.said = true
+  local function st(p)
+    local t = {}
+    pcall(function() t[#t + 1] = "присела " .. tostring(p.bIsCrouched) end)
+    pcall(function() t[#t + 1] = "режим " .. tostring(p.CharacterMovement.MovementMode) end)
+    pcall(function() t[#t + 1] = "анимация " .. p.mAnimationControlComponent.mCurrentStateName:ToString() end)
+    pcall(function() local v = p:GetVelocity(); t[#t + 1] = string.format("скорость %.0f", math.sqrt(v.X * v.X + v.Y * v.Y)) end)
+    pcall(function() local fc = flowOf(p); local d = fc.mAbilitySetData; t[#t + 1] = "умения " .. animName(d) .. " loco " .. tostring(d.mAbilitySet.mLocomotion) .. " кат " .. tostring(d.mAbilitySet.mCategories) end)
+    return table.concat(t, ", ")
+  end
+  local zs = {}
+  for _, cls in ipairs({ "PawnTriggerVolume", "BP_CharacterAbilityOverrideVolume_C", "SmartVolume" }) do
+    for _, v in ipairs(FindAllOf(cls) or {}) do
+      pcall(function() if valid(v) and v:IsOverlappingActor(six) then zs[#zs + 1] = v:GetFName():ToString() end end)
+    end
+  end
+  log("присед Шестой-игрока (разбор): курок %.2f %.1f с | Шестая: %s | Моно: %s | зоны Шестой: %s", lt, CRD.n / 30, st(six), st(S.mono), #zs > 0 and table.concat(zs, ",") or "-")
+end
 function mode6DiagTick(six)
   if not (SIXP and SIXP.on and valid(six)) then TRX.m6 = nil; return end
   local mm, st = nil, "None"
@@ -24513,7 +24550,7 @@ function sixPlayerTick()
     end
   end
   if not valid(six) then return end
-  pcall(trxHook); pcall(mode6DiagTick, six); pcall(shedDiagTick)
+  pcall(trxHook); pcall(mode6DiagTick, six); pcall(shedDiagTick); pcall(crouchDiagTick, six)
   pcall(sixSleepWakeTick, six)
   -- v7.12: возраст Шестой считаем с первого кадра, когда мод её видит (журнал v7.11: «только появилась» спустя 10 с —
   -- отсчёт начинался с первого вопроса «готова ли», а до него такт выходил раньше по причинам «занята»)

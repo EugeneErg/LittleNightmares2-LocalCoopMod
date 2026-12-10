@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.93"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.94"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24510,7 +24510,7 @@ function crouchDiagTick(six)
       pcall(function() if valid(v) and v:IsOverlappingActor(six) then zs[#zs + 1] = v:GetFName():ToString() end end)
     end
   end
-  log("присед Шестой-игрока (разбор): курок %.2f %.1f с | Шестая: %s | Моно: %s | зоны Шестой: %s", lt, CRD.n / 30, st(six), st(S.mono), #zs > 0 and table.concat(zs, ",") or "-")
+  log("присед Шестой-игрока (разбор): курок %.2f %.1f с | Шестая: %s; %s | Моно: %s; %s | зоны Шестой: %s", lt, CRD.n / 30, st(six), crouchMore(six), st(S.mono), crouchMore(S.mono), #zs > 0 and table.concat(zs, ",") or "-")
 end
 -- v0.9.92: НАСТРОЕНИЕ ИИ НА ШЕСТОЙ ИГРОКА 2. Пользователь: «после первой смерти Шестая опять не приседала». Разбор v0.9.91
 -- (22:25:19–22:27:08): все 4 случая — Шестая в зоне SixAnimOverrideChased (стрельбище, фильтр 4 — только напарница; после
@@ -24562,44 +24562,70 @@ ONCEFIX = {
     doneVar = "hunterHasBeenKilled", item = "BP_RifleToolShed_C", startVar = "RifleStartLocation", floorVar = "Rifle Is On Floor" },
 }
 OFX = OFX or { done = {} }
+-- v0.9.94: v0.9.93 не сработала молча (журнал 22:45:42 → 22:46:09: после возврата к точке ружьё не бралось, строки «ружьё на стене»
+-- нет): проверка была одна, через 2 с после появления, и при любой неудаче уходила без записи. Теперь — раз в секунду 40 с после
+-- появления, пока ружьё не окажется на стене; каждая причина ожидания пишется один раз; ключ доски — и только путь, и путь с
+-- типом bool (так его делает сценарий: MakeChalkboardSectionKeyFromName(путь, bool)); не снялась — пишем «осталась»
+function ofxKeys(path)
+  return { { mSectionKeyPath = path }, { mSectionKeyPath = path, mType = { mType = { PinCategory = FName("bool") } } } }
+end
 function onceFixTick()
   if S.frames % 30 ~= 11 then return end
   if not (SIX_PLAYER and valid(S.mono)) then return end
   local ma = addrOf(S.mono)
-  if OFX.mono ~= ma then OFX.mono = ma; OFX.at = S.frames; OFX.done = {} end
-  if S.frames - OFX.at < 60 then return end
+  if OFX.mono ~= ma then OFX.mono = ma; OFX.at = S.frames; OFX.done = {}; OFX.why = {} end
+  if S.frames - OFX.at < 30 or S.frames - OFX.at > 1200 then return end
   for _, g in ipairs(ONCEFIX) do
     if not OFX.done[g.lvl] then
-      pcall(function()
+      local why = nil
+      local ok, e = pcall(function()
         local lsa = FindFirstOf(g.lvl .. "_C")
-        if not valid(lsa) then return end
-        OFX.done[g.lvl] = true
-        if g.doneVar and lsa[g.doneVar] == true then return end
-        if g.floorVar and lsa[g.floorVar] == true then return end
+        if not valid(lsa) then why = "уровня нет"; return end
+        if g.doneVar and lsa[g.doneVar] == true then OFX.done[g.lvl] = true; why = "сцена сыграна"; return end
+        if g.floorVar and lsa[g.floorVar] == true then why = "ружьё на полу"; return end
         local it = FindFirstOf(g.item)
-        if not valid(it) then return end
-        local st = lsa[g.startVar]
+        if not valid(it) then why = "ружья нет"; return end
         local a = it:K2_GetActorLocation()
-        local b = st.Translation
+        local b = lsa[g.startVar].Translation
         local d = math.sqrt((a.X - b.X)^2 + (a.Y - b.Y)^2 + (a.Z - b.Z)^2)
-        if d > 50 then return end
+        if d > 50 then why = string.format("ружьё не на месте (%.0f см)", d); return end
         local lib = StaticFindObject("/Script/Helios.Default__ChalkboardBlueprintsLibrary")
         local lul = StaticFindObject("/Script/Helios.Default__LevelUtilitiesBlueprintLibrary")
         local board = lul:GetLevelChalkboard(lsa)
-        if not (valid(lib) and valid(board)) then log("ружьё на стене: доски уровня нет"); return end
+        if not (valid(lib) and valid(board)) then why = "доски уровня нет"; return end
+        OFX.done[g.lvl] = true
         local t = {}
         for _, k in ipairs(g.keys) do
-          local had = false; pcall(function() had = lib:HasChalkboardValue(board, { mSectionKeyPath = k }) end)
-          if had then
-            local ok, e = pcall(function() lib:RemoveChalkboardValue(board, { mSectionKeyPath = k }) end)
-            local still = true; pcall(function() still = lib:HasChalkboardValue(board, { mSectionKeyPath = k }) end)
-            t[#t + 1] = k:match("[^/]+$") .. (ok and (still and " — осталась!" or " снята") or (" ошибка " .. tostring(e)))
+          local res = "не было"
+          for i, key in ipairs(ofxKeys(k)) do
+            local had = false; pcall(function() had = lib:HasChalkboardValue(board, key) end)
+            if had then
+              local okR, eR = pcall(function() lib:RemoveChalkboardValue(board, key) end)
+              local still = true; pcall(function() still = lib:HasChalkboardValue(board, key) end)
+              res = (i == 1 and "путь" or "путь+тип") .. ": " .. (okR and (still and "осталась!" or "снята") or ("ошибка " .. tostring(eR)))
+              break
+            end
           end
+          t[#t + 1] = k:match("[^/]+$") .. " — " .. res
         end
-        if #t > 0 then log("ружьё на стене (%.0f см от места): отметки взятия — %s", d, table.concat(t, ", ")) end
+        log("ружьё на стене (%.0f см от места): отметки взятия — %s", d, table.concat(t, ", "))
       end)
+      if not ok then why = "ошибка " .. tostring(e) end
+      if why and OFX.why[g.lvl] ~= why then OFX.why[g.lvl] = why; log("ружьё на стене: жду — %s", why) end
     end
   end
+end
+-- v0.9.94: присед — разбор шире: доля приседа анимации (CrouchAmount) у Шестой и Моно, компонент «красться» Шестой (чей он)
+function crouchMore(p)
+  local t = {}
+  pcall(function() t[#t + 1] = string.format("аним.присед %.2f", p.Mesh:GetAnimInstance().CrouchAmount) end)
+  pcall(function() t[#t + 1] = "аним " .. p.Mesh:GetAnimInstance():GetClass():GetFName():ToString() end)
+  pcall(function()
+    local sc = compOf(p, "SneakComponent")
+    if valid(sc) then t[#t + 1] = string.format("красться: хозяин %s, по умолч %s, поток %s", cname(sc.mOwnerPawn), cname(sc.mOwnerDefaultPawn), tostring(valid(sc.mFlowControlComponent)))
+    else t[#t + 1] = "красться: нет" end
+  end)
+  return table.concat(t, ", ")
 end
 function mode6DiagTick(six)
   if not (SIXP and SIXP.on and valid(six)) then TRX.m6 = nil; return end

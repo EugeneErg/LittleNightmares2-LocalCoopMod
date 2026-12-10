@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.94"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.95"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24566,8 +24566,17 @@ OFX = OFX or { done = {} }
 -- нет): проверка была одна, через 2 с после появления, и при любой неудаче уходила без записи. Теперь — раз в секунду 40 с после
 -- появления, пока ружьё не окажется на стене; каждая причина ожидания пишется один раз; ключ доски — и только путь, и путь с
 -- типом bool (так его делает сценарий: MakeChalkboardSectionKeyFromName(путь, bool)); не снялась — пишем «осталась»
+-- v0.9.95: ключ доски — целиком, как его делает сценарий: MakeChalkboardSectionKeyFromName(путь, bool) даёт и mKeyData
+-- (раздел, ключ, mIsPersistent = true для /Persistent/…). Мост rf2 (22:56, ружьё висит и не берётся): по одному пути и с типом —
+-- «нет», полным ключом — «есть»; rf3: RemoveChalkboardValue полным ключом — «после: нет»
 function ofxKeys(path)
-  return { { mSectionKeyPath = path }, { mSectionKeyPath = path, mType = { mType = { PinCategory = FName("bool") } } } }
+  local t = {}
+  pcall(function()
+    local lib = StaticFindObject("/Script/Helios.Default__ChalkboardBlueprintsLibrary")
+    local mk = lib:MakeChalkboardSectionKeyFromName(FName(path), { mType = { PinCategory = FName("bool") } })
+    if mk then t[#t + 1] = mk end
+  end)
+  return t
 end
 function onceFixTick()
   if S.frames % 30 ~= 11 then return end
@@ -24602,7 +24611,7 @@ function onceFixTick()
             if had then
               local okR, eR = pcall(function() lib:RemoveChalkboardValue(board, key) end)
               local still = true; pcall(function() still = lib:HasChalkboardValue(board, key) end)
-              res = (i == 1 and "путь" or "путь+тип") .. ": " .. (okR and (still and "осталась!" or "снята") or ("ошибка " .. tostring(eR)))
+              res = "полный ключ: " .. (okR and (still and "осталась!" or "снята") or ("ошибка " .. tostring(eR)))
               break
             end
           end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.96"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.97"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24575,6 +24575,11 @@ function aovHook()
       -- её собственный набор: взятый модом при первом взятии, иначе — набор по умолчанию её анимации (пока не взята)
       local own6 = (SIXP and valid(SIXP.set)) and SIXP.set or nil
       if not own6 then pcall(function() local si = sixpAnimOf(S.six); local d = si.mDefaultAnimationSet; if valid(d) and d:GetFullName():find("/Characters/Six/", 1, true) then own6 = d end end) end
+      -- v0.9.97: замена — ОСНОВА её анимации (набор Моно, который мод ставит ей в mDefaultAnimationSet), а не её набор.
+      -- Журнал 23:54:01–27: присед работал до входа в SixAnimOverrideChased и пропадал сразу после (bIsCrouched false,
+      -- хотя ось курка доходит); с набором Шестой (в нём нет приседа) на приоритете Default игра не может присесть.
+      -- Основа на приоритете Default — ничего не меняет в её виде, а ручка сценария для ClearOverride остаётся
+      pcall(function() local si = sixpAnimOf(S.six); local d = si.mDefaultAnimationSet; if valid(d) and not d:GetFullName():find("/Characters/Six/", 1, true) then own6 = d end end)
       if not own6 then return end
       local comp = ctx:get()
       local own = comp:GetOwner()

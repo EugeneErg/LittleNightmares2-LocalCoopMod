@@ -672,6 +672,41 @@ static void thunkPP(void *ctx, unsigned char *stack, void *result)
     spy(1, R_PLAYPAL, *(void **)result, caller, actor, -1, -1);
 }
 
+
+/* v0.9.171: GetPawnType for kill traps. Traps that kill by pawn type (bucket, swinging lamp, falling shelf, deep water/mud,
+   room loop, hypnotize TV — list from the pak: GetPawnType + Kill/Damage in the same blueprint) skip the partner type.
+   While Six is player 2 (g_clone, set by Lua), such a trap asking her type gets the boy type (Mono's) — the trap's own
+   rule then kills her like Mono. Everything else (doors, things for two, hatches) keeps her real type. Substrings of the
+   trap class names come from Lua (ptkill=...), cached by class pointer */
+static NativeFn g_prevPT = 0; static void **g_slotPT = 0;
+static volatile int g_ptOn = 0; static int g_ptBoy = 1;
+static char g_ptSub[12][48]; static int g_nPtSub = 0;
+static struct { void *cls; int k; } g_ptc[128]; static int g_nptc = 0;
+static long long st_pt = 0, st_ptKill = 0;
+static int ptKillCls(void *actor)
+{
+    void *cls = rdp(actor, OFF_CLASS);
+    if (!cls || !g_toStr || !g_nPtSub) return 0;
+    for (int i = 0; i < g_nptc; i++) if (g_ptc[i].cls == cls) return g_ptc[i].k;
+    int k = 0; void *c = cls; char b[128];
+    for (int d = 0; c && d < 12 && !k; d++) {
+        nameStr(nameOf(c), b, sizeof b);
+        for (int i = 0; i < g_nPtSub && !k; i++) if (strstr(b, g_ptSub[i])) k = 1;
+        c = rdp(c, OFF_SUPER);
+    }
+    if (g_nptc < 128) { g_ptc[g_nptc].cls = cls; g_ptc[g_nptc].k = k; g_nptc++; }
+    return k;
+}
+static void thunkPT(void *ctx, unsigned char *stack, void *result)
+{
+    g_prevPT(ctx, stack, result);
+    if (!result || !g_ptOn || !g_clone || ctx != g_clone) return;
+    st_pt++;
+    void *actor = 0;
+    findCaller(stack, &actor);
+    if (actor && actor != g_clone && ptKillCls(actor)) { *(unsigned char *)result = (unsigned char)g_ptBoy; st_ptKill++; }
+}
+
 static void *hexp(const char *s) { return (void *)(uintptr_t)_strtoui64(s, 0, 16); }
 
 /* ---- is the object alive: by the engine's own list of objects (GUObjectArray), not by memory —
@@ -727,6 +762,7 @@ static void writeWhoOut(const char *msg)
         offRoot, offRel, offOwner, offAttach, nExcl, g_radius);
     fprintf(f, "calls=%lld mono=%lld clone=%lld keep=%lld own=%lld excl=%lld far=%lld noactor=%lld noloc=%lld viaframe=%lld last=%p lastClone=%p\n",
         st_calls, st_mono, st_clone, st_keep, st_own, st_excl, st_far, st_noactor, st_noloc, st_viaFrame, st_lastCaller, st_lastCloneCaller);
+    fprintf(f, "pawntype: hook=%d on=%d boy=%d traps=%d asked=%lld asBoy=%lld\n", g_slotPT != 0, g_ptOn, g_ptBoy, g_nPtSub, st_pt, st_ptKill);
     fclose(f);
 }
 
@@ -767,6 +803,11 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "installgp")) { char m2[64]; hookFunc(v, &g_slotGP, &g_prevGP, (void *)thunkGP, m2, sizeof m2); }
         else if (!strcmp(k, "installgc")) { char m2[64]; hookFunc(v, &g_slotGC, &g_prevGC, (void *)thunkGC, m2, sizeof m2); }
         else if (!strcmp(k, "installpp")) { char m2[64]; hookFunc(v, &g_slotPP, &g_prevPP, (void *)thunkPP, m2, sizeof m2); }
+        else if (!strcmp(k, "installpt")) { char m2[64]; hookFunc(v, &g_slotPT, &g_prevPT, (void *)thunkPT, m2, sizeof m2); }
+        else if (!strcmp(k, "pton")) g_ptOn = atoi(v);
+        else if (!strcmp(k, "ptboy")) g_ptBoy = atoi(v);
+        else if (!strcmp(k, "ptclear")) { g_nPtSub = 0; g_nptc = 0; }
+        else if (!strcmp(k, "ptkill")) { if (g_nPtSub < 12) { strncpy(g_ptSub[g_nPtSub], v, 47); g_ptSub[g_nPtSub][47] = 0; g_nPtSub++; g_nptc = 0; } }
         else if (!strcmp(k, "tostr")) g_toStr = (FNameToStringFn)hexp(v);
         else if (!strcmp(k, "on")) g_on = atoi(v);
         else if (!strcmp(k, "block")) g_block = atoi(v);

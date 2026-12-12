@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.170"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.171"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -866,6 +866,8 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- их ответы (люк вдвоём и т.п.) главнее. Общие подмены «игрок = клон» (действует / стоит на
 -- предмете / рядом гном) при ней выключены
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
+-- v0.9.171: ловушки, которые убивают по типу пешки (пак: GetPawnType + Kill/Damage в одном блюпринте, tools/pak ptscan)
+PT_KILL_TRAPS = { "PP_SwingingBucket_Trap_C", "PP_SwingingLightBeam_Trap_C", "BP_FallingShelf_C", "BP_DeepMudVolume_C", "BP_DeepWaterVolume_C", "BP_RoomLoop_C", "BP_TowerPulseHypnotizeTV_C" }
 NATIVE_DLL = DIR .. "native/ln2couch.dll"   -- v0.9.2: одно имя на все версии (раньше номер рос: ln2couch42…45.dll)
 WHO = WHO or { ok = false }
 -- v0.9.0: адреса в exe игры библиотека ищет сама по образцам байтов (любая сборка Enhanced). Сразу при загрузке
@@ -947,6 +949,10 @@ function whoInstall()
     "offroot=" .. propOff("/Script/Engine.Actor", "RootComponent"), "offrel=" .. propOff("/Script/Engine.SceneComponent", "RelativeLocation"),
     "offattach=" .. propOff("/Script/Engine.SceneComponent", "AttachParent"), "offowner=" .. propOff("/Script/Engine.ActorComponent", "OwnerPrivate"),
     "exclclear=1", "radius=3000", "owner=1", "on=0", "duocls=" .. tostring(addr("/Script/Helios.PuzzlePieceActor") or 0), "lsacls=" .. tostring(addr("/Script/Engine.LevelScriptActor") or 0) }   -- v8.32: «вещь на двоих» — только части пазлов
+  -- v0.9.171: тип пешки для смертельных ловушек (PT_KILL_TRAPS) — Шестая игрока 2 для них «мальчик», как Моно
+  req[#req + 1] = "installpt=" .. tostring(addr("/Script/Helios.ControlledPawn:GetPawnType"))
+  req[#req + 1] = "ptclear=1"
+  for _, c in ipairs(PT_KILL_TRAPS) do req[#req + 1] = "ptkill=" .. c end
   local uoa = nil
   pcall(function()
     local f = io.open("ue4ss/UE4SS.log", "r"); if not f then return end
@@ -959,6 +965,8 @@ function whoInstall()
   local out = whoCall(req) or "?"
   if uoa then WHO.uoaAddr = tonumber(uoa, 16) end
   if uoa then local o2 = whoCall({ "uobjarr=" .. uoa }) or ""; WHO.uoaOk = o2:find("проверен") ~= nil; log("кто игрок (библиотека): %s", (o2:match("^[^\n]*") or "?")) end
+  WHO.ptOk = out:find("pawntype: hook=1") ~= nil
+  log("смертельные ловушки: перехват типа пешки %s (%d ловушек)", WHO.ptOk and "стоит" or "НЕ стоит — удар ведром делает мод сам", #PT_KILL_TRAPS)
   WHO.ok = out:find("поставлено") ~= nil and not out:find("offs=%-1") and not out:find("offs=%d+,%-1")
   log("кто игрок (библиотека): %s", (out:gsub("\n", " | ")))
   if not WHO.ok then log("кто игрок (библиотека): не включаю — проверь строку выше") end
@@ -974,10 +982,15 @@ function whoTick()
     if on then whoCall({ string.format("mono=%x", addrOf(S.mono)), string.format("clone=%x", addrOf(p2h)), "block=" .. (block and 1 or 0), "on=1" })
     else whoCall({ "on=0", "mono=0", "clone=0" }) end
     if on then whoCall({ string.format("six=%x", (valid(S.six) and addrOf(S.six)) or 0) }) end
+    if on then local mt = 1; pcall(function() mt = math.tointeger(S.mono:GetPawnType()) or 1 end); whoCall({ "ptboy=" .. mt }) end
     if WHO_ON ~= on then log("кто игрок (библиотека): %s", on and "включена — вещи рядом с героями получают ближнего героя" or "выключена") end
     WHO_ON = on
   end
+  -- v0.9.171: тип «мальчик» для смертельных ловушек — только пока Шестая у игрока 2
+  local pt = (on and SIX_PLAYER and SIXP and SIXP.on and WHO.ptOk) and true or false
+  if pt ~= WHO.pt then WHO.pt = pt; whoCall({ "pton=" .. (pt and 1 or 0) }); log("смертельные ловушки: Шестая игрока 2 для них %s", pt and "как Моно (тип «мальчик»)" or "напарница (как в игре)") end
   if on and S.frames % 900 == 450 then
+    local pts = whoCall({ "stats=1" }) or ""; local pl = pts:match("pawntype:[^\n]+"); if pl and pl ~= WHO.lastPt then WHO.lastPt = pl; log("смертельные ловушки: %s", pl) end
     local out = whoCall({ "stats=1" }) or ""
     local st = out:match("calls=[^\n]+")
     if st and st ~= WHO.lastSt then WHO.lastSt = st; log("кто игрок (библиотека): %s", st) end
@@ -10783,6 +10796,7 @@ end
 -- Касание — по отрезку пути ведра между тактами мода (за 0.1 с ведро проходит 45+ см и «проскакивало» бы)
 BK2 = BK2 or { list = {}, at = -9999, prev = {}, hit = {} }
 function bucketP2Tick()
+  if WHO and WHO.ptOk then return end   -- v0.9.171: ведро само бьёт Шестую (тип «мальчик» через библиотеку)
   if not (SIX_PLAYER and S.coop and SIXP and SIXP.on and valid(S.six)) then BK2.prev = {}; return end
   if S.frames - BK2.at > 90 then BK2.list = FindAllOf("PP_SwingingBucket_Trap_C") or {}; BK2.at = S.frames end
   if #BK2.list == 0 then return end
@@ -16257,6 +16271,31 @@ function p2DuoPieceNear(six)
   end
   return nil
 end
+-- v0.9.171: Шестая у зоны-постановки (PFE_CAST): до края зоны (GetActorBounds) меньше P2_CAST_NEAR — имя зоны
+P2_CAST_NEAR = 450
+P2CZ = P2CZ or { list = nil, at = -9999 }
+function p2CastZoneNear(six)
+  if not P2CZ.list or S.frames - P2CZ.at > 150 then
+    P2CZ.list, P2CZ.at = {}, S.frames
+    for _, v in ipairs(FindAllOf("PawnTriggerVolume") or {}) do
+      pcall(function()
+        if not (valid(v) and pfeCast(v)) then return end
+        local o, e = {}, {}
+        v:GetActorBounds(false, o, e, false)   -- опыт zb2: CloseLocker ±275×125×225 при масштабе 1
+        if type(o.X) ~= "number" or type(e.X) ~= "number" then return end
+        P2CZ.list[#P2CZ.list + 1] = { n = v:GetFName():ToString(), x = o.X, y = o.Y, z = o.Z, ex = e.X, ey = e.Y, ez = e.Z }
+      end)
+    end
+  end
+  local p = six:K2_GetActorLocation()
+  for _, b in ipairs(P2CZ.list) do
+    local dx = math.max(0, math.abs(p.X - b.x) - b.ex)
+    local dy = math.max(0, math.abs(p.Y - b.y) - b.ey)
+    local dz = math.max(0, math.abs(p.Z - b.z) - b.ez)
+    if math.sqrt(dx * dx + dy * dy) < P2_CAST_NEAR and dz < 300 then return b.n end
+  end
+  return nil
+end
 function p2TraitTick()
   if S.frames % 15 ~= 4 then return end
   local six = S.six
@@ -16273,10 +16312,14 @@ function p2TraitTick()
     local ppNow = nil; pcall(function() ppNow = six.mPawnProperties end)
     if not valid(ppNow) then return end
     local duo = nil; pcall(function() duo = p2DuoPieceNear(six) end)
-    local want = duo and P2TRAIT.orig or (P2TRAIT.orig + 1)
+    -- v0.9.171: у зоны-постановки (PFE_CAST) — тоже «напарник»: фильтр зоны смотрит на признак «игрок», и с ним Шестая
+    -- включала зону Моно (журнал v0.9.170 00:21:33: фильтр зоны 2, «Шестая вошла в PawnTriggerVolume_CloseLocker»)
+    local cz = nil; if not duo then pcall(function() cz = p2CastZoneNear(six) end) end
+    local want = (duo or cz) and P2TRAIT.orig or (P2TRAIT.orig + 1)
     if ppNow.mCharacteristics ~= want then
       ppNow.mCharacteristics = want
-      if duo then log("Шестая — второй игрок: у вещи на двоих %s — признак «напарник» (%d)", cname(duo), want)
+      if cz then log("Шестая — второй игрок: у зоны-постановки %s — признак «напарник» (%d): включит её только Моно", cz, want)
+      elseif duo then log("Шестая — второй игрок: у вещи на двоих %s — признак «напарник» (%d)", cname(duo), want)
       else log("Шестая — второй игрок: признак «игрок» (%d) — враги видят её, как Моно", want) end
     end
   elseif P2TRAIT.a then

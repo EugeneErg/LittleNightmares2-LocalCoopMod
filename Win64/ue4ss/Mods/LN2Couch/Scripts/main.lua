@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.179"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.180"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10994,20 +10994,20 @@ function castGateTick()
     end)
   end
 end
--- v0.9.179: сцена-постановка идёт — ввод движения игрока 2 выключен, пока мозг его контроллера ведёт Шестую по приказам
--- сценария (иначе стик спорит с приказом); конец — приказа постановки больше нет у Шестой (2 с подряд) или 30 с
+-- v0.9.180: сцена-постановка идёт, пока у её приказов (CASTPC) нет итога (статус 4/5) — не дольше 30 с. v0.9.179 выключал
+-- ввод движения игрока 2 (SetIgnoreMoveInput) — это выключило и шаги от мозга его контроллера (журнал 01:29: Шестая
+-- стояла 7 с и пошла к точке через 2 с после возврата ввода). Ввод больше не трогаем
 function castSceneTick()
   local c = CASTSCENE
   if not c then return end
-  local pc = SIXP and SIXP.pc
-  local busy = false
-  pcall(function() if ORDR and ORDR.cur and ORDR.cur.o and CASTPC[addrOf(ORDR.cur.o)] then busy = true end end)
-  if busy then c.idleAt = nil else c.idleAt = c.idleAt or S.frames end
-  local over = S.frames >= c.untilF or (c.idleAt and S.frames - c.idleAt > 60 and S.frames - c.at > 60)
-  if not over and not c.ign and valid(pc) then pcall(function() pc:SetIgnoreMoveInput(true) end); c.ign = true; log("постановка: %s — ввод движения игрока 2 выключен, Шестую ведут приказы сценария", tostring(c.name)) end
-  if over then
-    if c.ign and valid(pc) then pcall(function() pc:ResetIgnoreMoveInput() end) end
-    log("постановка: %s — конец (%s), ввод игрока 2 вернул", tostring(c.name), S.frames >= c.untilF and "30 с" or "приказов постановки больше нет")
+  local open = 0
+  for a, o in pairs(CASTPC or {}) do
+    local n = nil; pcall(function() if valid(o) and addrOf(o) == a then n = orlStatus(o) end end)
+    if n and n < 4 then open = open + 1 else CASTPC[a] = nil end
+  end
+  if open > 0 then c.idleAt = nil else c.idleAt = c.idleAt or S.frames end
+  if S.frames >= c.untilF or (c.idleAt and S.frames - c.idleAt > 60) then
+    log("постановка: %s — конец (%s)", tostring(c.name), S.frames >= c.untilF and "30 с" or "у приказов сцены есть итог")
     CASTSCENE = nil
   end
 end
@@ -18495,7 +18495,7 @@ function orlTick()
       -- роликах; так он водил Шестую от вёдер). Постановка: приказ не трогаем — его исполняет мозг контроллера игрока 2,
       -- ввод движения игрока 2 на время сцены выключен (castSceneTick)
       CASTPC = CASTPC or {}
-      if orlOAlive(r) then CASTPC[r.oa] = true end
+      if orlOAlive(r) then CASTPC[r.oa] = r.o end
       CASTSCENE = { untilF = S.frames + 900, at = S.frames, name = nm }
       orlEnd(r, "место Шестой в постановке (ролик %s): приказ исполняет мозг контроллера игрока 2 — Шестая сама займёт позицию", tostring(STAGE.sceneSeq))
       return

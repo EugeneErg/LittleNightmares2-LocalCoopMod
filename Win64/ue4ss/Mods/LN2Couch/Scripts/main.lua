@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.173"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.174"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10926,6 +10926,58 @@ function p2SmartVolTick()
     end)
   end
   if #names > 0 then log("умные зоны: в мозгу контроллера Шестой игрока 2 выключено: %s", table.concat(names, ", ")) end
+end
+-- v0.9.174: ЗОНЫ-ПОСТАНОВКИ ЖДУТ ОБОИХ. Пока Шестая у игрока 2, зона из PFE_CAST выключена (столкновения), если хоть один
+-- герой дальше CAST_NEAR от неё; подошли оба — включается, сценарию «вошёл» за того, кто уже внутри (как gateOpen)
+CAST_NEAR = 500
+CGATE = CGATE or { list = nil, at = -9999, gated = {} }
+function cgDist(b, p)
+  local dx = math.max(0, math.abs(p.X - b.o.X) - b.e.X); local dy = math.max(0, math.abs(p.Y - b.o.Y) - b.e.Y); local dz = math.max(0, math.abs(p.Z - b.o.Z) - b.e.Z)
+  return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+function castGateTick()
+  local on = SIX_PLAYER and S.coop and SIXP and SIXP.on and valid(S.mono) and valid(S.six)
+  if not on then
+    for a, e in pairs(CGATE.gated) do if valid(e.v) then pcall(function() e.v:SetActorEnableCollision(true) end) end; log("зоны-постановки: %s снова включена (Шестая не у игрока 2)", e.n) end
+    CGATE.gated = {}
+    return
+  end
+  if S.frames % 5 ~= 2 then return end
+  if not CGATE.list or S.frames - CGATE.at > 150 then
+    CGATE.at, CGATE.list = S.frames, {}
+    for _, v in ipairs(FindAllOf("PawnTriggerVolume") or {}) do
+      pcall(function()
+        if not (valid(v) and pfeCast(v)) then return end
+        local o, e = {}, {}; v:GetActorBounds(false, o, e, false)
+        if type(o.X) ~= "number" then return end
+        CGATE.list[#CGATE.list + 1] = { v = v, a = addrOf(v), n = v:GetFName():ToString(), b = { o = { X = o.X, Y = o.Y, Z = o.Z }, e = { X = e.X, Y = e.Y, Z = e.Z } } }
+      end)
+    end
+  end
+  local pm, px = S.mono:K2_GetActorLocation(), S.six:K2_GetActorLocation()
+  for _, z in ipairs(CGATE.list) do
+    pcall(function()
+      if not valid(z.v) then return end
+      local dm, dx = cgDist(z.b, pm), cgDist(z.b, px)
+      local both = dm < CAST_NEAR and dx < CAST_NEAR
+      local g = CGATE.gated[z.a]
+      if not both and not g then
+        if dm > CAST_NEAR + 1500 and dx > CAST_NEAR + 1500 then return end   -- оба далеко — не трогаем
+        z.v:SetActorEnableCollision(false)
+        CGATE.gated[z.a] = { v = z.v, n = z.n }
+        log("зоны-постановки: %s ждёт обоих (Моно %.0f см, Шестая %.0f см) — выключена", z.n, dm, dx)
+      elseif both and g then
+        z.v:SetActorEnableCollision(true)
+        CGATE.gated[z.a] = nil
+        local rep = ""
+        if dm == 0 then
+          local over = false; pcall(function() over = z.v:IsPawnOverlapping(S.mono) end)
+          if not over then pcall(function() z.v:OnBeginOverlap(z.v, S.mono) end); rep = " — Моно уже внутри: сценарию «вошёл»" end
+        end
+        log("зоны-постановки: %s — оба рядом (Моно %.0f, Шестая %.0f см) — включена%s", z.n, dm, dx, rep)
+      end
+    end)
+  end
 end
 AIORPH = AIORPH or { frozen = {} }
 -- v0.9.172: ВЫКЛЮЧЕНО. Два фатала (23:57, 00:30, дампы UE4Minidump: exe+0x1139598) — при снятии второго игрока
@@ -22073,7 +22125,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(p2SmartVolTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(p2SmartVolTick); pcall(castGateTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -27623,7 +27675,20 @@ function pinTick(force)
   -- v0.9.173: предметы-постановки (PFE_CASTACT) — «игрок» для них Моно (флаг 4), пока Шестая у игрока 2
   pcall(function()
     if not (SIX_PLAYER and SIXP and SIXP.on) then return end
-    for _, o in ipairs(castActorsNear()) do local k = string.format("%x", addrOf(o)); if not want[k] then add(o, 4, "постановка: игрок — Моно") end end
+    -- v0.9.174: «игрок» для предмета-постановки — ДАЛЬНИЙ из героев: предмет (шкаф хулиганов) срабатывает, только когда
+    -- рядом оба. Пользователь: «шкаф и на Моно не должен упасть, пока оба героя не прибегут» (ИИ-Шестая в игре всегда рядом)
+    for _, o in ipairs(castActorsNear()) do
+      local k = string.format("%x", addrOf(o))
+      if not want[k] then
+        local far = 4
+        pcall(function()
+          local l = o:K2_GetActorLocation(); local m, x = S.mono:K2_GetActorLocation(), S.six:K2_GetActorLocation()
+          local dm = math.sqrt((m.X - l.X)^2 + (m.Y - l.Y)^2 + (m.Z - l.Z)^2); local dx = math.sqrt((x.X - l.X)^2 + (x.Y - l.Y)^2 + (x.Z - l.Z)^2)
+          if dx > dm + 50 then far = 1 end
+        end)
+        add(o, far, far == 1 and "постановка: ждёт Шестую (игрок — дальний герой)" or "постановка: игрок — Моно")
+      end
+    end
   end)
   local keys = {}; for k in pairs(want) do keys[#keys + 1] = k end; table.sort(keys)
   local parts = {}; for _, k in ipairs(keys) do parts[#parts + 1] = k .. "," .. want[k] end

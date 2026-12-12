@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.156"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.157"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10363,13 +10363,13 @@ LEVEL_FLAGS = {
 }
 LFLAG = LFLAG or { hooked = {}, set = {} }
 local function lflagScript(name)
-  for _, a in ipairs(FindAllOf("Actor") or {}) do
-    local ok, r = pcall(function() if a:IsValid() and cname(a) == name then return a end end)
-    if ok and r then return r end
-  end
+  local r = nil; pcall(function() r = FindFirstOf(name) end)
+  if valid(r) then return r end
 end
 local function lflagOn(vol, pawn, on)
-  if pawn ~= S.six or not S.coop or S.p2ai then return end
+  -- v0.9.157: сравнение по адресу (обёртки UE4SS одного объекта — разные значения: pawn ~= S.six было всегда истинно —
+  -- журнал v0.9.156: Шестая входила в FeetRaiseVolume, а FeetUp мод не ставил)
+  if not valid(pawn) or addrOf(pawn) ~= addrOf(S.six) or not S.coop or S.p2ai then return end
   local vn = vol:GetFName():ToString()
   for _, e in ipairs(LEVEL_FLAGS) do
     if vn == e.volume then

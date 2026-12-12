@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.111"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.112"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16813,6 +16813,13 @@ end
 -- v7.09: приказ берём в эстафету из любого источника (перехват выдачи, или ИИ уже его исполняет — ORDR), если его
 -- итога ждёт сценарий (есть LatentAIOrderHolder с mOrder = приказ). Журнал v7.08 12:20:50: SP_SixPeekCorner пришёл
 -- не через перехваченную AISmartPointOrder — эстафета его не видела
+PLAYER_SCENE_POINTS = { "SmartPointActor_SixShed" }
+function playerScenePoint(nm) for _, w in ipairs(PLAYER_SCENE_POINTS) do if nm == w then return true end end return false end
+function ordPlayerScene(r)
+  if not (r and r.cands) then return false end
+  for _, k in ipairs(r.cands) do local n = ""; pcall(function() n = k.obj:GetFullName() end); for _, w in ipairs(PLAYER_SCENE_POINTS) do if n:find(w, 1, true) then return true end end end
+  return false
+end
 function orlAdopt(o, src)
   if not valid(o) then return end
   if ORL.cur and ORL.cur.oa == addrOf(o) then return end
@@ -16831,6 +16838,16 @@ function orlAdopt(o, src)
     local rs = nil; pcall(function() rs = orlNative(string.format("status %X 4", addrOf(o))) end)
     pcall(function() spc:SetEnabled(false) end)
     log("эстафета приказа: %s — особое место (люк) ведут игроки: приказ засчитан (%s), точка выключена", nm, tostring(rs))
+    return
+  end
+  -- v0.9.112: СЦЕНЫ, КОТОРЫЕ В КООПЕРАТИВЕ ВЕДУТ ИГРОКИ (как люк, v7.61). Пользователь: «если умереть, то ИИ завладевает Шестой».
+  -- Журнал v0.9.111 15:23:44: после возрождения точка ShowdownShed снова дала Шестой приказ SixShed → «приказ у точки — доигрывает
+  -- ИИ» → шаг HoldDoorClosed бесконечный, Шестая у ИИ навсегда. В кооперативе дверь, ружьё и курок — у игроков: приказ засчитан
+  -- (статус 4), точка выключена, Шестая у игрока 2
+  if SIX_PLAYER and S.coop and playerScenePoint(nm) then
+    local rs = nil; pcall(function() rs = orlNative(string.format("status %X 4", addrOf(o))) end)
+    pcall(function() spc:SetEnabled(false) end)
+    log("эстафета приказа: %s — сцену в кооперативе ведут игроки: приказ засчитан (%s), точка выключена", nm, tostring(rs))
     return
   end
   local h = orlHolderOf(o)
@@ -24386,6 +24403,15 @@ function shedDoorTick()
   local ds = ab["Door State"]
   local function rate(r) if DOORP.rate ~= r then pcall(function() m.GlobalAnimRateScale = r end); DOORP.rate = r end end
   local isOpenState = (ds == 1 or ds == 5 or ds == 0)
+  -- ИИ-Шестая дошла до шага «закрыть дверь», а дверью правят игроки — шаг пропускаем
+  if valid(DOORP.sp) and valid(S.six) then
+    local act = nil; pcall(function() act = lvl.CurrentSixAction:ToString() end)
+    if act == "CloseDoor" and DOORP.skipped ~= addrOf(S.six) then
+      local ok, err = pcall(function() DOORP.sp.mSmartPointComponent:SkipCurrentAction(S.six) end)
+      DOORP.skipped = addrOf(S.six)
+      log("дверь сарая: шаг Шестой CloseDoor пропущен (дверью правят игроки): %s %s", tostring(ok), ok and "" or tostring(err))
+    end
+  end
   if DOORP.st and ds ~= 2 then
     rate(1.0); DOORP.st = nil
     log("дверь сарая: состояние %s — %s", tostring(ds), isOpenState and "снова открыта, жду толчка заново" or "дальше правит игра")
@@ -24465,15 +24491,6 @@ function shedDoorTick()
   if latched ~= DOORP.latched then
     if DOORP.latched ~= nil then log("дверь сарая: щеколда %s", latched and "задвинута" or "отодвинута") end
     DOORP.latched = latched
-  end
-  -- ИИ-Шестая дошла до шага «закрыть дверь», а дверью правят игроки — шаг пропускаем
-  if valid(DOORP.sp) and valid(S.six) then
-    local act = nil; pcall(function() act = lvl.CurrentSixAction:ToString() end)
-    if act == "CloseDoor" and DOORP.skipped ~= addrOf(S.six) then
-      local ok, err = pcall(function() DOORP.sp.mSmartPointComponent:SkipCurrentAction(S.six) end)
-      DOORP.skipped = addrOf(S.six)
-      log("дверь сарая: шаг Шестой CloseDoor пропущен (дверью правят игроки): %s %s", tostring(ok), ok and "" or tostring(err))
-    end
   end
 end
 function duoGateTick()
@@ -25209,7 +25226,7 @@ function sixPlayerTick()
   end
   -- «иди к точке» в режиме Шестой-игрока выполняет только она сама: не бежит игрок — значит ИИ (у цели / сдались /
   -- в списке), даже если старое правило клона считало «справятся игроки»
-  if not runs and not need and ORDR and ORDR.cur and ORDR.cur.cls == "AIScriptedSmartPointOrder" then need = "приказ у точки — доигрывает ИИ" end
+  if not runs and not need and ORDR and ORDR.cur and ORDR.cur.cls == "AIScriptedSmartPointOrder" and not (S.coop and ordPlayerScene(ORDR.cur)) then need = "приказ у точки — доигрывает ИИ" end
   if SIXP.on and SIXP.ovResync and S.frames >= SIXP.ovResync then
     local cap = nil; pcall(function() cap = six.CapsuleComponent end)
     if valid(cap) then

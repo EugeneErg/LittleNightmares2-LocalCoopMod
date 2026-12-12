@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.168"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.169"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4826,6 +4826,18 @@ function removeExtraPlayers(tag)
     if a and not done[a] then
       done[a] = true; n0 = n0 + 1
       pcall(function() local pw = c.Pawn; if valid(pw) and addrOf(pw) ~= addrOf(S.mono) and addrOf(pw) ~= addrOf(S.six) then c:UnPossess() end end)
+      -- v0.9.169: ТЕЛО ПОГИБШЕЙ ШЕСТОЙ ОСТАЁТСЯ. Мёртвую Шестую sixPlayerRelease не трогает («не жива»), она оставалась у
+      -- контроллера игрока 2, и RemovePlayer уничтожал её вместе с ним (движок при удалении контроллера игрока убирает его
+      -- пешку). Пользователь: «тело Моно остаётся до возврата к контрольной точке, а Шестой сразу испаряется». Отцепляем
+      -- мёртвую от контроллера — тело лежит; лишнее тело после возрождения убирает corpseTick
+      pcall(function()
+        local pw = c.Pawn
+        if valid(pw) and addrOf(pw) == addrOf(S.six) and pw:IsAlive() == false then
+          c:UnPossess()
+          CORPSE = { a = addrOf(pw), o = pw, at = S.frames }
+          log("%s: тело погибшей Шестой отцеплено от второго игрока — лежит до возрождения, как у Моно", tag)
+        end
+      end)
       local okR = pcall(function() UEHelpers.GetGameplayStatics():RemovePlayer(c, true) end)
       log("%s: второй игрок движка убран (геймпад %s, %s)", tag, tostring(pcId(c)), okR and "ок" or "ошибка")
     end
@@ -10848,6 +10860,24 @@ function bucketP2Tick()
         log("ловушки: удар ведром — урон Шестой %s, жива %s", ok and "отправлен" or ("ошибка " .. tostring(err)), al)
       end
     end)
+  end
+end
+-- v0.9.169: тело погибшей Шестой (отцеплено при снятии второго игрока) — после возрождения, если игра его не убрала и
+-- уже есть другая Шестая, убрать (иначе два тела)
+function corpseTick()
+  local c = CORPSE
+  if not c then return end
+  if not valid(c.o) then CORPSE = nil; log("тело Шестой: игра убрала сама"); return end
+  if valid(S.six) and addrOf(S.six) ~= c.a then
+    local alive = nil; pcall(function() alive = c.o:IsAlive() end)
+    if alive == false then
+      pcall(function() c.o:K2_DestroyActor() end)
+      log("тело Шестой: после возрождения есть новая Шестая — старое тело убрано")
+    end
+    CORPSE = nil
+  elseif valid(S.six) and addrOf(S.six) == c.a then
+    local alive = false; pcall(function() alive = S.six:IsAlive() end)
+    if alive then CORPSE = nil; log("тело Шестой: игра оживила ту же Шестую") end
   end
 end
 AIORPH = AIORPH or { frozen = {} }
@@ -21834,7 +21864,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

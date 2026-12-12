@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.138"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.139"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24416,6 +24416,18 @@ function latchNodeW(p, off)
   local w = PK_f32(o, 0); if w < 0 then w = 0 elseif w > 1 then w = 1 end
   return w
 end
+-- настоящее время клипа n в узле off (элемент с этим клипом, пред ≥ 0)
+function heroNodeClipTime(p, off, n)
+  local a = rifleAnim(n); local aA = a and addrOf(a)
+  local base = heroOvrNodes(p)
+  if not (aA and base) then return nil end
+  local h = (peekRun({ { base + off + 0x140, 16 } }) or {})[1]
+  if not h or h == "ERR" then return nil end
+  local num = PK_i32(h, 8); if num <= 0 or num > 4 then return nil end
+  local e = (peekRun({ { PK_u64(h, 0), 0x60 } }) or {})[1]
+  if not e or e == "ERR" or PK_u64(e, 0) ~= aA or PK_f32(e, 0x50) < 0 then return nil end
+  return PK_f32(e, 0x54)
+end
 function latchShift(p, rel, S, w)
   pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + S.X * w, Y = rel.Y + S.Y * w, Z = rel.Z }, false, {}, true) end)
 end
@@ -24498,7 +24510,7 @@ function doorLatchHero(lvl, who, r, t)
     local okM = true   -- сдвиг — по весу подмены, каждый такт (ниже)
     -- (смешивание входа/выхода — 0: тело сдвинуто на ~4 м, а смешивание идёт между позами в осях меша — 0.2 с тело
     -- пролетало бы от сдвинутого места к своему: «телепортирует в середину комнаты», v0.9.130–132)
-    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, t, r, 0.0, 0.0)
+    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
     log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
     return
   end
@@ -24516,15 +24528,23 @@ function doorLatchHero(lvl, who, r, t)
     log("дверь сарая: проверка клипа щеколды (такт %d): %s", DLH.pn, tostring(r0))
     -- подмена не началась — запускаем заново (одна попытка на такте 4)
     if ok and not act and DLH.pn == 4 then
-      local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, 0.05), r, 0.0, 0.0)
+      local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
       log("дверь сарая: клип щеколды не начался — запускаю заново с %.2f с: %s", t, tostring(okA))
     end
   end
   if heroClipBusy(p) then return end
-  -- скорость — как у двери, плюс подтяжка к времени клипа двери (расхождение за ~0.5 с)
+  -- скорость — как у двери, плюс подтяжка к времени клипа двери (расхождение за ~0.5 с). v0.9.139: время клипа — настоящее,
+  -- из узла (свой счёт уплывал), и не ниже CLOSED: в клипе Шестой до 2.6 с тело идёт от середины комнаты к двери — при
+  -- отодвигании туда-сюда клип героя уезжал ниже 2.6, «буквально двигал щеколду и телепортировался в середину комнаты»
   local pos = heroClipPos(p)
-  local adj = 0; if pos >= 0 then adj = math.max(-2, math.min(2, (t - pos) * 2)) end
-  heroClipRate(p, r + adj)
+  if DLH.node then
+    local real = heroNodeClipTime(p, DLH.node, "ANIM_Six_HunterShedCloseDoor")
+    if real then local hc = HCLIP[addrOf(p)]; if hc then hc.at = real end; pos = real end
+  end
+  local adj = 0; if pos >= 0 then adj = math.max(-2, math.min(2, (math.max(t, DOORT.CLOSED + 0.02) - pos) * 2)) end
+  local rr = r + adj
+  if pos >= 0 and pos <= DOORT.CLOSED + 0.03 and rr < 0 then rr = 0 end
+  heroClipRate(p, rr)
 end
 function shedDoorTick()
   if not S.coop then return end
@@ -24843,7 +24863,8 @@ function rifleClip(p, n, loop, pos, rate, bin, bout)
   -- входит в неё по своему (масштабированному) времени. Журнал v0.9.136: старт с 2.62 при скорости 0 — не начался ни разу,
   -- старт при движении — играл. Поэтому начинаем на 0.3 с раньше со скоростью 1 и доходим до нужного места
   local kickTo = nil
-  if pos and math.abs(rate or 1.0) < 0.5 then kickTo = pos; pos = math.max(0.01, pos - 0.3) end
+  -- (v0.9.139: вперёд, а не назад — у щеколды 2.6–4.4 пауза в клипе, проход 0.3 с не виден; назад — уже ходьба от середины)
+  if pos and math.abs(rate or 1.0) < 0.5 then kickTo = pos + 0.3 end
   if pos and pos > 0 then local ok0, r0 = pcall(heroStartAt, p, pos); if ok0 then restore = r0 end end
   -- плавный вход в клип (и с середины — 0.2 с)
   local ok, err = pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, loop, 0, bin or 0.2, bout or 0.2) end)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.121"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.122"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24449,9 +24449,12 @@ function doorLatchHero(lvl, who, r, t)
     return
   end
   -- скорость — как у двери; разошлись больше чем на 0.1 с — поправка места
-  heroClipRate(p, r)
+  pcall(heroClipTick, p, rifleNow(lvl))
+  if heroClipBusy(p) then return end
+  -- скорость — как у двери, плюс подтяжка к времени клипа двери (расхождение за ~0.5 с)
   local pos = heroClipPos(p)
-  if pos >= 0 and math.abs(pos - t) > 0.1 then heroClipSetPos(p, t) end
+  local adj = 0; if pos >= 0 then adj = math.max(-2, math.min(2, (t - pos) * 2)) end
+  heroClipRate(p, r + adj)
 end
 function shedDoorTick()
   if not S.coop then return end
@@ -24625,32 +24628,54 @@ function rifleAnim(n)
   return valid(a) and a or nil
 end
 function rifleNow(lvl) local t = 0; pcall(function() RIFLEP.gs = RIFLEP.gs or StaticFindObject("/Script/Engine.Default__GameplayStatics"); t = RIFLEP.gs:GetTimeSeconds(lvl) end); return t end
--- v0.9.121: клип на герое — ДИНАМИЧЕСКИЙ МОНТАЖ в слот DefaultSlot его схемы анимации (PlaySlotAnimationAsDynamicMontage со
--- временем начала; назад — Montage_SetPlayRate(−1); стоп — Montage_Stop). Опыт mtg1 (Шестая): старт 3.30, вперёд, назад, стоп.
--- v0.9.117–120 включали «один клип» (Mesh:PlayAnimation) и возвращали SetAnimationMode(0) — это СОЗДАЁТ схему анимации заново,
--- ввод стика к ней не подключён: Моно мог только прыгать, ходить — нет (пользователь, 12.12). Режим тела больше не трогаем
-HMTG = HMTG or {}
+-- v0.9.122: клип на герое — его ПОДМЕНА АНИМАЦИИ (PlayAnimationSequenceOverride2, ограничение 0, ходьбу держит запрет умений) +
+-- скорость всего тела Mesh.GlobalAnimRateScale (назад −1, стоп 0). Время клипа мод считает сам (Σ скорость × время игры).
+-- Начать «с середины» подмена не умеет (опыты ovr4–6: время/старт узла AnimNode_HeliosOverride не действуют) — до нужной секунды
+-- клип проматывается ×12 при спрятанном теле (опыт gar1: 3.3 с за 0.38 с, дальше вперёд/назад/стоп — позы как надо).
+-- v0.9.121 (монтаж в DefaultSlot) на теле не виден: в схеме анимации героя (ANIM_BP_Player) слотов монтажа нет — «Моно стоит
+-- как вкопанный», а сдвиг тела для щеколды без клипа уносил Шестую (пользователь, 12.12)
+HCLIP = HCLIP or {}
 function rifleClip(p, n, loop, pos, rate)
   local a = rifleAnim(n)
   if not a then return false, "нет анимации " .. n end
-  local ai = nil; pcall(function() ai = p.Mesh:GetAnimInstance() end)
-  if not valid(ai) then return false, "нет схемы анимации" end
   local k = addrOf(p)
-  local old = HMTG[k]
-  if old and valid(old.m) then pcall(function() ai:Montage_Stop(0.05, old.m) end) end
-  local ok, m = pcall(function() return ai:PlaySlotAnimationAsDynamicMontage(a, FName("DefaultSlot"), 0.15, 0.2, 1.0, loop and 1000 or 1, -1.0, pos or 0.0) end)
-  if not (ok and m and valid(m)) then return false, tostring(m) end
-  if rate and rate ~= 1.0 then pcall(function() ai:Montage_SetPlayRate(m, rate) end) end
-  HMTG[k] = { m = m, ai = ai, n = n }
+  local ok, err = pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, loop, 0, (pos and pos > 0) and 0.0 or 0.15, 0.2) end)
+  if not ok then return false, tostring(err) end
+  local h = { n = n, at = 0, rate = 1.0, want = rate or 1.0, last = nil, target = pos, p = p }
+  HCLIP[k] = h
+  if pos and pos > 0 then
+    pcall(function() p.Mesh:SetVisibility(false, true) end)
+    h.rate = 12; pcall(function() p.Mesh.GlobalAnimRateScale = 12 end)
+  else
+    h.rate = h.want; pcall(function() p.Mesh.GlobalAnimRateScale = h.want end)
+  end
   return true
 end
-function heroClipPos(p) local h = HMTG[addrOf(p)]; local v = -1; if h and valid(h.m) then pcall(function() v = h.ai:Montage_GetPosition(h.m) end) end; return v end
-function heroClipRate(p, r) local h = HMTG[addrOf(p)]; if h and valid(h.m) then pcall(function() h.ai:Montage_SetPlayRate(h.m, r) end) end end
-function heroClipSetPos(p, t) local h = HMTG[addrOf(p)]; if h and valid(h.m) then pcall(function() h.ai:Montage_SetPosition(h.m, t) end) end end
-function heroClipStop(p) local h = HMTG[addrOf(p)]; if h and valid(h.m) then pcall(function() h.ai:Montage_Stop(0.2, h.m) end) end; HMTG[addrOf(p)] = nil end
+-- раз в такт: время клипа, конец перемотки
+function heroClipTick(p, now)
+  local h = HCLIP[addrOf(p)]
+  if not h then return end
+  if h.last then h.at = h.at + h.rate * (now - h.last) end
+  h.last = now
+  if h.target and h.at >= h.target then
+    h.target = nil; h.rate = h.want
+    pcall(function() p.Mesh.GlobalAnimRateScale = h.want end)
+    pcall(function() p.Mesh:SetVisibility(true, true) end)
+  end
+end
+function heroClipPos(p) local h = HCLIP[addrOf(p)]; if not h then return -1 end; return h.at end
+function heroClipRate(p, r) local h = HCLIP[addrOf(p)]; if not h then return end; h.want = r; if not h.target then h.rate = r; pcall(function() p.Mesh.GlobalAnimRateScale = r end) end end
+function heroClipBusy(p) local h = HCLIP[addrOf(p)]; return h and h.target ~= nil end
+function heroClipStop(p)
+  if not valid(p) then return end
+  pcall(function() p.mAnimationOverrideComponent:StopAnimationSequenceOverride(false) end)
+  pcall(function() p.Mesh.GlobalAnimRateScale = 1.0 end)
+  pcall(function() p.Mesh:SetVisibility(true, true) end)
+  HCLIP[addrOf(p)] = nil
+end
 function rifleBodyBack(p)
   if not valid(p) then return end
-  rifleRepulsion(p, true)
+  rifleRepulsion(S.mono, true); rifleRepulsion(S.six, true)
   local r = rifleAbi(p, false); log("ружьё сарая: %s — снова ходит (запрет снят): %s", p == S.mono and "Моно" or "Шестая", tostring(r))
   heroClipStop(p)
 end
@@ -24669,8 +24694,15 @@ function rifleAbi(p, on)
   return res
 end
 -- v0.9.119: держащего не толкают (пользователь: «Шестая успешно толкала Моно, когда он держал ружьё») — его отталкивание героев выкл
-function rifleRepulsion(p, on) pcall(function() local rc = p:GetComponentByClass(StaticFindObject("/Script/Helios.CharacterRepulsionComponent")); if valid(rc) then rc:SetEnabled(on) end end) end
-function rifleLock(p) rifleRepulsion(p, false); local r = rifleAbi(p, true); log("ружьё сарая: %s — стоит на месте (запрет умений): %s", p == S.mono and "Моно" or "Шестая", tostring(r)) end
+function rifleRepulsion(p, on)
+  local ok, err = pcall(function()
+    local rc = p:GetComponentByClass(StaticFindObject("/Script/Helios.CharacterRepulsionComponent"))
+    if not valid(rc) then error("нет компонента") end
+    rc:SetEnabled(on)
+  end)
+  if not ok then log("ружьё сарая: отталкивание %s у %s — не вышло: %s", on and "вкл" or "выкл", p == S.mono and "Моно" or "Шестой", tostring(err)) end
+end
+function rifleLock(p) rifleRepulsion(S.mono, false); rifleRepulsion(S.six, false); local r = rifleAbi(p, true); log("ружьё сарая: %s — стоит на месте (запрет умений): %s", p == S.mono and "Моно" or "Шестая", tostring(r)) end
 function rifleReset(why)
   if valid(RIFLEP.holder) then rifleBodyBack(RIFLEP.holder) end
   if RIFLEP.st then log("ружьё сарая: сброс (%s)", why) end
@@ -24693,14 +24725,23 @@ end
 -- положить: тело и ружьё назад с текущих мест. Ружьё, доиграв подъём, стоит (одиночный клип не играет) — SetPlayRate(-1) его
 -- не двигает; Play(false) запускает с текущего места (пользователь: «Шестая иногда кладёт ружьё без ружья»)
 function riflePutDown(lvl, rifle, h, why)
-  local pos = heroClipPos(h)
-  if RIFLEP.st == "hold" or pos < 0 then pos = RIFLE_PICK_END end
-  local okH = rifleClip(h, "ANIM_Six_HunterShedPickUpRifle", false, pos, -1.0)
-  local okR = "не брал"
-  if RIFLEP.rif then okR = tostring(pcall(function() local m = rifle.SkeletalMeshComponent; m:SetPlayRate(-1.0); m:Play(false) end)) end
+  local pos, okH = heroClipPos(h), true
+  local hc = HCLIP[addrOf(h)]
+  if hc and hc.n == "ANIM_Six_HunterShedPickUpRifle" and not hc.target then
+    heroClipRate(h, -1.0)                                   -- ещё в подъёме — тот же клип назад с текущего места
+  else
+    pos = RIFLE_PICK_END
+    okH = rifleClip(h, "ANIM_Six_HunterShedPickUpRifle", false, pos, -1.0)   -- держал — подъём с конца, назад
+  end
   pcall(function() lvl.CurrentSixAction = FName("None") end)
-  RIFLEP.st, RIFLEP.t0 = "put", nil
-  log("ружьё сарая: %s %s — кладёт ружьё (назад с %.2f с: тело %s, ружьё %s)", RIFLEP.hname, why, pos, tostring(okH), tostring(okR))
+  RIFLEP.st, RIFLEP.t0, RIFLEP.rifBack = "put", nil, nil
+  log("ружьё сарая: %s %s — кладёт ружьё (назад с %.2f с: тело %s)", RIFLEP.hname, why, pos, tostring(okH))
+end
+-- ружьё по времени клипа героя: клип ружья начинается на 3.8 с клипа героя
+function rifleSyncRifle(rifle, h, rate)
+  local pos = heroClipPos(h) - RIFLE_RIF_AT
+  if pos < 0 then pos = 0 end
+  return pcall(function() local m = rifle.SkeletalMeshComponent; m:SetPosition(pos, false); m:SetPlayRate(rate); m:Play(false) end)
 end
 function rifleTick()
   if not S.coop then return end
@@ -24734,6 +24775,7 @@ function rifleTick()
   local function act(p) for _, x in ipairs(heroes) do if x.p == p then return x.a end end return false end
   local ds = nil; pcall(function() ds = door.ANIM_BP["Door State"] end)
   local h = RIFLEP.holder
+  if valid(h) then pcall(heroClipTick, h, now) end
   -- 1) подъём: ружьё упало, герой-игрок жмёт действие у места подъёма
   if not RIFLEP.st then
     if not ready or killed then return end
@@ -24771,12 +24813,14 @@ function rifleTick()
       riflePutDown(lvl, rifle, h, RIFLEP.rif and "отпустил действие во время подъёма" or "отпустил действие, ещё не взяв ружьё")
       return
     end
-    if not RIFLEP.rif and now - RIFLEP.t0 >= RIFLE_RIF_AT - RIFLE_START then
+    if heroClipBusy(h) then return end                        -- ещё проматывается к «у ружья»
+    if not RIFLEP.rif and heroClipPos(h) >= RIFLE_RIF_AT then
       RIFLEP.rif = true
       local ok, err = pcall(function() rifle:PlayPickupAnimation() end)
-      log("ружьё сарая: ружьё в руки (PlayPickupAnimation): %s%s", tostring(ok), ok and "" or (" " .. tostring(err)))
+      local okS = rifleSyncRifle(rifle, h, 1.0)
+      log("ружьё сарая: ружьё в руки (PlayPickupAnimation %s, по клипу героя %.2f с: %s)", tostring(ok), heroClipPos(h), tostring(okS))
     end
-    if now - RIFLEP.t0 >= RIFLE_PICK_END - RIFLE_START then
+    if heroClipPos(h) >= RIFLE_PICK_END then
       local ok = rifleClip(h, "ANIM_Six_HunterShedHoldRifleAlone", true)
       if h == S.mono then pcall(function() rifle:DisableInput(S.pc1) end) end
       RIFLEP.st = "hold"
@@ -24814,7 +24858,9 @@ function rifleTick()
     -- тело назад до 3.3 с клипа (там герой у ружья, ещё не взял) — дальше обычная анимация
     RIFLEP.t0 = RIFLEP.t0 or now
     local pos = heroClipPos(h)
-    if (pos >= 0 and pos <= RIFLE_START + 0.05) or now - RIFLEP.t0 > 5 then
+    -- ружьё назад вместе с телом, когда тело уже идёт назад (после перемотки)
+    if RIFLEP.rif and not RIFLEP.rifBack and not heroClipBusy(h) then RIFLEP.rifBack = true; rifleSyncRifle(rifle, h, -1.0) end
+    if (pos >= 0 and pos <= RIFLE_START + 0.05) or now - RIFLEP.t0 > 8 then
       rifleBodyBack(h)
       log("ружьё сарая: %s положил ружьё — снова на полу", tostring(RIFLEP.hname))
       RIFLEP.st, RIFLEP.holder, RIFLEP.hname, RIFLEP.allowed = nil, nil, nil, nil

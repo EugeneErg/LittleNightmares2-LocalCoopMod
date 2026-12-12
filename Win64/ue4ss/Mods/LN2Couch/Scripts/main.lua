@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.157"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.158"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10640,7 +10640,33 @@ end
 -- часть p2Actions старого режима (Шестая-кукла ИИ); с режимом «Шестая — игрок» (SIX_PLAYER) он не зовётся, и перехваты
 -- не ставились. Теперь: на уровне лестницы раз в 3 с levelHitInfo — он ставит перехваты зоны и тика сценария
 function stairwellKickTick()
-  if not S.coop or S.frames % 90 ~= 45 then return end
+  if not S.coop then return end
+  -- запасной путь, если перехват тика сценария не срабатывает: каждый такт мода, пока FeetUp поставили мы, — упор Шестой
+  -- (mIsBlockHit) при скорости верёвки за последние 0.5 с выше порога → PlayerHitsBox с порогом 0 на время вызова (сам
+  -- сценарий сверяет скорость в момент вызова, а к такту мода удар её уже погасил — опыт v1.94)
+  if LFLAG.set.FeetUp and valid(LFLAG.sc) and valid(S.six) then
+    local sc = LFLAG.sc
+    local sp = 0
+    pcall(function()
+      local v = sc.PP_SwingableTemplate_BoxPushSwing_ExecuteUbergraph_LVL_2_040_AbandonedStairwell_RefProperty.mHangableMesh:GetPhysicsLinearVelocity(FName("None"))
+      sp = math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z)
+    end)
+    LFLAG.spd = LFLAG.spd or {}
+    table.insert(LFLAG.spd, { f = S.frames, v = sp }); while #LFLAG.spd > 0 and S.frames - LFLAG.spd[1].f > 15 do table.remove(LFLAG.spd, 1) end
+    local mx = 0; for _, x in ipairs(LFLAG.spd) do if x.v > mx then mx = x.v end end
+    if not LFLAG.hookFired then
+      local hit = false; pcall(function() hit = S.six.Mesh:GetAnimInstance().mCurrentHangData.mIsBlockHit == true end)
+      local thr = 0; pcall(function() thr = sc.MinSpeedToPushTV or 0 end)
+      if hit and mx > thr then
+        pcall(function() sc.FeetUp = false end); LFLAG.set.FeetUp = nil
+        pcall(function() sc.MinSpeedToPushTV = 0 end)
+        local okc, ec = pcall(function() sc:PlayerHitsBox() end)
+        pcall(function() sc.MinSpeedToPushTV = thr end)
+        log("сценарий: Шестая упёрлась на верёвке (такт мода; скорость верёвки до %.0f, порог %.0f) — PlayerHitsBox %s", mx, thr, okc and "вызван" or tostring(ec))
+      end
+    end
+  end
+  if S.frames % 90 ~= 45 then return end
   if LFLAG.tickHooked and LFLAG.hooked.OnBeginOverlap and LFLAG.hooked.OnEndOverlap then return end
   local sc = nil; pcall(function() sc = FindFirstOf("LVL_2_040_AbandonedStairwell_C") end)
   if not valid(sc) then return end
@@ -10652,7 +10678,10 @@ function levelTickHook()
   LFLAG.tickHooked = true
   local ok, e = pcall(function()
     RegisterHook("/Script/Helios.OverseerBlueprintLibrary:GetHeliosPlayerPawn", function()
-      if LFLAG.set.FeetUp then pcall(lflagTick) end
+      if LFLAG.set.FeetUp then
+        if not LFLAG.hookFired then LFLAG.hookFired = true; log("сценарий: тик сценария лестницы зовёт GetHeliosPlayerPawn — проверка упора Шестой идёт из него") end
+        pcall(lflagTick)
+      end
     end)
   end)
   log("сценарий: проверка упора из тика сценария (GetHeliosPlayerPawn) — %s", ok and "есть" or tostring(e))
@@ -17536,6 +17565,9 @@ function zoneLogHook()
         if not valid(other) then pcall(function() other = a1:get() end) end
         local who = (valid(other) and addrOf(other) == addrOf(S.six)) and "Шестая" or ((valid(other) and addrOf(other) == addrOf(S.mono)) and "Моно" or nil)
         if not who then return end
+        -- v0.9.158: флаги сценариев от зон (FeetUp лестницы) — отсюда. Второй перехват той же функции (levelFlagsHook) в
+        -- журналах v0.9.156–157 стоял («есть»), но ни разу не сработал: похоже, UE4SS вызывает только первый перехват
+        if who == "Шестая" then pcall(lflagOn, vol, S.six, fn == "OnBeginOverlap") end
         -- v7.40: СЦЕНАРИЙ ЗОНЫ, СРАБОТАВШЕЙ ИЗ-ЗА ШЕСТОЙ, НА «КТО ИГРОК» ПОЛУЧАЕТ ШЕСТУЮ (как v5.77 для клона, тот же
         -- механизм привязки SCN.pin). Журнал v7.39: Шестая вошла в PawnTriggerVolume_MonoFalls (гостиная) — сценарий
         -- уронил Моно, который был далеко: зона видит Шестую (v7.35), а действие сценарий делает над «игроком» = Моно

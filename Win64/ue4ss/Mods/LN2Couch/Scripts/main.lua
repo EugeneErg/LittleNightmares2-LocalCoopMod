@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.135"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.136"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24441,15 +24441,18 @@ function doorLatchHero(lvl, who, r, t)
     local T = { X = spL.X + (-110) * c - (-377) * s0, Y = spL.Y + (-110) * s0 + (-377) * c }
     local hl0 = p:K2_GetActorLocation()
     local dT = math.sqrt((hl0.X - T.X) ^ 2 + (hl0.Y - T.Y) ^ 2)
+    -- v0.9.136: переход — всегда (и на месте): игра сама плавно поворачивает героя (пользователь: «поворачивался к щеколде
+    -- не плавно, а мгновенно»). Клип — только когда переход кончился: не раньше 0.35 с, у места и повёрнут (или 1.5 с).
+    -- Журнал v0.9.135 19:01:24: клип начат через 0.13 с после перехода — подмена не началась вовсе (Моно «в середине комнаты»)
+    local hy = yaw; pcall(function() hy = p:K2_GetActorRotation().Yaw end)
+    local dy = math.abs(((hy - yaw) + 180) % 360 - 180)
     if DLH.go ~= p then
       DLH.go, DLH.goAt = p, now
-      if dT > 15 then
-        local okT = rifleTransition(lvl, p, T, { X = math.cos(math.rad(yaw)), Y = math.sin(math.rad(yaw)) }, false)
-        log("дверь сарая: %s подходит к щеколде (%.0f см): %s", who, dT, tostring(okT))
-        pcall(function() local nr = SHEDNEAR[addrOf(p)]; if nr then log("дверь сарая: до ручки щеколды %.0f см, до ружья %.0f см", nr.dl, nr.dr) end end)
-        return
-      end
-    elseif dT > 12 and now - DLH.goAt < 1.5 then
+      local okT = rifleTransition(lvl, p, T, { X = math.cos(math.rad(yaw)), Y = math.sin(math.rad(yaw)) }, false)
+      log("дверь сарая: %s подходит к щеколде (%.0f см, поворот %.0f°): %s", who, dT, dy, tostring(okT))
+      pcall(function() local nr = SHEDNEAR[addrOf(p)]; if nr then log("дверь сарая: до ручки щеколды %.0f см, до ружья %.0f см", nr.dl, nr.dr) end end)
+      return
+    elseif now - DLH.goAt < 0.35 or ((dT > 12 or dy > 12) and now - DLH.goAt < 1.5) then
       return
     end
     pcall(function() p.mFlowControlComponent:ReleaseGrab() end)
@@ -24473,7 +24476,15 @@ function doorLatchHero(lvl, who, r, t)
   pcall(heroClipTick, p, rifleNow(lvl))
   pcall(heroHoldYaw, p, DLH.yaw)
   DLH.pn = (DLH.pn or 0) + 1
-  if DLH.pn == 6 or DLH.pn == 30 then local ok, r0 = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor"); log("дверь сарая: проверка клипа щеколды (такт %d): %s", DLH.pn, tostring(r0)) end
+  if DLH.pn == 4 or DLH.pn == 30 then
+    local ok, r0, act = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor")
+    log("дверь сарая: проверка клипа щеколды (такт %d): %s", DLH.pn, tostring(r0))
+    -- подмена не началась — запускаем заново (одна попытка на такте 4)
+    if ok and not act and DLH.pn == 4 then
+      local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, 0.05), r, 0.0, 0.0)
+      log("дверь сарая: клип щеколды не начался — запускаю заново с %.2f с: %s", t, tostring(okA))
+    end
+  end
   if heroClipBusy(p) then return end
   -- скорость — как у двери, плюс подтяжка к времени клипа двери (расхождение за ~0.5 с)
   local pos = heroClipPos(p)
@@ -24765,7 +24776,7 @@ function heroClipProbe(p, n)
   local a = rifleAnim(n); local aA = a and addrOf(a)
   local base, list = heroOvrNodes(p)
   if not (aA and base) then return "нет данных" end
-  local res = {}
+  local res, active = {}, false
   for i0 = 1, #list, 60 do
     local req = {}
     for i = i0, math.min(#list, i0 + 59) do req[#req + 1] = { base + list[i] + 0x140, 16 } end
@@ -24775,13 +24786,14 @@ function heroClipProbe(p, n)
         local e = (peekRun({ { PK_u64(h, 0), 0x60 } }) or {})[1]
         if e and e ~= "ERR" and PK_u64(e, 0) == aA then
           local hd = (peekRun({ { base + list[i0 + j - 1] + 0x10, 0x10 } }) or {})[1]
+          if PK_f32(e, 0x50) >= 0 then active = true end
           res[#res + 1] = string.format("узел +0x%X: время %.2f (пред %.2f), вес %.2f", list[i0 + j - 1], PK_f32(e, 0x54), PK_f32(e, 0x50), hd and hd ~= "ERR" and PK_f32(hd, 0xC) or -1)
         end
       end
     end
   end
   local sc = -1; pcall(function() sc = p.Mesh.GlobalAnimRateScale end)
-  return (#res > 0 and table.concat(res, "; ") or "клипа нет ни в одном узле") .. string.format(" | скорость меша %.2f", sc)
+  return (#res > 0 and table.concat(res, "; ") or "клипа нет ни в одном узле") .. string.format(" | скорость меша %.2f", sc), active
 end
 function heroStartBack(h)
   if h and h.restore then pokeRun(h.restore); h.restore = nil end

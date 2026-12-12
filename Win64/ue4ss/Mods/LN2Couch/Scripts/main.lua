@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.190"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.191"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11019,22 +11019,23 @@ function castLock(on)
       -- само. Блок как в игре: приказ сценария «жди без конца» (AIWaitOrder_Infinite) мозгу его контроллера
       -- v0.9.190: AIWaitOrder_Infinite Моно не держал (журнал 02:41:53: сдвинулся 45 см). Блок — движение тела выключено
       -- (CharacterMovement:DisableMovement, режим None); снятие — режим «ходьба», если шкаф не забрал Моно в свой режим
-      local ok, e = pcall(function() S.mono.CharacterMovement:DisableMovement() end)
-      CASTLOCK.dm = ok
+      -- v0.9.191: DisableMovement тоже не держит (журнал 02:49:35: через 0.3 с Моно сдвинулся на 38 см, режим снова 1).
+      -- Блок — ввод контроллера Моно выключен целиком (DisableInput): стик до игры не доходит. Снятие — EnableInput
+      local ok, e = pcall(function() S.pc1:DisableInput(S.pc1) end)
+      CASTLOCK.di = ok and S.pc1 or nil
       pcall(function() local m = S.mono:K2_GetActorLocation(); CASTLOCK.mx, CASTLOCK.my = m.X, m.Y end)
-      log("постановка: Моно заблокирован (движение тела выключено: %s), Шестая ведётся", ok and "ok" or tostring(e))
+      log("постановка: Моно заблокирован (ввод контроллера выключен: %s), Шестая ведётся", ok and "ok" or tostring(e))
     end
     CASTLOCK.seen = S.frames
-    pcall(function() S.pc1:SetIgnoreMoveInput(true) end)
-    if SIXP and SIXP.on then pcall(function() S.pc2:SetIgnoreMoveInput(true) end) end
     return
   end
   if not CASTLOCK then return end
   local L = CASTLOCK
   CASTLOCK = nil
-  if L.dm then pcall(function() local cm = S.mono.CharacterMovement; if cm.MovementMode == 0 then cm:SetMovementMode(1, 0) end end) end
+  if L.di then pcall(function() L.di:EnableInput(L.di) end); pcall(function() if valid(S.pc1) then S.pc1:EnableInput(S.pc1) end end) end
   pcall(function() S.pc1:ResetIgnoreMoveInput() end)
   pcall(function() S.pc2:ResetIgnoreMoveInput() end)
+  if SIXP and SIXP.castHold then SIXP.resetting = nil; SIXP.castHold = nil end
   log("постановка: блок снят — герои снова у игроков")
 end
 function castLockTick()
@@ -11108,7 +11109,7 @@ function castWalkEnd(why)
   local c = CASTWALK
   if not c then return end
   CASTWALK = nil
-  if SIXP.resetting and SIXP.castHold then SIXP.resetting = nil; SIXP.castHold = nil end
+  if SIXP.resetting and SIXP.castHold and not CASTLOCK then SIXP.resetting = nil; SIXP.castHold = nil end   -- v0.9.191: в сцене Шестая у ИИ до снятия блока
   pcall(function() if c.ai and valid(c.ai) then c.ai.mNavigator:Stop(true) end end)
   if c.r and ORL.cur == c.r then pcall(orlEnd, c.r, "постановка: %s", why) end
   log("постановка: %s — %s", tostring(c.name), why)
@@ -11183,11 +11184,13 @@ function castWalkTick()
     if d <= near or (c.mode == "order" and S.frames - c.walkAt > 30 and c.lastD and math.abs(c.lastD - d) < 1 and d < 120) or S.frames - c.walkAt > 300 then
       pcall(function() c.ai.mNavigator:Stop(true) end)
       if c.mode == "order" then pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(six) end) end
-      SIXP.resetting = nil; SIXP.castHold = nil
-      c.st = "back"; c.backAt = S.frames
+      -- v0.9.191: Шестая остаётся у ИИ до конца сцены (как в игре): действие точки и последние сантиметры до неё играет
+      -- мозг её ИИ. У игрока 2 с выключенным стиком мозг не делал шагов (журнал 02:49:40–48: 20 см до точки — 7 с, анимация
+      -- опоздала к роликe детей). Игроку 2 Шестая вернётся, когда блок снимется (конец сцены)
+      c.st = "play"
       CASTARRIVED = S.frames + 900
       c.reovAt = S.frames + 10
-      log("постановка: %s — %s (%.0f см, %s), Шестая снова игроку 2 (стик заблокирован)", c.name, d <= 120 and "дошла" or "10 с не дошла", d, c.mode or "?")
+      log("постановка: %s — %s (%.0f см, %s), Шестая остаётся у ИИ — действие точки играет её ИИ", c.name, d <= 120 and "дошла" or "10 с не дошла", d, c.mode or "?")
     end
     return
   end
@@ -11200,7 +11203,7 @@ function castWalkTick()
     local rs = nil; pcall(function() rs = orlNative(string.format("status %X 0", c.oa)) end)
     local rq = nil; pcall(function() rq = orlNative(string.format("queue %X %X", addrOf(six), c.oa)) end)
     if valid(c.holder) then pcall(function() c.holder.mOrder = c.o end) end
-    log("постановка: %s — у точки: приказ заново мозгу контроллера игрока 2 (%s; %s) — действие точки", c.name, tostring(rs), tostring(rq))
+    log("постановка: %s — у точки: приказ заново мозгу %s (%s; %s) — действие точки", c.name, SIXP.on and "контроллера игрока 2" or "ИИ Шестой", tostring(rs), tostring(rq))
     return
   end
   if c.st == "play" then

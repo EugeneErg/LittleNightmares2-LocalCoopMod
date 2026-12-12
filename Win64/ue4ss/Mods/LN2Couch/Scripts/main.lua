@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.159"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.160"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -25896,6 +25896,8 @@ function abiHook()
         local r = (n > 0) and peekRun({ { arr + (n - 1) * 0x90, 0x28 } }) or { "-" }
         local cr = "?"; pcall(function() cr = tostring(fc:IsLocomotionAbilityActive(2)) end)
         ABI.k = (ABI.k or 0) + 1
+        -- v0.9.160: чей запрет — по ключу записи (+0x88, адрес исходных данных у вызвавшего)
+        pcall(function() if n > 0 then local key = PK_u64(peekRun({ { arr + (n - 1) * 0x90 + 0x88, 8 } })[1], 0); ABI.own = ABI.own or {}; ABI.own[key] = { c = caller:GetAddress(), n = caller:GetFName():ToString() } end end)
         if ABI.k <= 60 then log("умения Шестой: %s от %s (%s) — записей %d, последняя %s; присед %s, ведёт %s", fnName, caller:GetFName():ToString(), caller:GetClass():GetFName():ToString(), n, tostring(r[1]), cr, SIXP.on and "игрок 2" or "ИИ") end
       end)
       if not (SIXP and SIXP.on) then return end
@@ -25929,7 +25931,47 @@ function abiHook()
   -- снимать — ПОСЛЕ того, как игра наложила (второй обработчик RegisterHook — «после вызова»)
   local ok1, e1 = pcall(RegisterHook, "/Script/Helios.FlowControlComponent:ApplyAbilitySetOverride", function() end, function(ctx, d, c) onApply("ApplyAbilitySetOverride", ctx, d, c) end)
   local ok2, e2 = pcall(RegisterHook, "/Script/Helios.FlowControlComponent:ApplyTimedAbilitySetOverride", function() end, function(ctx, d, t, c) onApply("ApplyTimedAbilitySetOverride", ctx, d, c) end)
-  pcall(RegisterHook, "/Script/Helios.FlowControlComponent:RemoveAbilitySetOverride", function() end, function(ctx, d, c)
+  -- v0.9.160: ЗАПРЕТ, СНЯТЫЙ «НЕ С ТОГО ГЕРОЯ». Журнал 22:49:57–22:51:38: BP_TVEvents_Hallway накладывает запреты на
+  -- GetHeliosPlayerPawn (по «кто игрок» — Шестая, она у телевизора) и снимает тоже у GetHeliosPlayerPawn, но к концу сцены
+  -- «игрок» уже Моно: одно снятие ушло Моно (у него записей нет), у Шестой остался запрет хватов (mGrabs[0], [5] = 2) —
+  -- «у Шестой сломалось опускание и кидание вещей» (опыт pkp1/abl1: умения подбора 0–6 false). Теперь: вызвавший снимает
+  -- у героя, у которого число записей не изменилось (мимо), — его записи у Шестой снимаются (ln2_abirm, ключ записи)
+  pcall(RegisterHook, "/Script/Helios.FlowControlComponent:RemoveAbilitySetOverride", function(ctx, d, c)
+    pcall(function()
+      local fc = ctx:get()
+      ABI.pre = { a = addrOf(fc), n = PK_i32(peekRun({ { fc:GetAddress() + 0x638, 4 } })[1], 0) }
+    end)
+  end, function(ctx, d, c)
+    pcall(function()
+      if not (SIX_PLAYER and valid(S.six) and valid(S.mono)) then return end
+      local fc = ctx:get()
+      local caller = c:get()
+      if not valid(caller) then return end
+      local n1 = PK_i32(peekRun({ { fc:GetAddress() + 0x638, 4 } })[1], 0)
+      local miss = ABI.pre and ABI.pre.a == addrOf(fc) and ABI.pre.n == n1
+      if miss and addrOf(fc:GetOwner()) == addrOf(S.mono) and ABI.own then
+        local fs = S.six.mFlowControlComponent
+        local b = fs:GetAddress()
+        local q = peekRun({ { b + 0x630, 8 }, { b + 0x638, 4 } })
+        local heap = PK_u64(q[1], 0); local n = PK_i32(q[2], 0)
+        local arr = (heap ~= 0) and heap or (b + 0x3F0)
+        for i = n - 1, 0, -1 do
+          local key = PK_u64(peekRun({ { arr + i * 0x90 + 0x88, 8 } })[1], 0)
+          local o = ABI.own[key]
+          if o and o.c == caller:GetAddress() then
+            local res = "?"
+            pcall(function()
+              if not ABI.fn then ABI.fn = package.loadlib(NATIVE_DLL, "ln2_abirm") end
+              local f = io.open(DIR .. "native/abi_req.txt", "w"); f:write(string.format("%X %X %X\n", b, key, caller:GetAddress())); f:close()
+              ABI.fn()
+              local of = io.open(DIR .. "native/abi_out.txt", "r"); res = (of:read("*l") or "?"); of:close()
+            end)
+            ABI.own[key] = nil
+            log("умения Шестой: %s снял запрет у Моно (у него такого нет) — снимаю его запрет у Шестой: %s", o.n, res)
+          end
+        end
+      end
+    end)
     pcall(function()
       if not (SIX_PLAYER and valid(S.six)) then return end
       local fc = ctx:get()

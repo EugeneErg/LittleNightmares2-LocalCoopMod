@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.109"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.110"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21462,7 +21462,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -24341,6 +24341,103 @@ function duoRestore(why)
     if valid(h.o) then pcall(function() h.o.mPawnFilter.mPawnFilter = v end); n = n + 1 end; DUOG.held[a] = nil
   end
   if n > 0 then log("сцена для двоих: фильтры зон как были (%d) — %s", n, why) end
+end
+-- v0.9.110: ДВЕРЬ САРАЯ ЗАКРЫВАЮТ ТОЛЧКОМ. Пользователь: «дверь чтоб закрывали толкая, а не анимацией»; «отпустил — стоит».
+-- Дверь BP_WoodDoorDestruct — не физическая: клип ANIM_WoodDoorDestruct_ClosingDoor (с защёлкой в конце) запускает событие
+-- уровня StartClosingDoor (шаг CloseDoor умной точки SixShed). Опыт door13/14: SKM_WoodDoorDestruct.GlobalAnimRateScale = 0
+-- замораживает клип, 1 — продолжает с того же места. Здесь: герой-игрок (Моно или Шестая у игрока) упирается в открытую
+-- дверь со стороны сарая (сторона точки SixShed) и жмёт в сторону закрытия → мод один раз зовёт игровое StartClosingDoor
+-- (сценарий тот же, что у ИИ), дальше дверь идёт, только пока её толкают; встала совсем (дошла) — скорость 1, защёлка
+-- доигрывает сама. Шаг ИИ-Шестой CloseDoor при этом пропускаем (SkipCurrentAction) — дверь уже закрывает игрок.
+DOORP = DOORP or {}
+function doorV2n(x, y) local l = math.sqrt(x * x + y * y); if l < 1e-4 then return 0, 0, 0 end; return x / l, y / l, l end
+function shedDoorTick()
+  if not S.coop then return end
+  local lvl, door = DOORP.lvl, DOORP.door
+  if not (valid(lvl) and valid(door)) then
+    if S.frames % 30 ~= 11 then return end
+    lvl, door = nil, nil
+    pcall(function() local l = FindFirstOf("LVL_GC_570_ToolShed_C"); if valid(l) then lvl = l end end)
+    if not lvl then if DOORP.door then DOORP.door = nil; DOORP.lvl = nil; DOORP.st = nil end; return end
+    pcall(function() local d = FindFirstOf("BP_WoodDoorDestruct_C"); if valid(d) then door = d end end)
+    if not door then return end
+    DOORP.lvl, DOORP.door, DOORP.st, DOORP.sp = lvl, door, nil, nil
+    pcall(function()
+      for _, a in ipairs(FindAllOf("SmartPointActor") or {}) do
+        if valid(a) and a:GetFName():ToString():find("SixShed") then DOORP.sp = a end
+      end
+    end)
+    log("дверь сарая: на месте, точка Шестой %s", DOORP.sp and "есть" or "нет")
+  end
+  local m = door.SKM_WoodDoorDestruct
+  local ab = door.ANIM_BP
+  if not (valid(m) and valid(ab)) then return end
+  local ds = ab["Door State"]
+  local function rate(r) if DOORP.rate ~= r then pcall(function() m.GlobalAnimRateScale = r end); DOORP.rate = r end end
+  -- дверь снова открыта (смерть, перезапуск точки) — всё сначала
+  if DOORP.st and (ds == 1 or ds == 5 or ds == 0) then
+    rate(1.0); log("дверь сарая: снова открыта (состояние %s) — жду толчка заново", tostring(ds)); DOORP.st = nil
+  end
+  local h = m:GetSocketLocation(FName("door_root_jt"))
+  local e = m:GetSocketLocation(FName("door_handle_jt"))
+  local ux, uy, w = doorV2n(e.X - h.X, e.Y - h.Y)
+  if w < 50 then return end
+  -- направление закрытия: поперёк двери, ОТ стороны сарая (там точка SixShed)
+  local mx, my = -uy, ux
+  if valid(DOORP.sp) then
+    local s = DOORP.sp:K2_GetActorLocation()
+    if (s.X - h.X) * mx + (s.Y - h.Y) * my > 0 then mx, my = -mx, -my end
+  end
+  -- кто толкает: герой-игрок за дверью (со стороны сарая), у полотна, жмёт в сторону закрытия
+  local who = nil
+  local function pushing(p, name)
+    if not valid(p) then return end
+    local c = p.Controller
+    if not (valid(c) and cname(c):find("PlayerPawnController")) then return end
+    local l = p:K2_GetActorLocation()
+    local rx, ry = l.X - h.X, l.Y - h.Y
+    local t = rx * ux + ry * uy
+    local d = -(rx * mx + ry * my)
+    if t < 20 or t > w + 30 or d < -5 or d > 75 then return end
+    local iv = p:GetLastMovementInputVector()
+    local ix, iy, il = doorV2n(iv.X, iv.Y)
+    if il < 0.3 or ix * mx + iy * my < 0.5 then return end
+    who = who or name
+  end
+  pcall(pushing, S.mono, "Моно")
+  pcall(pushing, S.six, "Шестая")
+  if not DOORP.st then
+    if who and (ds == 1 or ds == 5 or ds == 0) then
+      local act = "?"; pcall(function() act = lvl.CurrentSixAction:ToString() end)
+      local ok, err = pcall(function() lvl:StartClosingDoor() end)
+      DOORP.st, DOORP.moved, DOORP.still, DOORP.last = "push", 0, 0, { X = e.X, Y = e.Y }
+      rate(1.0)
+      log("дверь сарая: %s толкает — закрытие начато (%s%s), шаг Шестой %s", who, tostring(ok), ok and "" or (" " .. tostring(err)), act)
+    end
+    return
+  end
+  if DOORP.st == "push" then
+    rate(who and 1.0 or 0.0)
+    if who ~= DOORP.who then log("дверь сарая: %s", who and (who .. " толкает") or "отпустили — стоит"); DOORP.who = who end
+    local dx, dy = e.X - DOORP.last.X, e.Y - DOORP.last.Y
+    local step = math.sqrt(dx * dx + dy * dy)
+    DOORP.last = { X = e.X, Y = e.Y }
+    DOORP.moved = DOORP.moved + step
+    if who and step < 0.2 and DOORP.moved > 100 then DOORP.still = DOORP.still + 1 else DOORP.still = 0 end
+    if DOORP.still >= 15 then
+      rate(1.0); DOORP.st = "done"; DOORP.who = nil
+      log("дверь сарая: закрыта (пройдено %.0f см) — защёлка доигрывает", DOORP.moved)
+    end
+  end
+  -- ИИ-Шестая дошла до шага «закрыть дверь», а её закрывает игрок — шаг пропускаем
+  if DOORP.st and valid(DOORP.sp) and valid(S.six) then
+    local act = nil; pcall(function() act = lvl.CurrentSixAction:ToString() end)
+    if act == "CloseDoor" and DOORP.skipped ~= addrOf(S.six) then
+      local ok, err = pcall(function() DOORP.sp.mSmartPointComponent:SkipCurrentAction(S.six) end)
+      DOORP.skipped = addrOf(S.six)
+      log("дверь сарая: шаг Шестой CloseDoor пропущен (дверь закрывает игрок): %s %s", tostring(ok), ok and "" or tostring(err))
+    end
+  end
 end
 function duoGateTick()
   if S.frames % 10 ~= 1 then return end

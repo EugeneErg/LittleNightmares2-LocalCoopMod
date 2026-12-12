@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.149"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.150"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24498,7 +24498,7 @@ function doorLatchHeroEnd(why)
     DLH.yawMax = nil
   end
   DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go, DLH.pn, DLH.S, DLH.node, DLH.stickLogged = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
-  DLH.pl, DLH.py, DLH.stab, DLH.wMax, DLH.re = nil, nil, nil, nil, nil
+  DLH.pl, DLH.py, DLH.stab, DLH.wMax, DLH.re, DLH.full = nil, nil, nil, nil, nil, nil
 end
 function doorLatchHero(lvl, who, r, t)
   local p = (who == "Моно" and S.mono) or (who == "Шестая" and S.six) or nil
@@ -24569,6 +24569,10 @@ function doorLatchHero(lvl, who, r, t)
     -- пролетало бы от сдвинутого места к своему: «телепортирует в середину комнаты», v0.9.130–132)
     pcall(function() local _, _, key = heroOvrNodes(p); if key and HNODEACT[key] then DLH.node = HNODEACT[key]; DLH.blendOld = latchBlendZero(p, DLH.node) or false end end)
     local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
+    -- v0.9.150: полный сдвиг — в том же такте, что и запуск (поза при смешивании 0 меняется в ближайшем кадре). По весу —
+    -- только после того, как вес хоть раз дошёл до 1: v0.9.143 ставил сдвиг по весу с такта, когда узел увидел вес, — такт
+    -- с позой клипа без сдвига, тело в 4 м («мигал в начале»)
+    if DLH.blendOld then latchShift(p, rel, DLH.S, 1.0); DLH.full = true end
     log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
     return
   end
@@ -24588,7 +24592,8 @@ function doorLatchHero(lvl, who, r, t)
     local w, rt = heroNodeState(p, DLH.node, "ANIM_Six_HunterShedCloseDoor")
     realT = rt
     if w then
-      latchShift(p, DLH.rel, DLH.S, w)
+      if DLH.full and w >= 0.99 then DLH.full = nil end
+      if not DLH.full then latchShift(p, DLH.rel, DLH.S, w) end
       if w > (DLH.wMax or 0) then DLH.wMax = w end
       -- подмену сняли (вес был > 0.5, стал < 0.05) — запускаем заново, не больше 3 раз
       if DLH.wMax > 0.5 and w < 0.05 and (DLH.re or 0) < 3 then
@@ -24870,7 +24875,11 @@ function heroOvrNodes(p)
       c:ForEachProperty(function(q)
         if q:GetClass():GetFName():ToString() == "StructProperty" then
           local sn = ""; pcall(function() sn = q:GetStruct():GetFName():ToString() end)
-          if sn == "AnimNode_HeliosOverride" then list[#list + 1] = q:GetOffset_Internal() end
+          if sn == "AnimNode_HeliosOverride" then
+            list[#list + 1] = q:GetOffset_Internal()
+            -- (журналы v0.9.143–148: подмену играет AnimGraphNode_HeliosOverride_2, у Моно +0x24F20) — узел известен с первой хватки
+            if q:GetFName():ToString() == "AnimGraphNode_HeliosOverride_2" and not HNODEACT[key] then HNODEACT[key] = q:GetOffset_Internal() end
+          end
         end
       end)
       local ok, sup = pcall(function() return c:GetSuperStruct() end)

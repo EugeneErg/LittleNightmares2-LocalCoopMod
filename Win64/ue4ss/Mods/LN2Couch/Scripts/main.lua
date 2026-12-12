@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.146"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.147"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24477,28 +24477,30 @@ function latchFadeTick(force)
     latchShift(f.p, f.rel, f.S, w)
   end
 end
+-- v0.9.147: ЩЕКОЛДА — СВОИМИ АНИМАЦИЯМИ РЫЧАГА МОНО (пользователь: «второй», свой захват). Клипы Шестой (CloseDoor,
+-- CloseDoorPlayerFirst) рисуют тело в 2–4 м от корня — сдвиг меша под них давал мигания и улёты (v0.9.130–145). Опыт lev1:
+-- ANIM_Player_LeverIdle / LeverLeft / LeverRight (1.57 с, петля) — тело у корня (±30 см). Герой подходит переходом игры к щеколде
+-- лицом к двери; держит действие — «держится за рычаг», стик гонит щеколду — «тянет» в ту сторону, куда она едет. Без сдвига меша
+-- и без подгонки времени клипа
+LATCH_D = 45          -- от основания щеколды внутрь сарая, см
+function latchAnimPlay(p, n)
+  local path = "/Game/Characters/Player/Animations/" .. n .. "." .. n
+  local a = StaticFindObject(path)
+  if not (a and a:IsValid()) then pcall(function() a = LoadAsset(path) end) end
+  if not (a and a:IsValid()) then return false end
+  return pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, true, 0, 0.2, 0.2) end)
+end
 function doorLatchHeroEnd(why)
   local h = DLH.h
   if valid(h) then
-    heroClipStop(h)
+    pcall(function() h.mAnimationOverrideComponent:StopAnimationSequenceOverride(false) end)
     if DLH.ign then pcall(function() if valid(DLH.ign) then DLH.ign:SetIgnoreMoveInput(false) end end); DLH.ign = nil end
-    -- (смешивание узла вернуть через несколько тактов: выход из подмены идёт в следующих кадрах и берёт время отсюда)
-    if DLH.blendOld then BLENDBACK = { v = DLH.blendOld, n = 0 } end
-    local zeroed = DLH.blendOld and true or false
-    DLH.blendOld = nil
-    if DLH.rel then
-      -- выход мгновенный (смешивание 0) — тело на место сразу, в том же такте; иначе — по весу
-      if zeroed then pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end)
-      elseif DLH.node and DLH.S then LFADE = { p = h, rel = DLH.rel, S = DLH.S, node = DLH.node, n = 0 }; latchFadeTick()
-      else pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end) end
-    end
     if not RIFLEP.st then pcall(rifleRepulsion, h, true) end
     pcall(rifleAbi, h, false)
-    log("дверь сарая: %s отпустил щеколду (%s) — тело как было; поворот между тактами до %.0f°", DLH.n or "?", why, DLH.yawMax or 0)
-    DLH.yawMax = nil
+    log("дверь сарая: %s отпустил щеколду (%s)", DLH.n or "?", why)
   end
-  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go, DLH.pn, DLH.S, DLH.node, DLH.stickLogged = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
-  DLH.pl, DLH.py, DLH.stab, DLH.wMax, DLH.re = nil, nil, nil, nil, nil
+  DLH.h, DLH.n, DLH.off, DLH.go, DLH.anim, DLH.yaw, DLH.stickLogged = nil, nil, nil, nil, nil, nil, nil
+  DLH.pl, DLH.py, DLH.stab = nil, nil, nil
 end
 function doorLatchHero(lvl, who, r, t)
   local p = (who == "Моно" and S.mono) or (who == "Шестая" and S.six) or nil
@@ -24509,114 +24511,53 @@ function doorLatchHero(lvl, who, r, t)
   end
   DLH.off = 0
   if not p then if DLH.go and not DLH.h then DLH.go, DLH.pl, DLH.stab = nil, nil, nil end; return end
-  local a = rifleAnim and rifleAnim("ANIM_Six_HunterShedCloseDoor")
-  if not a then return end
+  local g = DOORP.geo
+  if not g then return end
+  local yaw = math.deg(math.atan(g.my, g.mx))                 -- лицом к двери (наружу)
   if not DLH.h then
-    local sp = DOORP.sp
-    local spL, yaw = nil, 90
-    pcall(function() spL = sp.mSmartPointComponent:GetMoveToLocation() end)
-    pcall(function() yaw = sp:K2_GetActorRotation().Yaw end)
-    if not spL then return end
-    -- v0.9.131: сначала герой подходит туда, где клип Шестой рисует тело у щеколды (точка + (−110, −377) при взгляде 90°),
-    -- переходом игры (как к ружью), — тогда сдвиг тела почти ноль и нет скачка (пользователь: «стал телепортироваться»)
     local now = rifleNow(lvl)
-    local c, s0 = math.cos(math.rad(yaw - 90)), math.sin(math.rad(yaw - 90))
-    local T = { X = spL.X + (-110) * c - (-377) * s0, Y = spL.Y + (-110) * s0 + (-377) * c }
+    local T = { X = g.lb.X - g.mx * LATCH_D, Y = g.lb.Y - g.my * LATCH_D }
     local hl0 = p:K2_GetActorLocation()
     local dT = math.sqrt((hl0.X - T.X) ^ 2 + (hl0.Y - T.Y) ^ 2)
-    -- v0.9.136: переход — всегда (и на месте): игра сама плавно поворачивает героя (пользователь: «поворачивался к щеколде
-    -- не плавно, а мгновенно»). Клип — только когда переход кончился: не раньше 0.35 с, у места и повёрнут (или 1.5 с).
-    -- Журнал v0.9.135 19:01:24: клип начат через 0.13 с после перехода — подмена не началась вовсе (Моно «в середине комнаты»)
     local hy = yaw; pcall(function() hy = p:K2_GetActorRotation().Yaw end)
     local dy = math.abs(((hy - yaw) + 180) % 360 - 180)
     if DLH.go ~= p then
       DLH.go, DLH.goAt = p, now
-      local okT = rifleTransition(lvl, p, T, { X = math.cos(math.rad(yaw)), Y = math.sin(math.rad(yaw)) }, false)
+      local okT = rifleTransition(lvl, p, T, { X = g.mx, Y = g.my }, false)
       log("дверь сарая: %s подходит к щеколде (%.0f см, поворот %.0f°): %s", who, dT, dy, tostring(okT))
-      pcall(function() local nr = SHEDNEAR[addrOf(p)]; if nr then log("дверь сарая: до ручки щеколды %.0f см, до ружья %.0f см", nr.dl, nr.dr) end end)
       return
-    else
-      -- v0.9.141: ждать, пока переход действительно кончился — герой 2 такта подряд не двигается и не поворачивается.
-      -- Журнал v0.9.140 19:27:33: клип начат через 0.55 с после перехода с поворотом 111° — подмена вошла (вес 0.5), а к
-      -- такту 30 вес 0: переход, доиграв, снял её. Тело то в краю комнаты, то «спиной к щеколде»
-      local mv, yv = 99, 99
-      if DLH.pl then mv = math.sqrt((hl0.X - DLH.pl.X) ^ 2 + (hl0.Y - DLH.pl.Y) ^ 2); yv = math.abs(((hy - DLH.py) + 180) % 360 - 180) end
-      DLH.pl, DLH.py = { X = hl0.X, Y = hl0.Y }, hy
-      if mv < 1.5 and yv < 1.5 then DLH.stab = (DLH.stab or 0) + 1 else DLH.stab = 0 end
-      local inT = heroInTransition(p)
-      local ready
-      if inT ~= nil then ready = not inT else ready = now - DLH.goAt >= 0.35 and dT <= 12 and dy <= 12 and DLH.stab >= 2 end
-      if not ready and now - DLH.goAt < 2.5 then return end
-      log("дверь сарая: переход к щеколде кончился через %.2f с (%s)", now - DLH.goAt, inT == nil and "по неподвижности" or (inT and "не дождался" or "сигнал игры"))
     end
+    -- клип — по концу перехода игры (CharacterTransitionManager +0x40), запасной путь — неподвижность
+    local mv, yv = 99, 99
+    if DLH.pl then mv = math.sqrt((hl0.X - DLH.pl.X) ^ 2 + (hl0.Y - DLH.pl.Y) ^ 2); yv = math.abs(((hy - DLH.py) + 180) % 360 - 180) end
+    DLH.pl, DLH.py = { X = hl0.X, Y = hl0.Y }, hy
+    if mv < 1.5 and yv < 1.5 then DLH.stab = (DLH.stab or 0) + 1 else DLH.stab = 0 end
+    local inT = heroInTransition(p)
+    local ready
+    if inT ~= nil then ready = not inT else ready = now - DLH.goAt >= 0.35 and DLH.stab >= 2 end
+    if not ready and now - DLH.goAt < 2.5 then return end
     pcall(function() p.mFlowControlComponent:ReleaseGrab() end)
     pcall(rifleRepulsion, p, false); pcall(rifleAbi, p, true)
-    pcall(function() p:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, false) end)
-    local hl = p:K2_GetActorLocation()
-    local dx, dy = spL.X - hl.X, spL.Y - hl.Y
-    local cy, sy = math.cos(math.rad(yaw)), math.sin(math.rad(yaw))
-    local lx, ly = dx * cy + dy * sy, -dx * sy + dy * cy     -- в местные оси героя (вперёд, вправо)
-    local rel = nil; pcall(function() local v = p.Mesh.RelativeLocation; rel = { X = v.X, Y = v.Y, Z = v.Z } end)
-    if not rel then return end
-    if LFADE then latchFadeTick(true) end
-    -- v0.9.140: ввод ходьбы контроллеру — игнор, пока держит щеколду: стик (который мод читает с геймпада сам) поворачивал
-    -- героя между тактами, а тело сдвинуто на ~4 м от корня — поворот на 30° уносит тело на 2 м: «пока дёргал — то
-    -- телепортировался, то возвращался»
     pcall(function() local c = p.Controller; if valid(c) then c:SetIgnoreMoveInput(true); DLH.ign = c end end)
-    DLH.h, DLH.n, DLH.rel, DLH.yaw, DLH.S, DLH.node = p, who, rel, yaw, { X = lx, Y = ly }, nil
-    local okM = true   -- сдвиг — по весу подмены, каждый такт (ниже)
-    -- (смешивание входа/выхода — 0: тело сдвинуто на ~4 м, а смешивание идёт между позами в осях меша — 0.2 с тело
-    -- пролетало бы от сдвинутого места к своему: «телепортирует в середину комнаты», v0.9.130–132)
-    pcall(function() local _, _, key = heroOvrNodes(p); if key and HNODEACT[key] then DLH.node = HNODEACT[key]; DLH.blendOld = latchBlendZero(p, DLH.node) or false end end)
-    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
-    log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
-    return
+    DLH.h, DLH.n, DLH.yaw, DLH.anim = p, who, yaw, nil
+    log("дверь сарая: %s держится за щеколду (переход %.2f с, %s; %.0f см от места, поворот %.0f°)", who, now - DLH.goAt,
+      inT == nil and "по неподвижности" or (inT and "не дождался" or "сигнал игры"), dT, dy)
   end
-  -- скорость — как у двери; разошлись больше чем на 0.1 с — поправка места
-  pcall(heroClipTick, p, rifleNow(lvl))
-  -- (замер: насколько герой успевает повернуться между тактами — в журнал при отпускании)
-  pcall(function() local y = p:K2_GetActorRotation().Yaw; local d = math.abs(((y - DLH.yaw) + 180) % 360 - 180); if d > (DLH.yawMax or 0) then DLH.yawMax = d end end)
   pcall(heroHoldYaw, p, DLH.yaw)
-  DLH.pn = (DLH.pn or 0) + 1
-  if not DLH.node then
-    local okN, _, offN = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor")
-    if okN and offN then DLH.node = offN; log("дверь сарая: подмена щеколды играет (узел +0x%X, такт %d)", offN, DLH.pn) end
+  -- какая анимация: стоит — держится; щеколда едет — тянет в её сторону (по ходу ручки относительно правой руки героя)
+  local want = "ANIM_Player_LeverIdle"
+  if math.abs(r) > 0.01 then
+    local vx, vy = g.lp.X - g.lb.X, g.lp.Y - g.lb.Y
+    local vl = math.sqrt(vx * vx + vy * vy); if vl > 0.1 then vx, vy = vx / vl, vy / vl end
+    local s = (r > 0) and 1 or -1                               -- задвигает — ручка от основания, отодвигает — к основанию
+    local rx, ry = -g.my, g.mx                                  -- правая рука героя (смотрит по m)
+    want = ((vx * s) * rx + (vy * s) * ry > 0) and "ANIM_Player_LeverRight" or "ANIM_Player_LeverLeft"
   end
-  if DLH.node and not DLH.blendOld then local okB, bo = pcall(latchBlendZero, p, DLH.node); DLH.blendOld = okB and bo or false end
-  local realT = nil
-  if DLH.node and DLH.S then
-    local w, rt = heroNodeState(p, DLH.node, "ANIM_Six_HunterShedCloseDoor")
-    realT = rt
-    if w then
-      latchShift(p, DLH.rel, DLH.S, w)
-      if w > (DLH.wMax or 0) then DLH.wMax = w end
-      -- подмену сняли (вес был > 0.5, стал < 0.05) — запускаем заново, не больше 3 раз
-      if DLH.wMax > 0.5 and w < 0.05 and (DLH.re or 0) < 3 then
-        DLH.re = (DLH.re or 0) + 1; DLH.wMax = 0
-        local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
-        log("дверь сарая: подмену щеколды сняли (вес %.2f) — запускаю заново (%d): %s", w, DLH.re, tostring(okA))
-      end
-    end
+  if want ~= DLH.anim then
+    local ok = latchAnimPlay(p, want)
+    DLH.anim = want
+    log("дверь сарая: %s — %s: %s", who, want:gsub("ANIM_Player_", ""), tostring(ok))
   end
-  if DLH.pn == 4 or DLH.pn == 30 then
-    local ok, r0, act = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor")
-    log("дверь сарая: проверка клипа щеколды (такт %d): %s", DLH.pn, tostring(r0))
-    -- подмена не началась — запускаем заново (одна попытка на такте 4)
-    if ok and not act and DLH.pn == 4 then
-      local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
-      log("дверь сарая: клип щеколды не начался — запускаю заново с %.2f с: %s", t, tostring(okA))
-    end
-  end
-  if heroClipBusy(p) then return end
-  -- скорость — как у двери, плюс подтяжка к времени клипа двери (расхождение за ~0.5 с). v0.9.139: время клипа — настоящее,
-  -- из узла (свой счёт уплывал), и не ниже CLOSED: в клипе Шестой до 2.6 с тело идёт от середины комнаты к двери — при
-  -- отодвигании туда-сюда клип героя уезжал ниже 2.6, «буквально двигал щеколду и телепортировался в середину комнаты»
-  local pos = heroClipPos(p)
-  if realT then local hc = HCLIP[addrOf(p)]; if hc then hc.at = realT end; pos = realT end
-  local adj = 0; if pos >= 0 then adj = math.max(-2, math.min(2, (math.max(t, DOORT.CLOSED + 0.02) - pos) * 2)) end
-  local rr = r + adj
-  if pos >= 0 and pos <= DOORT.CLOSED + 0.03 and rr < 0 then rr = 0 end
-  heroClipRate(p, rr)
 end
 function shedDoorTick()
   if not S.coop then return end
@@ -24689,6 +24630,7 @@ function shedDoorTick()
     local s = DOORP.sp:K2_GetActorLocation()
     if (s.X - h.X) * mx + (s.Y - h.Y) * my > 0 then mx, my = -mx, -my end
   end
+  DOORP.geo = { lb = lb, lp = lp, mx = mx, my = my, ux = ux, uy = uy }
   local inP, outP, latF, latB, latH = nil, nil, nil, nil, nil
   local function hero(p, name, act)
     if not valid(p) then return end

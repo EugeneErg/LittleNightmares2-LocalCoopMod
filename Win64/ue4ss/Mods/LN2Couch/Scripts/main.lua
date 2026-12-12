@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.167"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.168"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -7463,9 +7463,7 @@ local function hpWatch(h, who)
       P2DEATH.at = S.frames; P2DEATH.mono = addrOf(S.mono); P2DEATH.respawns = PRESPN or 0
       log("смерть: погибла Шестая игрока 2 (урон) — возрождение у точки через 2.5 с")
     end
-    -- v0.9.167: гибель Шестой игрока 2 — второго игрока снимает p2DeathTick в миг возрождения (тело лежит, как у Моно)
-    local p2dead = who == "Шестая" and P2DEATH and (P2DEATH.at or P2DEATH.cf)
-    if prev.al and not al and S.coop and not S.deathTDAt and not p2dead then
+    if prev.al and not al and S.coop and not S.deathTDAt then
       S.deathTDAt = S.frames + 20
       log("смерть: %s погиб(ла) без Kill — убираю второго игрока до пересоздания героев (как при Kill)", who)
     end
@@ -16115,23 +16113,13 @@ function sixWakeTick()
 end
 P2DEATH = P2DEATH or {}
 function p2DeathTick()
-  -- v0.9.167: ТЕЛО ШЕСТОЙ ЛЕЖИТ ДО ВОЗРОЖДЕНИЯ, КАК У МОНО. Пользователь: «тело Моно остаётся до возврата к контрольной
-  -- точке, а Шестой сразу испаряется». Снятие второго игрока (S.deathTDAt) взводилось через 0.7 с после гибели (hpWatch)
-  -- или сразу при ConfirmKill — и убирало её тело за 2–3 с до возрождения. Теперь при гибели Шестой игрока 2 второго
-  -- игрока снимаем здесь, в миг возрождения: сначала снятие (такт героев), через 3 такта — RespawnPlayer
-  if P2DEATH.tdAt then
-    if (S.deathTDAt and S.frames - P2DEATH.tdAt < 45) or S.frames - P2DEATH.tdAt < 3 then return end
-    if S.deathTDAt then log("смерть: снятие второго игрока не прошло за 1.5 с — возрождаю всё равно") end
-    P2DEATH.tdAt = nil
-  elseif P2DEATH.cf then
+  if P2DEATH.cf then
     if os.clock() < P2DEATH.cf then return end
     P2DEATH.cf = nil
-    if S.coop then P2DEATH.tdAt = S.frames; S.deathTDAt = S.frames; log("смерть: Шестая игрока 2 — снимаю второго игрока перед возрождением (тело лежало до сих пор)"); return end
   else
     if not P2DEATH.at then return end
     if S.frames - P2DEATH.at < 75 then return end
     P2DEATH.at = nil
-    if S.coop then P2DEATH.tdAt = S.frames; S.deathTDAt = S.frames; log("смерть: Шестая игрока 2 — снимаю второго игрока перед возрождением (тело лежало до сих пор)"); return end
   end
   local monoAlive = true; pcall(function() monoAlive = S.mono:IsAlive() ~= false end)
   if not monoAlive then log("смерть: Моно тоже погиб — возрождением занимается игра"); return end
@@ -16270,7 +16258,7 @@ function deathHooksInit()
         pcall(function() if S.coop then RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, t = os.clock() } end end)
         -- v8.13: герой второго игрока (Шестая) равен Моно: её смерть — тот же путь
         local p2hero = SIXP and SIXP.on and valid(S.six) and addrOf(p) == addrOf(S.six)
-        if (valid(S.mono) and addrOf(p) == addrOf(S.mono)) and S.coop then S.deathTDAt = S.frames + 45 end   -- v0.9.167: Шестую игрока 2 снимает p2DeathTick
+        if ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero) and S.coop then S.deathTDAt = S.frames + 45 end
         -- v8.27: Шестая игрока 2 «бессмертна» (неуязвима, без обработчиков смерти): Kill по ней игра делает, но
         -- никто не умирает и возрождения нет (журнал 03:15:32 — мясник ударил, Шестая стала ИИ и вернулась).
         -- Смерть героя 2 = смерть героя: через 2.5 с (анимация) — возрождение у точки, как после смерти Моно
@@ -24149,18 +24137,14 @@ function playpalBoundsTick()
             -- смерть НАПАРНИЦЫ игру не перезапускает — перезапуск делает мод тем же вызовом, что «Начать с точки» в меню
             -- (SpawningSystemsLibrary.RespawnPlayer), через 3,5 с после ConfirmKill (столько же игра ждёт после смерти Моно,
             -- v8.61: 44.44 → 47.2). Если за это время игра сама перезапустила (счёт возрождений/другой Моно) — не трогаем
-            local p2case = false
-            if P2DEATH and (P2DEATH.at or P2DEATH.cf) then
-              p2case = true
-              if P2DEATH.at then
-                P2DEATH.at = nil; P2DEATH.cf = os.clock() + 3.5
-                log("смерть: игра подтвердила смерть Шестой-игрока — напарницу игра не возрождает; перезапуск с точки через 3,5 с")
-              end
+            if P2DEATH and P2DEATH.at then
+              P2DEATH.at = nil; P2DEATH.cf = os.clock() + 3.5
+              log("смерть: игра подтвердила смерть Шестой-игрока — напарницу игра не возрождает; перезапуск с точки через 3,5 с")
             end
             -- v8.61: смерть — тоже сразу в ConfirmKill. Отсчёт от Kill (+45 тактов ≈ 4 с) опоздал: журнал v8.60 20:02 —
             -- Kill 42.57, ConfirmKill 44.44, герои пересозданы в 47.2, второй игрок не убран → его контроллер уничтожен,
             -- LocalPlayer id=1 остался пустым, CreatePlayer — nil, Шестая у ИИ до конца (то же 19:58)
-            if S.coop and not p2case then
+            if S.coop then
               S.deathTDAt = S.frames + 2
               log("смерть: подтверждена — убираю второго игрока до пересоздания героев, потом подключу заново")
             end

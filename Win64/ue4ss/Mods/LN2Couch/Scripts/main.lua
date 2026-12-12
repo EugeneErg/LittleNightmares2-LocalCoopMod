@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.105"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.106"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24732,6 +24732,48 @@ function aovHook()
   log("вид Шестой: перехват AddOverrideAnimationSlots — %s", ok and "есть" or tostring(e):sub(1, 120))
 end
 pcall(aovHook)
+-- v0.9.106: ЗАПРЕТЫ УМЕНИЙ ДЛЯ ИИ-НАПАРНИЦЫ НЕ ДЕЙСТВУЮТ НА ШЕСТУЮ ИГРОКА 2. Причина «Шестая не приседает» (разбор
+-- 12.12, exe + перехват): компонент приседа принимает ввод, только если у героини активно умение хода Crouch
+-- (FlowControl +0x128); у Шестой после смерти оно выключено. Перехват ApplyAbilitySetOverride (abh_log 14:08:06):
+-- уровень LVL_GC_570_ToolShed (цепочка DoOnce EnteringShed → GetHeliosPlaypalPawn → ApplyAbilitySetOverride(StopIK))
+-- накладывает запрет на напарницу и снимает только после убийства мясника; зоны BP_CharacterAbilityOverrideVolume с
+-- SupportedPawnTypes = 4 (только напарница: _NoIdle на стрельбище) — тоже. Это указания ИИ-Шестой. Когда ею играет
+-- человек, она такой же игрок, как Моно: такой запрет снимается сразу тем же вызовом RemoveAbilitySetOverride (те же
+-- данные, тот же источник), в журнал — кто и что. Запреты для игроков (зоны с типом 2, листва и т. п.) не трогаем
+ABI = ABI or { hooked = false, n = 0 }
+function abiAiOnlyCaller(c)
+  if not valid(c) then return nil end
+  local lsa = StaticFindObject("/Script/Engine.LevelScriptActor")
+  if valid(lsa) and c:IsA(lsa) then return "сценарий уровня " .. c:GetFName():ToString() end
+  local cn = c:GetClass():GetFName():ToString()
+  if cn == "BP_CharacterAbilityOverrideVolume_C" then
+    local t = -1; pcall(function() t = c.SupportedPawnTypes end)
+    if t == 4 then return "зона только для напарницы " .. c:GetFName():ToString() end
+  end
+  return nil
+end
+function abiHook()
+  if ABI.hooked then return end
+  ABI.hooked = true
+  local function onApply(fnName, ctx, pData, pCaller)
+    pcall(function()
+      if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.six)) then return end
+      local fc = ctx:get()
+      if not (valid(fc) and addrOf(fc:GetOwner()) == addrOf(S.six)) then return end
+      local caller = pCaller:get()
+      local why = abiAiOnlyCaller(caller)
+      if not why then return end
+      local ok, e = pcall(function() fc:RemoveAbilitySetOverride(pData:get(), caller) end)
+      ABI.n = ABI.n + 1
+      if ABI.n <= 40 then log("умения Шестой-игрока: %s наложил запрет (%s) — указание ИИ-напарнице, снимаю%s", why, fnName, ok and "" or (": " .. tostring(e):sub(1, 100))) end
+    end)
+  end
+  -- снимать — ПОСЛЕ того, как игра наложила (второй обработчик RegisterHook — «после вызова»)
+  local ok1, e1 = pcall(RegisterHook, "/Script/Helios.FlowControlComponent:ApplyAbilitySetOverride", function() end, function(ctx, d, c) onApply("ApplyAbilitySetOverride", ctx, d, c) end)
+  local ok2, e2 = pcall(RegisterHook, "/Script/Helios.FlowControlComponent:ApplyTimedAbilitySetOverride", function() end, function(ctx, d, t, c) onApply("ApplyTimedAbilitySetOverride", ctx, d, c) end)
+  log("умения Шестой-игрока: перехват запретов — %s / %s", ok1 and "есть" or tostring(e1):sub(1, 80), ok2 and "есть" or tostring(e2):sub(1, 80))
+end
+pcall(abiHook)
 -- v0.9.93: РУЖЬЁ НА СТЕНЕ — ЕГО МОЖНО ВЗЯТЬ. Пользователь: «ружьё нужно мочь брать кем угодно когда угодно, если оно висит на
 -- стене». Ружьё снова вне «сцены для двоих». Беда v0.9.91 (журнал 22:27:33 → 22:28:46): взятие отмечается навсегда (DoOnce
 -- /Persistent/Level/DoOnce/PlayerGrabsRifle на доске уровня), контрольная точка сцены (CreateCheckpoint, байт-код 8740) могла

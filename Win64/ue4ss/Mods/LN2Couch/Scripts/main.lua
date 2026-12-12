@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.137"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.138"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21503,7 +21503,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -24406,16 +24406,45 @@ function doorV2n(x, y) local l = math.sqrt(x * x + y * y); if l < 1e-4 then retu
 -- точки, тот же клип одним клипом на теле на времени клипа двери и с его скоростью, а тело (меш) сдвинуто на (точка − герой) —
 -- оно оказывается там, где стояла бы Шестая. Ходьба на это время запрещена (как держащему ружьё). Отпустил — всё как было
 DLH = DLH or {}
+-- v0.9.138: СДВИГ ТЕЛА — ПО ВЕСУ ПОДМЕНЫ. Граф входит в подмену и выходит из неё плавно (вес узла 0 → 1 за ~0.3 с, журнал
+-- v0.9.137: на такте 4 вес 0.50), а смешивание поз идёт в осях меша: при полном сдвиге сразу тело в обычной позе рисуется
+-- у точки SixShed — «сначала сразу в конец комнаты и обратно». Сдвиг = вес × полный сдвиг: смесь поз остаётся на месте героя
+function latchNodeW(p, off)
+  local base = heroOvrNodes(p)
+  local o = base and (peekRun({ { base + off + 0x1C, 4 } }) or {})[1]
+  if not o or o == "ERR" then return nil end
+  local w = PK_f32(o, 0); if w < 0 then w = 0 elseif w > 1 then w = 1 end
+  return w
+end
+function latchShift(p, rel, S, w)
+  pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + S.X * w, Y = rel.Y + S.Y * w, Z = rel.Z }, false, {}, true) end)
+end
+LFADE = LFADE or nil
+function latchFadeTick(force)
+  local f = LFADE
+  if not f then return end
+  f.n = f.n + 1
+  local w = (not force) and valid(f.p) and f.node and latchNodeW(f.p, f.node) or 0
+  if force or not w or w < 0.02 or f.n > 40 then
+    if valid(f.p) then pcall(function() f.p.Mesh:K2_SetRelativeLocation(f.rel, false, {}, true) end) end
+    LFADE = nil
+  else
+    latchShift(f.p, f.rel, f.S, w)
+  end
+end
 function doorLatchHeroEnd(why)
   local h = DLH.h
   if valid(h) then
     heroClipStop(h)
-    if DLH.rel then pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end) end
+    if DLH.rel then
+      if DLH.node and DLH.S then LFADE = { p = h, rel = DLH.rel, S = DLH.S, node = DLH.node, n = 0 }; latchFadeTick()
+      else pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end) end
+    end
     if not RIFLEP.st then pcall(rifleRepulsion, h, true) end
     pcall(rifleAbi, h, false)
     log("дверь сарая: %s отпустил щеколду (%s) — тело как было", DLH.n or "?", why)
   end
-  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go, DLH.pn = nil, nil, nil, nil, nil, nil, nil
+  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go, DLH.pn, DLH.S, DLH.node = nil, nil, nil, nil, nil, nil, nil, nil, nil
 end
 function doorLatchHero(lvl, who, r, t)
   local p = (who == "Моно" and S.mono) or (who == "Шестая" and S.six) or nil
@@ -24464,8 +24493,9 @@ function doorLatchHero(lvl, who, r, t)
     local lx, ly = dx * cy + dy * sy, -dx * sy + dy * cy     -- в местные оси героя (вперёд, вправо)
     local rel = nil; pcall(function() local v = p.Mesh.RelativeLocation; rel = { X = v.X, Y = v.Y, Z = v.Z } end)
     if not rel then return end
-    DLH.h, DLH.n, DLH.rel, DLH.yaw = p, who, rel, yaw
-    local okM = pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + lx, Y = rel.Y + ly, Z = rel.Z }, false, {}, true) end)
+    if LFADE then latchFadeTick(true) end
+    DLH.h, DLH.n, DLH.rel, DLH.yaw, DLH.S, DLH.node = p, who, rel, yaw, { X = lx, Y = ly }, nil
+    local okM = true   -- сдвиг — по весу подмены, каждый такт (ниже)
     -- (смешивание входа/выхода — 0: тело сдвинуто на ~4 м, а смешивание идёт между позами в осях меша — 0.2 с тело
     -- пролетало бы от сдвинутого места к своему: «телепортирует в середину комнаты», v0.9.130–132)
     local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, t, r, 0.0, 0.0)
@@ -24476,6 +24506,11 @@ function doorLatchHero(lvl, who, r, t)
   pcall(heroClipTick, p, rifleNow(lvl))
   pcall(heroHoldYaw, p, DLH.yaw)
   DLH.pn = (DLH.pn or 0) + 1
+  if not DLH.node then
+    local okN, _, offN = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor")
+    if okN and offN then DLH.node = offN; log("дверь сарая: подмена щеколды играет (узел +0x%X, такт %d)", offN, DLH.pn) end
+  end
+  if DLH.node and DLH.S then local w = latchNodeW(p, DLH.node); if w then latchShift(p, DLH.rel, DLH.S, w) end end
   if DLH.pn == 4 or DLH.pn == 30 then
     local ok, r0, act = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor")
     log("дверь сарая: проверка клипа щеколды (такт %d): %s", DLH.pn, tostring(r0))
@@ -24786,7 +24821,7 @@ function heroClipProbe(p, n)
         local e = (peekRun({ { PK_u64(h, 0), 0x60 } }) or {})[1]
         if e and e ~= "ERR" and PK_u64(e, 0) == aA then
           local hd = (peekRun({ { base + list[i0 + j - 1] + 0x10, 0x10 } }) or {})[1]
-          if PK_f32(e, 0x50) >= 0 then active = true end
+          if PK_f32(e, 0x50) >= 0 then active = list[i0 + j - 1] end
           res[#res + 1] = string.format("узел +0x%X: время %.2f (пред %.2f), вес %.2f", list[i0 + j - 1], PK_f32(e, 0x54), PK_f32(e, 0x50), hd and hd ~= "ERR" and PK_f32(hd, 0xC) or -1)
         end
       end

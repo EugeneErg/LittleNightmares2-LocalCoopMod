@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.162"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.163"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10654,6 +10654,65 @@ end
 -- (отойти от удара/падения), AvoidPlayerPattern, ChangePaceInSmartVolume_C, CrouchInSneakyAreas_C, ProcessSmartVolumeHint…
 -- Это ИИ-напарница, которая по-прежнему ведёт тело героини. Пока Шестой правит игрок 2 — такой контроллер «спит»: такт
 -- контроллера и всех его компонентов выключен; снова кем-то владеет (мод отдал Шестую ИИ) — такт вернуть
+-- v0.9.163: ПРИКАЗЫ-РЕАКЦИИ НЕ ВОДЯТ ШЕСТУЮ ИГРОКА 2. Опыт brn4: контроллер игрока 2 (BP_PlayerPawnController_C), как и
+-- контроллер Моно, имеет свой мозг (PatternBrain, OrdersAILoadout → ProcessScriptedOrdersPattern) и исполняет приказы
+-- сценария. Сценарии уровня отдают приказы «напарнице» (GetHeliosPlaypalPawn) — в кооперативе это Шестая игрока 2.
+-- Ведро-ловушка (LVL_2_110_BulliesAndTraps): AIAnimStateOrder ReactShocked360 → AIMoveOrder к TargetPoint_AvoidBucket →
+-- AILookOrder — мозг игрока 2 играл уворот и уводил её. Моно таких приказов не получает. Решение: пока Шестая у игрока 2,
+-- приказ-реакция в мозгу её контроллера сразу засчитан (статус 4 — сценарий идёт дальше), действия мозга по нему сняты.
+-- Сюжетные (умная точка, особое состояние, головоломка, предмет, чертёж, подсадка/ловля) — не трогаем: их ведут эстафета/ИИ
+P2ORD = P2ORD or { done = {}, pat = nil, patAt = -999, brain = nil }
+P2ORD_CLASSES = { AIScriptedAnimStateOrder = true, AIScriptedAnimOrder = true, AIScriptedMoveOrder = true, AIScriptedLookOrder = true,
+  AIScriptedWaitOrder = true, AICannedAnimationOrder = true, AIBlendspaceOrder = true }
+function p2OrderTick()
+  if not (SIX_PLAYER and S.coop and SIXP and SIXP.on and valid(S.six)) then return end
+  local c = nil; pcall(function() c = S.six.Controller end)
+  if not (valid(c) and cname(c):find("PlayerPawnController")) then return end
+  local br = nil; pcall(function() br = c.mBrain end)
+  if not valid(br) then return end
+  local ba = addrOf(br)
+  if P2ORD.brain ~= ba or not valid(P2ORD.pat) or S.frames - P2ORD.patAt > 150 then
+    P2ORD.brain, P2ORD.pat, P2ORD.patAt = ba, nil, S.frames
+    for _, p in ipairs(FindAllOf("ProcessScriptedOrdersPattern") or {}) do
+      pcall(function() local o1 = p:GetOuter(); local o2 = valid(o1) and o1:GetOuter() or nil
+        if (valid(o1) and addrOf(o1) == ba) or (valid(o2) and addrOf(o2) == ba) then P2ORD.pat = p end end)
+    end
+  end
+  local p = P2ORD.pat
+  if not valid(p) then return end
+  local o = nil; pcall(function() local x = p.mOrderBeingProcessed; if valid(x) then o = x end end)
+  if not o then return end
+  local a = addrOf(o)
+  if P2ORD.done[a] then return end
+  local cls = cname(o)
+  if not P2ORD_CLASSES[cls] then return end
+  if ORL and ORL.cur and ORL.cur.oa == a then return end
+  local full = "?"; pcall(function() full = o:GetFullName() end)
+  local needs = false; pcall(function() needs = orderNeedsSix(cls, full) end)
+  if needs then return end
+  for _, w in ipairs(NEED_EXCEPT or {}) do if full:find(w, 1, true) then return end end
+  if full:find("SmartPoint", 1, true) then return end
+  P2ORD.done[a] = true
+  local st0 = orlStatus(o)
+  local rs = nil; pcall(function() rs = orlNative(string.format("status %X 4", a)) end)
+  -- действия мозга игрока 2 по этому приказу (бег к месту, анимация) — снять
+  local RS, cut = runningStatus(), {}
+  for _, q in ipairs(FindAllOf("AIBaseReactivePattern") or {}) do
+    pcall(function()
+      if addrOf(q) == addrOf(p) then return end
+      local o1 = q:GetOuter(); local o2 = valid(o1) and o1:GetOuter() or nil
+      if not ((valid(o1) and addrOf(o1) == ba) or (valid(o2) and addrOf(o2) == ba)) then return end
+      if q:GetStatus() ~= RS then return end
+      local n = cname(q)
+      if n:find("Action") then q:Terminate(false); cut[#cut + 1] = n end
+    end)
+  end
+  local tgt = ""
+  pcall(function() local t = o.targetActor; if valid(t) then tgt = " → " .. t:GetFName():ToString() end end)
+  pcall(function() local t = o.towardsActor; if valid(t) then tgt = " к " .. t:GetFName():ToString() end end)
+  log("приказ Шестой игрока 2: %s%s — реакция для ИИ-напарницы; засчитан (статус %s → 4, %s), мозг контроллера не исполняет (снято: %s)",
+    cls, tgt, tostring(st0), tostring(rs), #cut > 0 and table.concat(cut, ", ") or "ничего")
+end
 AIORPH = AIORPH or { frozen = {} }
 function aiOrphanTick()
   if S.frames % 60 ~= 33 then return end
@@ -21638,7 +21697,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(p2OrderTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

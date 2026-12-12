@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.143"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.144"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24480,6 +24480,7 @@ end
 function doorLatchHeroEnd(why)
   local h = DLH.h
   if valid(h) then
+    if DLH.hidden then pcall(function() h.Mesh:SetVisibility(true, true) end); DLH.hidden = nil end
     heroClipStop(h)
     if DLH.ign then pcall(function() if valid(DLH.ign) then DLH.ign:SetIgnoreMoveInput(false) end end); DLH.ign = nil end
     -- (смешивание узла вернуть через несколько тактов: выход из подмены идёт в следующих кадрах и берёт время отсюда)
@@ -24569,6 +24570,9 @@ function doorLatchHero(lvl, who, r, t)
     -- пролетало бы от сдвинутого места к своему: «телепортирует в середину комнаты», v0.9.130–132)
     pcall(function() local _, _, key = heroOvrNodes(p); if key and HNODEACT[key] then DLH.node = HNODEACT[key]; DLH.blendOld = latchBlendZero(p, DLH.node) or false end end)
     local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
+    -- v0.9.144: от запуска до такта, когда поза клипа вошла (вес узла ≥ 0.99) и сдвиг поставлен, меш спрятан: поза меняется в
+    -- кадре анимации, а сдвиг — в такте мода; иначе между ними тело клипа без сдвига (в 4 м) — «исчезает на полсекунды»
+    pcall(function() p.Mesh:SetVisibility(false, true) end); DLH.hidden = true
     log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
     return
   end
@@ -24583,12 +24587,17 @@ function doorLatchHero(lvl, who, r, t)
     if okN and offN then DLH.node = offN; log("дверь сарая: подмена щеколды играет (узел +0x%X, такт %d)", offN, DLH.pn) end
   end
   if DLH.node and not DLH.blendOld then local okB, bo = pcall(latchBlendZero, p, DLH.node); DLH.blendOld = okB and bo or false end
+  if DLH.hidden and DLH.pn >= 10 then pcall(function() p.Mesh:SetVisibility(true, true) end); DLH.hidden = nil; log("дверь сарая: поза щеколды не подтвердилась за 10 тактов — меш виден") end
   local realT = nil
   if DLH.node and DLH.S then
     local w, rt = heroNodeState(p, DLH.node, "ANIM_Six_HunterShedCloseDoor")
     realT = rt
     if w then
       latchShift(p, DLH.rel, DLH.S, w)
+      if DLH.hidden and (w >= 0.99 or DLH.pn >= 8) then
+        pcall(function() p.Mesh:SetVisibility(true, true) end); DLH.hidden = nil
+        log("дверь сарая: поза щеколды вошла (вес %.2f, такт %d) — меш виден", w, DLH.pn)
+      end
       if w > (DLH.wMax or 0) then DLH.wMax = w end
       -- подмену сняли (вес был > 0.5, стал < 0.05) — запускаем заново, не больше 3 раз
       if DLH.wMax > 0.5 and w < 0.05 and (DLH.re or 0) < 3 then
@@ -24728,7 +24737,7 @@ function shedDoorTick()
     -- (дверь, закрытая толчком, встаёт на 2.49–2.61 — журнал v0.9.127; порог 2.55 не пускал: «нажатия действия недостаточно,
     -- чтоб за щеколду схватиться». Хватка с 2.3 — дверь герой дотягивает сам, ниже)
     local near = SHEDNEAR[addrOf(p)]
-    if act and side > -5 and t >= DOORT.CLOSED - 0.3 and not DLH.h and RIFLEP.holder ~= p and not RIFLEP.st and not (near and near.w == "rifle") then
+    if act and side > -5 and t >= 1.8 and not DLH.h and RIFLEP.holder ~= p and not RIFLEP.st and not (near and near.w == "rifle") then
       local dx, dy = l.X - lb.X, l.Y - lb.Y
       if dx * dx + dy * dy < 130 * 130 then latH = latH or name; stickLat(); return end
     end
@@ -24781,7 +24790,7 @@ function shedDoorTick()
   elseif inP and outP then what = "толкают с двух сторон" end
   rate(r)
   if latF then DLH.dir = "F" elseif latB then DLH.dir = "B" end
-  pcall(doorLatchHero, lvl, (t >= DOORT.CLOSED - 0.45) and (latH or latF or latB) or nil, r, t)
+  pcall(doorLatchHero, lvl, (t >= 1.75) and (latH or latF or latB) or nil, r, t)
   if what ~= DOORP.what then log("дверь сарая: %s (клип %.2f с)", what, t); DOORP.what = what end
   local latched = lockD >= 40
   -- щеколда прошла половину хода (от 10 до 44 см — с 25) — доезжает сама до конца клипа. Журнал v0.9.118 16:56:20: задвигали
@@ -24868,7 +24877,12 @@ function heroOvrNodes(p)
       c:ForEachProperty(function(q)
         if q:GetClass():GetFName():ToString() == "StructProperty" then
           local sn = ""; pcall(function() sn = q:GetStruct():GetFName():ToString() end)
-          if sn == "AnimNode_HeliosOverride" then list[#list + 1] = q:GetOffset_Internal() end
+          if sn == "AnimNode_HeliosOverride" then
+            list[#list + 1] = q:GetOffset_Internal()
+            -- (опыты seek1–5 и журнал v0.9.143: играет AnimGraphNode_HeliosOverride_2, у Моно +0x24F20) — сразу знаем узел,
+            -- и первая хватка не идёт обходом всех узлов
+            if q:GetFName():ToString() == "AnimGraphNode_HeliosOverride_2" and not HNODEACT[key] then HNODEACT[key] = q:GetOffset_Internal() end
+          end
         end
       end)
       local ok, sup = pcall(function() return c:GetSuperStruct() end)

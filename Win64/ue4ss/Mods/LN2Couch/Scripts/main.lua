@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.113"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.114"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24485,8 +24485,11 @@ function shedDoorTick()
   if not DOORP.st then
     if inP and isOpenState then
       local act = "?"; pcall(function() act = lvl.CurrentSixAction:ToString() end)
-      local ok, err = pcall(function() lvl:StartClosingDoor() end)
-      DOORP.st, DOORP.what = "own", nil
+      -- v0.9.114: только клип самой двери. Событие уровня StartClosingDoor заводит таймер охотника (Delay → SEQ_ToolShed_Environment
+      -- → «Hunter Banging»): у ИИ его анимация запирала дверь как раз к стуку, у игроков стук шёл, пока дверь открыта
+      -- (пользователь: «в дверь начинают ломиться, хотя я не трогал защёлку»). Сценарию — когда щеколда задвинута (ниже)
+      local ok, err = pcall(function() door["Start Closing Door"](door) end)
+      DOORP.st, DOORP.what, DOORP.lvlCalled = "own", nil, false
       rate(1.0)
       log("дверь сарая: %s толкает — закрытие начато (%s%s), шаг Шестой %s", inP, tostring(ok), ok and "" or (" " .. tostring(err)), act)
     end
@@ -24513,6 +24516,17 @@ function shedDoorTick()
   rate(r)
   if what ~= DOORP.what then log("дверь сарая: %s (клип %.2f с)", what, t); DOORP.what = what end
   local latched = t >= DOORT.L1
+  if latched and not DOORP.lvlCalled then
+    DOORP.lvlCalled = true
+    local ok, err = pcall(function() lvl:StartClosingDoor() end)
+    log("дверь сарая: заперта — сценарию «дверь закрыта» (StartClosingDoor): %s%s — дальше охотник по сценарию", tostring(ok), ok and "" or (" " .. tostring(err)))
+    DOORP.chkAt = S.frames + 30
+  end
+  -- проверка: повторное Start Closing Door двери (его зовёт сценарий) не начало ли клип заново (не проверено вживую)
+  if DOORP.chkAt and S.frames >= DOORP.chkAt then
+    DOORP.chkAt = nil
+    log("дверь сарая: через 1 с после сценария клип %.2f с (%s)", t, t >= DOORT.L1 and "заперта, как надо" or "КЛИП ПОШЁЛ ЗАНОВО")
+  end
   if latched ~= DOORP.latched then
     if DOORP.latched ~= nil then log("дверь сарая: щеколда %s", latched and "задвинута" or "отодвинута") end
     DOORP.latched = latched

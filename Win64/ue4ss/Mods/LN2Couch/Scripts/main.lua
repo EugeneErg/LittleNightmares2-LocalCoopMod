@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.130"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.131"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24415,7 +24415,7 @@ function doorLatchHeroEnd(why)
     pcall(rifleAbi, h, false)
     log("дверь сарая: %s отпустил щеколду (%s) — тело как было", DLH.n or "?", why)
   end
-  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign = nil, nil, nil, nil, nil
+  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go = nil, nil, nil, nil, nil, nil
 end
 function doorLatchHero(lvl, who, r, t)
   local p = (who == "Моно" and S.mono) or (who == "Шестая" and S.six) or nil
@@ -24425,7 +24425,7 @@ function doorLatchHero(lvl, who, r, t)
     return
   end
   DLH.off = 0
-  if not p then return end
+  if not p then if DLH.go and not DLH.h then DLH.go = nil end; return end
   local a = rifleAnim and rifleAnim("ANIM_Six_HunterShedCloseDoor")
   if not a then return end
   if not DLH.h then
@@ -24434,6 +24434,23 @@ function doorLatchHero(lvl, who, r, t)
     pcall(function() spL = sp.mSmartPointComponent:GetMoveToLocation() end)
     pcall(function() yaw = sp:K2_GetActorRotation().Yaw end)
     if not spL then return end
+    -- v0.9.131: сначала герой подходит туда, где клип Шестой рисует тело у щеколды (точка + (−110, −377) при взгляде 90°),
+    -- переходом игры (как к ружью), — тогда сдвиг тела почти ноль и нет скачка (пользователь: «стал телепортироваться»)
+    local now = rifleNow(lvl)
+    local c, s0 = math.cos(math.rad(yaw - 90)), math.sin(math.rad(yaw - 90))
+    local T = { X = spL.X + (-110) * c - (-377) * s0, Y = spL.Y + (-110) * s0 + (-377) * c }
+    local hl0 = p:K2_GetActorLocation()
+    local dT = math.sqrt((hl0.X - T.X) ^ 2 + (hl0.Y - T.Y) ^ 2)
+    if DLH.go ~= p then
+      DLH.go, DLH.goAt = p, now
+      if dT > 15 then
+        local okT = rifleTransition(lvl, p, T, { X = math.cos(math.rad(yaw)), Y = math.sin(math.rad(yaw)) }, false)
+        log("дверь сарая: %s подходит к щеколде (%.0f см): %s", who, dT, tostring(okT))
+        return
+      end
+    elseif dT > 12 and now - DLH.goAt < 1.5 then
+      return
+    end
     pcall(function() p.mFlowControlComponent:ReleaseGrab() end)
     pcall(rifleRepulsion, p, false); pcall(rifleAbi, p, true)
     pcall(function() p:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, false) end)
@@ -24546,7 +24563,7 @@ function shedDoorTick()
       end)
       if lx * sg > 0 then latB = latB or name else latF = latF or name end
     end
-    if DLH.h == p and act then latH = name; stickLat(); return end
+    if (DLH.h == p or DLH.go == p) and act then latH = name; stickLat(); return end
     -- хватка за щеколду: действие у щеколды со стороны сарая, дверь закрыта — без шага и стика
     -- (дверь, закрытая толчком, встаёт на 2.49–2.61 — журнал v0.9.127; порог 2.55 не пускал: «нажатия действия недостаточно,
     -- чтоб за щеколду схватиться». Хватка с 2.3 — дверь герой дотягивает сам, ниже)
@@ -24917,7 +24934,9 @@ function rifleTick()
   if not RIFLEP.st then
     if not ready or killed then return end
     for _, x in ipairs(heroes) do
-      if x.a and riflePlayerHero(x.p) and dist2(x.p, spL) <= RIFLE_PICK_R then
+      -- (не тот, кто держит щеколду: v0.9.130 — Моно у щеколды в 176 см от места ружья, «щеколда и ружьё стали подниматься
+      -- одновременно», героя таскало то к ружью, то к двери)
+      if x.a and riflePlayerHero(x.p) and dist2(x.p, spL) <= RIFLE_PICK_R and DLH.h ~= x.p and DLH.go ~= x.p then
         local c0 = "?"; pcall(function() c0 = tostring(rifle.SkeletalMeshComponent:GetCollisionEnabled()) end)
         pcall(function() rifle.SkeletalMeshComponent:SetCollisionEnabled(0) end)
         pcall(function() x.p.mFlowControlComponent:ReleaseGrab() end)

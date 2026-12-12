@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.184"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.185"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11005,9 +11005,20 @@ end
 -- такт игрока 2 не взял её обратно), приказ сценария — статус 0 (сценарий ждёт); walk — навигатор ИИ BlueprintMoveTo к
 -- точке (лицом как точка), до ≤ 40 см или 10 с; back — снова игроку 2; play — тот же приказ заново (queue) и держатель
 -- итога на нём: действие точки играет мозг контроллера игрока 2; конец — итог 4/5 или 20 с
+CAST_GATHER_SIX = 700
+CAST_GATHER_MONO = 1000
+-- v0.9.185: блок Моно на время постановки (стик Моно не двигает), снимается в конце постановки
+function castLockMono(c, on)
+  if on and c.monoLocked then return end
+  if not on and not c.monoLocked then return end
+  local ok = pcall(function() if on then S.pc1:SetIgnoreMoveInput(true) else S.pc1:ResetIgnoreMoveInput() end end)
+  c.monoLocked = on or nil
+  log("постановка: Моно %s (%s)", on and "заблокирован" or "снова у игрока 1", ok and "ok" or "ошибка")
+end
 function castWalkEnd(why)
   local c = CASTWALK
   if not c then return end
+  pcall(castLockMono, c, false)
   CASTWALK = nil
   if SIXP.resetting and SIXP.castHold then SIXP.resetting = nil; SIXP.castHold = nil end
   pcall(function() if c.ai and valid(c.ai) then c.ai.mNavigator:Stop(true) end end)
@@ -11038,7 +11049,22 @@ function castWalkTick()
   local fw = { X = 1, Y = 0, Z = 0 }; pcall(function() local f = sp:GetForwardVector(); fw = { X = f.X, Y = f.Y, Z = 0 } end)
   local p = six:K2_GetActorLocation()
   local d = math.sqrt((t.X - p.X)^2 + (t.Y - p.Y)^2)
+  -- v0.9.185: сбор (как просил пользователь): сцена ждёт, пока ОБА героя сами (под управлением игроков) не придут —
+  -- Моно у места сцены, Шестая недалеко. Только тогда блокируем обоих, ведём Шестую на точку, потом шкаф
+  if c.st == "gather" then
+    local m = S.mono:K2_GetActorLocation()
+    local dm = math.sqrt((t.X - m.X)^2 + (t.Y - m.Y)^2)
+    if d <= CAST_GATHER_SIX and dm <= CAST_GATHER_MONO then
+      log("постановка: %s — оба на месте (Шестая %.0f см, Моно %.0f см от точки): блокирую обоих, веду Шестую", c.name, d, dm)
+      castLockMono(c, true)
+      c.st = "release"
+    else
+      if not c.waitLogged then c.waitLogged = true; log("постановка: %s — ждёт обоих героев (Шестая %.0f см, Моно %.0f см от точки; нужно ≤%d и ≤%d)", c.name, d, dm, CAST_GATHER_SIX, CAST_GATHER_MONO) end
+      return
+    end
+  end
   if c.st == "release" then
+    castLockMono(c, true)
     if d <= 40 then c.st = "play"; log("постановка: %s — Шестая уже у точки (%.0f см)", c.name, d)
     else
       SIXP.resetting = true; SIXP.castHold = true
@@ -18588,7 +18614,7 @@ function orlTick()
       -- снова игроку 2 и тот же приказ заново: действие точки играет мозг её контроллера (у точки он это умеет)
       if CASTWALK and CASTWALK.r and CASTWALK.r ~= r then pcall(castWalkEnd, "новый приказ постановки") end
       r.stage = "castwalk"
-      CASTWALK = { r = r, o = r.o, oa = r.oa, sp = orlLiveSp(r), holder = orlHolderOf(r.o), st = "release", at = S.frames, name = nm }
+      CASTWALK = { r = r, o = r.o, oa = r.oa, sp = orlLiveSp(r), holder = orlHolderOf(r.o), st = "gather", at = S.frames, name = nm }
       CASTSCENE = { untilF = S.frames + 900, at = S.frames, name = nm }
       log("эстафета приказа: %s — место Шестой в постановке (ролик %s): веду её туда навигатором ИИ, у точки — игроку 2 и приказ заново", nm, tostring(STAGE.sceneSeq))
       return

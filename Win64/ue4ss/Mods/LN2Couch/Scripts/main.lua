@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.134"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.135"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24715,15 +24715,25 @@ function heroOvrNodes(p)
   local cls = ai:GetClass()
   local key = cls:GetFName():ToString()
   if not HNODES[key] then
-    local list = {}
-    cls:ForEachProperty(function(q)
-      if q:GetClass():GetFName():ToString() == "StructProperty" then
-        local sn = ""; pcall(function() sn = q:GetStruct():GetFName():ToString() end)
-        if sn == "AnimNode_HeliosOverride" then list[#list + 1] = q:GetOffset_Internal() end
-      end
-    end)
+    -- (и в родительских классах: у Шестой ANIM_BP_Six_C — наследник, своих узлов 0, журнал v0.9.133 18:58:30 — подъём
+    -- ружья Шестой шёл старой перемоткой, «Шестая пропадает на секунду»)
+    local list, c, names = {}, cls, {}
+    for _ = 1, 6 do
+      if not (c and c:IsValid()) then break end
+      local cn = c:GetFName():ToString()
+      if cn == "AnimInstance" then break end
+      names[#names + 1] = cn
+      c:ForEachProperty(function(q)
+        if q:GetClass():GetFName():ToString() == "StructProperty" then
+          local sn = ""; pcall(function() sn = q:GetStruct():GetFName():ToString() end)
+          if sn == "AnimNode_HeliosOverride" then list[#list + 1] = q:GetOffset_Internal() end
+        end
+      end)
+      local ok, sup = pcall(function() return c:GetSuperStruct() end)
+      c = ok and sup or nil
+    end
     HNODES[key] = list
-    log("анимация героя: в %s узлов подмены %d", key, #list)
+    log("анимация героя: в %s узлов подмены %d (классы %s)", key, #list, table.concat(names, " → "))
   end
   return addrOf(ai), HNODES[key]
 end

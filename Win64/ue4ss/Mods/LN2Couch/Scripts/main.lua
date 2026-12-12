@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.180"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.181"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10997,6 +10997,56 @@ end
 -- v0.9.180: сцена-постановка идёт, пока у её приказов (CASTPC) нет итога (статус 4/5) — не дольше 30 с. v0.9.179 выключал
 -- ввод движения игрока 2 (SetIgnoreMoveInput) — это выключило и шаги от мозга его контроллера (журнал 01:29: Шестая
 -- стояла 7 с и пошла к точке через 2 с после возврата ввода). Ввод больше не трогаем
+-- v0.9.181: ПУТЬ К ТОЧКЕ ПОСТАНОВКИ. Мозг контроллера игрока 2 играет действие умной точки, когда Шестая у точки (журнал
+-- 01:29: встала ровно на (−1445,1259) и пошла анимация), но к точке не ведёт: у контроллера игрока нет следования по пути
+-- (журнал 01:33: приказ «в работе», 5 с на месте). Мод ведёт её сам — путь по навсетке игры
+-- (NavigationSystemV1.FindPathToLocationSynchronously) и ввод тела контроллера (SetMoveInput/SetFacingInput — как стик),
+-- у точки (≤ SCENE_PILOT_R) отпускает: действие играет мозг. Ногами, без переноса
+SCENE_PILOT_R = 45
+function scenePilot(c)
+  local pc = SIXP and SIXP.pc
+  local six = S.six
+  if not (SIXP and SIXP.on and valid(pc) and valid(six)) then return end
+  local o = nil
+  for a, x in pairs(CASTPC or {}) do pcall(function() if valid(x) and orlStatus(x) == 3 then o = x end end) end
+  local ba = nil; pcall(function() ba = pc.mBodyAnimator end)
+  local function stop(why)
+    if c.piloting then c.piloting = false; pcall(function() ba:ClearMoveInput() end); log("постановка: путь к точке — %s", why) end
+  end
+  if not o then stop("приказа в работе нет"); return end
+  local sp = nil; pcall(function() sp = o.mSmartPoint end)
+  if not valid(sp) then stop("у приказа нет точки"); return end
+  local t = sp:K2_GetComponentLocation()
+  local p = six:K2_GetActorLocation()
+  local d = math.sqrt((t.X - p.X)^2 + (t.Y - p.Y)^2)
+  if d <= SCENE_PILOT_R then stop(string.format("дошла (%.0f см) — действие играет мозг контроллера", d)); return end
+  if not valid(ba) then return end
+  -- путь — раз в 10 тактов
+  if not c.path or S.frames - (c.pathAt or -99) >= 10 or c.pathFor ~= addrOf(o) then
+    c.pathAt, c.pathFor, c.path = S.frames, addrOf(o), nil
+    pcall(function()
+      local nav = StaticFindObject("/Script/NavigationSystem.Default__NavigationSystemV1")
+      local np = nav:FindPathToLocationSynchronously(six, { X = p.X, Y = p.Y, Z = p.Z }, { X = t.X, Y = t.Y, Z = t.Z }, six, nil)
+      if valid(np) then
+        local pts = {}
+        np.PathPoints:ForEach(function(_, e) local v = e:get(); pts[#pts + 1] = { X = v.X, Y = v.Y } end)
+        if #pts > 0 then c.path = pts end
+      end
+    end)
+  end
+  local tx, ty = t.X, t.Y
+  if c.path then
+    for _, q in ipairs(c.path) do
+      if math.sqrt((q.X - p.X)^2 + (q.Y - p.Y)^2) > 35 then tx, ty = q.X, q.Y; break end
+    end
+  end
+  local dx, dy = tx - p.X, ty - p.Y
+  local L = math.sqrt(dx * dx + dy * dy); if L < 1 then return end
+  local dir = { X = dx / L, Y = dy / L, Z = 0 }
+  pcall(function() ba:SetMoveInput(dir); ba:SetRawMoveInput(dir); ba:SetFacingInput(dir, false) end)
+  pcall(function() six:AddMovementInput(dir, 1.0, true) end)
+  if not c.piloting then c.piloting = true; log("постановка: веду Шестую к точке %s — %.0f см, путь %s", sp:GetOuter():GetFName():ToString(), d, c.path and (#c.path .. " точек") or "прямо") end
+end
 function castSceneTick()
   local c = CASTSCENE
   if not c then return end
@@ -11006,6 +11056,7 @@ function castSceneTick()
     if n and n < 4 then open = open + 1 else CASTPC[a] = nil end
   end
   if open > 0 then c.idleAt = nil else c.idleAt = c.idleAt or S.frames end
+  pcall(scenePilot, c)
   if S.frames >= c.untilF or (c.idleAt and S.frames - c.idleAt > 60) then
     log("постановка: %s — конец (%s)", tostring(c.name), S.frames >= c.untilF and "30 с" or "у приказов сцены есть итог")
     CASTSCENE = nil

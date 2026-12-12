@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.120"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.121"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24409,8 +24409,7 @@ DLH = DLH or {}
 function doorLatchHeroEnd(why)
   local h = DLH.h
   if valid(h) then
-    pcall(function() h.Mesh:SetPlayRate(1.0) end)
-    pcall(function() h.Mesh:SetAnimationMode(0) end)
+    heroClipStop(h)
     if DLH.rel then pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end) end
     pcall(rifleRepulsion, h, true); pcall(rifleAbi, h, false)
     log("дверь сарая: %s отпустил щеколду (%s) — тело как было", DLH.n or "?", why)
@@ -24445,14 +24444,14 @@ function doorLatchHero(lvl, who, r, t)
     if not rel then return end
     DLH.h, DLH.n, DLH.rel = p, who, rel
     local okM = pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + lx, Y = rel.Y + ly, Z = rel.Z }, false, {}, true) end)
-    local okA = pcall(function() p.Mesh:PlayAnimation(a, false); p.Mesh:SetPosition(t, false); p.Mesh:SetPlayRate(r) end)
+    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, t, r)
     log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
     return
   end
   -- скорость — как у двери; разошлись больше чем на 0.1 с — поправка места
-  pcall(function() p.Mesh:SetPlayRate(r) end)
-  local pos = t; pcall(function() pos = p.Mesh:GetPosition() end)
-  if math.abs(pos - t) > 0.1 then pcall(function() p.Mesh:SetPosition(t, false) end) end
+  heroClipRate(p, r)
+  local pos = heroClipPos(p)
+  if pos >= 0 and math.abs(pos - t) > 0.1 then heroClipSetPos(p, t) end
 end
 function shedDoorTick()
   if not S.coop then return end
@@ -24626,23 +24625,34 @@ function rifleAnim(n)
   return valid(a) and a or nil
 end
 function rifleNow(lvl) local t = 0; pcall(function() RIFLEP.gs = RIFLEP.gs or StaticFindObject("/Script/Engine.Default__GameplayStatics"); t = RIFLEP.gs:GetTimeSeconds(lvl) end); return t end
--- один клип на теле героя (без схемы анимации); pos — с какой секунды; rate — скорость (−1 — назад)
+-- v0.9.121: клип на герое — ДИНАМИЧЕСКИЙ МОНТАЖ в слот DefaultSlot его схемы анимации (PlaySlotAnimationAsDynamicMontage со
+-- временем начала; назад — Montage_SetPlayRate(−1); стоп — Montage_Stop). Опыт mtg1 (Шестая): старт 3.30, вперёд, назад, стоп.
+-- v0.9.117–120 включали «один клип» (Mesh:PlayAnimation) и возвращали SetAnimationMode(0) — это СОЗДАЁТ схему анимации заново,
+-- ввод стика к ней не подключён: Моно мог только прыгать, ходить — нет (пользователь, 12.12). Режим тела больше не трогаем
+HMTG = HMTG or {}
 function rifleClip(p, n, loop, pos, rate)
   local a = rifleAnim(n)
   if not a then return false, "нет анимации " .. n end
-  return pcall(function()
-    p.Mesh:PlayAnimation(a, loop)
-    if pos then p.Mesh:SetPosition(pos, false) end
-    p.Mesh:SetPlayRate(rate or 1.0)
-  end)
+  local ai = nil; pcall(function() ai = p.Mesh:GetAnimInstance() end)
+  if not valid(ai) then return false, "нет схемы анимации" end
+  local k = addrOf(p)
+  local old = HMTG[k]
+  if old and valid(old.m) then pcall(function() ai:Montage_Stop(0.05, old.m) end) end
+  local ok, m = pcall(function() return ai:PlaySlotAnimationAsDynamicMontage(a, FName("DefaultSlot"), 0.15, 0.2, 1.0, loop and 1000 or 1, -1.0, pos or 0.0) end)
+  if not (ok and m and valid(m)) then return false, tostring(m) end
+  if rate and rate ~= 1.0 then pcall(function() ai:Montage_SetPlayRate(m, rate) end) end
+  HMTG[k] = { m = m, ai = ai, n = n }
+  return true
 end
+function heroClipPos(p) local h = HMTG[addrOf(p)]; local v = -1; if h and valid(h.m) then pcall(function() v = h.ai:Montage_GetPosition(h.m) end) end; return v end
+function heroClipRate(p, r) local h = HMTG[addrOf(p)]; if h and valid(h.m) then pcall(function() h.ai:Montage_SetPlayRate(h.m, r) end) end end
+function heroClipSetPos(p, t) local h = HMTG[addrOf(p)]; if h and valid(h.m) then pcall(function() h.ai:Montage_SetPosition(h.m, t) end) end end
+function heroClipStop(p) local h = HMTG[addrOf(p)]; if h and valid(h.m) then pcall(function() h.ai:Montage_Stop(0.2, h.m) end) end; HMTG[addrOf(p)] = nil end
 function rifleBodyBack(p)
   if not valid(p) then return end
   rifleRepulsion(p, true)
   local r = rifleAbi(p, false); log("ружьё сарая: %s — снова ходит (запрет снят): %s", p == S.mono and "Моно" or "Шестая", tostring(r))
-  pcall(function() p.Mesh:SetPlayRate(1.0) end)
-  pcall(function() p.Mesh:SetAnimationMode(0) end)
-  pcall(function() p.CharacterMovement:SetMovementMode(1, 0) end)
+  heroClipStop(p)
 end
 -- v0.9.118: «стоит на месте» — запрет ходьбы/прыжков/подкатов/хватов так, как делает игра (ApplyAbilitySetOverride, наш буфер в
 -- ln2couch.dll ln2_abiset). DisableMovement не держал: «Моно может прыгать и плавать в анимации, когда держит ружьё»
@@ -24683,8 +24693,8 @@ end
 -- положить: тело и ружьё назад с текущих мест. Ружьё, доиграв подъём, стоит (одиночный клип не играет) — SetPlayRate(-1) его
 -- не двигает; Play(false) запускает с текущего места (пользователь: «Шестая иногда кладёт ружьё без ружья»)
 function riflePutDown(lvl, rifle, h, why)
-  local pos = RIFLE_PICK_END; pcall(function() pos = h.Mesh:GetPosition() end)
-  if h.Mesh and RIFLEP.st == "hold" then pos = RIFLE_PICK_END end
+  local pos = heroClipPos(h)
+  if RIFLEP.st == "hold" or pos < 0 then pos = RIFLE_PICK_END end
   local okH = rifleClip(h, "ANIM_Six_HunterShedPickUpRifle", false, pos, -1.0)
   local okR = "не брал"
   if RIFLEP.rif then okR = tostring(pcall(function() local m = rifle.SkeletalMeshComponent; m:SetPlayRate(-1.0); m:Play(false) end)) end
@@ -24803,8 +24813,8 @@ function rifleTick()
   elseif RIFLEP.st == "put" then
     -- тело назад до 3.3 с клипа (там герой у ружья, ещё не взял) — дальше обычная анимация
     RIFLEP.t0 = RIFLEP.t0 or now
-    local pos = 0; pcall(function() pos = h.Mesh:GetPosition() end)
-    if pos <= RIFLE_START + 0.05 or now - RIFLEP.t0 > 5 then
+    local pos = heroClipPos(h)
+    if (pos >= 0 and pos <= RIFLE_START + 0.05) or now - RIFLEP.t0 > 5 then
       rifleBodyBack(h)
       log("ружьё сарая: %s положил ружьё — снова на полу", tostring(RIFLEP.hname))
       RIFLEP.st, RIFLEP.holder, RIFLEP.hname, RIFLEP.allowed = nil, nil, nil, nil

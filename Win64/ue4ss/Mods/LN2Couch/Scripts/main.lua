@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.127"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.128"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24533,15 +24533,24 @@ function shedDoorTick()
     -- v0.9.126: держит щеколду, пока зажато действие, и стоя без стика (v0.9.125 отпускал через 4 такта без стика —
     -- «схватиться за щеколду не удалось»); стик — только куда двигать. Знак не откалиброван — берём по первому движению:
     -- оно продолжает то, с чего начали
-    if DLH.h == p and act then
-      latH = name
+    -- v0.9.128: знак стика — по камере (общая): стик вправо = вправо на экране; вдоль двери к ручке — «отодвинуть».
+    -- v0.9.127 брал знак по первому шагу героя — тот шёл к щеколде как придётся, и щеколда «то хватается, то нет»
+    local function stickLat()
       local lx = 0
       pcall(function() local sl = (p == S.mono) and 0 or pickP2Slot(); lx = PADS.slots[sl].lx end)
-      if math.abs(lx) > 0.35 then
-        if not DLH.sign then DLH.sign = ((DLH.dir == "B") == (lx > 0)) and 1 or -1 end
-        if lx * DLH.sign > 0 then latB = latB or name else latF = latF or name end
-      end
-      return
+      if math.abs(lx) < 0.35 then return end
+      local sg = 1
+      pcall(function()
+        local cy = math.rad(S.pc1.PlayerCameraManager:GetCameraRotation().Yaw)
+        sg = ((-math.sin(cy)) * ux + math.cos(cy) * uy > 0) and 1 or -1
+      end)
+      if lx * sg > 0 then latB = latB or name else latF = latF or name end
+    end
+    if DLH.h == p and act then latH = name; stickLat(); return end
+    -- хватка за щеколду: действие у щеколды со стороны сарая, дверь закрыта — без шага и стика
+    if act and side > -5 and t >= DOORT.CLOSED - 0.05 and not DLH.h and RIFLEP.holder ~= p then
+      local dx, dy = l.X - lb.X, l.Y - lb.Y
+      if dx * dx + dy * dy < 130 * 130 then latH = latH or name; stickLat(); return end
     end
     if il < 0.3 then return end
     local toM = ix * mx + iy * my
@@ -24549,15 +24558,6 @@ function shedDoorTick()
     if along >= 20 and along <= w + 30 then
       if side >= -5 and side <= 75 and toM > 0.5 then inP = inP or name end
       if side <= 5 and side >= -75 and toM < -0.5 then outP = outP or name end
-    end
-    if act and side > -5 then
-      local dx, dy = l.X - lb.X, l.Y - lb.Y
-      if dx * dx + dy * dy < 130 * 130 then
-        local lx = 0
-        pcall(function() local sl = (p == S.mono) and 0 or pickP2Slot(); lx = PADS.slots[sl].lx end)
-        if math.abs(lx) > 0.35 and math.abs(toU) > 0.5 then DLH.sign = ((toU > 0) == (lx > 0)) and 1 or -1 end
-        if toU < -0.5 then latF = latF or name elseif toU > 0.5 then latB = latB or name end
-      end
     end
   end
   local a1 = false
@@ -24585,8 +24585,9 @@ function shedDoorTick()
     if t < DOORT.L0 - 0.35 then r = F elseif t < DOORT.LEN - 0.1 then r = 1.0 end
   elseif latB and t > DOORT.CLOSED then
     what = latB .. " отодвигает щеколду"
-    if t > DOORT.L1 + 0.35 then r = -F elseif t > DOORT.L0 - 0.35 then r = -1.0 elseif t > DOORT.CLOSED + 0.35 then r = -F
-    elseif t > DOORT.CLOSED then r = -1.0 end
+    -- (не ниже CLOSED + 0.05: v0.9.127 уезжал за CLOSED, дверь «приоткрывалась», герой отпускал щеколду)
+    if t > DOORT.L1 + 0.35 then r = -F elseif t > DOORT.L0 - 0.35 then r = -1.0 elseif t > DOORT.CLOSED + 0.4 then r = -F
+    elseif t > DOORT.CLOSED + 0.05 then r = -1.0 end
   elseif inP and not outP then
     what = inP .. " закрывает"
     if t < DOORT.CLOSED then r = 1.0 end
@@ -24598,13 +24599,14 @@ function shedDoorTick()
   elseif inP and outP then what = "толкают с двух сторон" end
   rate(r)
   if latF then DLH.dir = "F" elseif latB then DLH.dir = "B" end
-  pcall(doorLatchHero, lvl, (t >= DOORT.CLOSED - 0.05) and (latH or latF or latB) or nil, r, t)
+  pcall(doorLatchHero, lvl, (t >= DOORT.CLOSED - 0.2) and (latH or latF or latB) or nil, r, t)
   if what ~= DOORP.what then log("дверь сарая: %s (клип %.2f с)", what, t); DOORP.what = what end
   local latched = lockD >= 40
   -- щеколда прошла половину хода (от 10 до 44 см — с 25) — доезжает сама до конца клипа. Журнал v0.9.118 16:56:20: задвигали
   -- рывками, клип встал на 4.73 (щеколда «почти»), заперто не засчитано — охотник не пришёл
   if lockD >= 25 and r <= 0 and t < DOORT.LEN - 0.1 and not latB then r = 1.0; rate(r) end
-  if latched and not DOORP.lvlCalled then
+  -- v0.9.128: сценарию — когда заперто и щеколду отпустили (v0.9.127: задвинул, отодвинул — охотник всё равно пришёл)
+  if latched and not DOORP.lvlCalled and not DLH.h then
     DOORP.lvlCalled = true
     local ok, err = pcall(function() lvl:StartClosingDoor() end)
     log("дверь сарая: заперта — сценарию «дверь закрыта» (StartClosingDoor): %s%s — дальше охотник по сценарию", tostring(ok), ok and "" or (" " .. tostring(err)))
@@ -24911,7 +24913,11 @@ function rifleTick()
       if allow then log("ружьё сарая: охотник ломится — курок разрешён%s", holdGun and " (сценарию «держит ружьё»)" or " (держит Моно — сценарию скажу в миг курка Шестой)") end
     end
     -- отпустил действие — кладёт ружьё (клип и ружьё назад)
-    if not act(h) then riflePutDown(lvl, rifle, h, "отпустил действие"); return end
+    -- v0.9.128: курок «отпущен» — только если 0.25 с подряд (v0.9.127: один такт ниже 0.5 — и Моно «уронил ружьё»)
+    if not act(h) then
+      RIFLEP.offAt = RIFLEP.offAt or now
+      if now - RIFLEP.offAt > 0.25 then RIFLEP.offAt = nil; riflePutDown(lvl, rifle, h, "отпустил действие"); return end
+    else RIFLEP.offAt = nil end
     if allow then
       for _, x in ipairs(heroes) do
         if x.p ~= h and x.a and riflePlayerHero(x.p) and dist2(x.p, h:K2_GetActorLocation()) <= RIFLE_SHOOT_R then

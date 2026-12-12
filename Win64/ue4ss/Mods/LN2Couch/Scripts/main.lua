@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.172"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.173"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16318,7 +16318,9 @@ function p2TraitTick()
     local duo = nil; pcall(function() duo = p2DuoPieceNear(six) end)
     -- v0.9.171: у зоны-постановки (PFE_CAST) — тоже «напарник»: фильтр зоны смотрит на признак «игрок», и с ним Шестая
     -- включала зону Моно (журнал v0.9.170 00:21:33: фильтр зоны 2, «Шестая вошла в PawnTriggerVolume_CloseLocker»)
-    local cz = nil; if not duo then pcall(function() cz = p2CastZoneNear(six) end) end
+    -- v0.9.173: ОТМЕНЕНО — фильтр зоны (PawnFilter.mPawnFilter) — маска типов EPawnType (Boy=1 → бит 2, Six=2 → бит 4), не
+    -- признаки (опыт pfx2); «Шестая вошла» в журнале — касание объёма до фильтра. Шкаф ронял сам PP_BullyTrapLocker
+    local cz = nil
     local want = (duo or cz) and P2TRAIT.orig or (P2TRAIT.orig + 1)
     if ppNow.mCharacteristics ~= want then
       ppNow.mCharacteristics = want
@@ -18015,6 +18017,9 @@ function zoneLogHook()
             local f = -1; pcall(function() f = math.tointeger(vol.mPawnFilter.mPawnFilter) end)
             if f and (f & 2) ~= 0 then ZAI = ZAI or {}; ZAI[#ZAI + 1] = { vol = vol, at = S.frames } ; if #ZAI > 40 then table.remove(ZAI, 1) end end
           end
+          -- v0.9.173: зона-постановка (PFE_CAST) — сценарий за Шестую не привязываем: «игрок» там Моно
+          local castZ = false; pcall(function() castZ = pfeCast(vol) end)
+          if castZ then return end
           if fn == "OnBeginOverlap" or (SCN.pin[la] and S.frames < SCN.pin[la]) then
             SCN.pin[la] = S.frames + 90
             PINS.sig = "#"; pcall(pinTick, true)
@@ -18074,6 +18079,85 @@ PFE_CAST = {
   ["LVL_4_130_CollapsingHallway"] = { "Trigger_StartFall" },
   ["LVL_GC_155_Cabin_Attic_02"] = { "Trigger_SixGoStandby" },
 }
+-- v0.9.173: ПРЕДМЕТЫ-ПОСТАНОВКИ: событие предмета в сценарии уровня отдаёт приказ напарнице (tools/pak/zonecast2.py, все
+-- BndEvt уровня). Для них «кто игрок» — всегда Моно (как в игре): шкаф хулиганов PP_BullyTrapLocker спрашивал «игрока»,
+-- библиотека отвечала «ближний герой» — Шестая, и шкаф падал на неё. 53 предметов
+PFE_CASTACT = {
+  "/Game/Levels/Wilderness/SubLevels/LVL_1_100_TutorialJumpLong.LVL_1_100_TutorialJumpLong:PersistentLevel.BP_PlayerRopePull_2",
+  "/Game/Levels/OuterLimits/Sublevels/LVL_1_120_Elevator.LVL_1_120_Elevator:PersistentLevel.LiftHeavyDoorInteractions",
+  "/Game/Levels/OuterLimits/Sublevels/LVL_1_120_Elevator.LVL_1_120_Elevator:PersistentLevel.PlayerEnterSecondFloor",
+  "/Game/Levels/OuterLimits/Sublevels/LVL_1_120_Elevator.LVL_1_120_Elevator:PersistentLevel.ElevatorDetectorTrigger",
+  "/Game/Levels/OuterLimits/Sublevels/LVL_1_180_ThinmanCrookedHallway.LVL_1_180_ThinmanCrookedHallway:PersistentLevel.HeliosPlayerStart_0",
+  "/Game/Levels/Wilderness/SubLevels/LVL_1_540_HuntingBarn.LVL_1_540_HuntingBarn:PersistentLevel.SP_StandbyPoint_Chase5",
+  "/Game/Levels/Wilderness/SubLevels/LVL_1_550_Swamp.LVL_1_550_Swamp:PersistentLevel.HeliosPlayerStart5",
+  "/Game/Levels/Wilderness/SubLevels/LVL_1_550_Swamp.LVL_1_550_Swamp:PersistentLevel.SP_StandbyPoint_SixSwampWait3",
+  "/Game/Levels/Wilderness/SubLevels/LVL_1_550_Swamp.LVL_1_550_Swamp:PersistentLevel.SmartPoint_HunterSwampPatrol1",
+  "/Game/Levels/Wilderness/SubLevels/LVL_1_580_DesolateLake02.LVL_1_580_DesolateLake02:PersistentLevel.PP_CooperativeTrigger_Simple01_2",
+  "/Game/Levels/School/SubLevels/LVL_2_040_AbandonedStairwell.LVL_2_040_AbandonedStairwell:PersistentLevel.SmartPointActor_SixWaitOnStairs",
+  "/Game/Levels/School/SubLevels/LVL_2_045_DormCorridor.LVL_2_045_DormCorridor:PersistentLevel.BP_PaintingThrowTarget_2",
+  "/Game/Levels/School/SubLevels/LVL_2_080_SchoolExteriorPlayground.LVL_2_080_SchoolExteriorPlayground:PersistentLevel.SmartPointActor1_SixPlay2",
+  "/Game/Levels/School/SubLevels/LVL_2_080_SchoolExteriorPlayground.LVL_2_080_SchoolExteriorPlayground:PersistentLevel.SmartPointActor1_SixPlay",
+  "/Game/Levels/School/SubLevels/LVL_2_110_BulliesAndTraps.LVL_2_110_BulliesAndTraps:PersistentLevel.PP_Plank_PressurePlate4",
+  "/Game/Levels/School/SubLevels/LVL_2_110_BulliesAndTraps.LVL_2_110_BulliesAndTraps:PersistentLevel.PP_Plank_PressurePlate2",
+  "/Game/Levels/School/SubLevels/LVL_2_111_TrapsIntro.LVL_2_111_TrapsIntro:PersistentLevel.PP_Plank_PressurePlate3",
+  "/Game/Levels/School/SubLevels/LVL_2_115_BulliesTakeSix.LVL_2_115_BulliesTakeSix:PersistentLevel.PP_BullyTrapLocker_2",
+  "/Game/Levels/School/SubLevels/LVL_2_115_LightTrapPuzzle.LVL_2_115_LightTrapPuzzle:PersistentLevel.PP_Floorboard_PressurePlate3",
+  "/Game/Levels/School/SubLevels/LVL_2_200_MusicRoom.LVL_2_200_MusicRoom:PersistentLevel.PP_RegularCrank_2",
+  "/Game/Levels/School/SubLevels/LVL_2_200_MusicRoom.LVL_2_200_MusicRoom:PersistentLevel.BP_Piano_2",
+  "/Game/Levels/School/SubLevels/LVL_2_200_MusicRoom.LVL_2_200_MusicRoom:PersistentLevel.BP_PianoDrop_2",
+  "/Game/Levels/School/SubLevels/LVL_2_201_TeacherBuildup_SixRevenge.LVL_2_201_TeacherBuildup_SixRevenge:PersistentLevel.BP_CosmeticDraggable103_2",
+  "/Game/Levels/School/SubLevels/LVL_2_201_TeacherBuildup_SixRevenge.LVL_2_201_TeacherBuildup_SixRevenge:PersistentLevel.SmartPointActor_4",
+  "/Game/Levels/School/SubLevels/LVL_2_205_MusicRoom_Teacher_2.LVL_2_205_MusicRoom_Teacher_2:PersistentLevel.BP_PlaypalSixSpawner21",
+  "/Game/Levels/School/SubLevels/LVL_2_205_MusicRoom_Teacher_2.LVL_2_205_MusicRoom_Teacher_2:PersistentLevel.SmartPointActor_1",
+  "/Game/Levels/School/SubLevels/LVL_2_600_BackAlleyWallClimb.LVL_2_600_BackAlleyWallClimb:PersistentLevel.BP_PushableDumpsterLid_2",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_010_EnterHallway.LVL_3_010_EnterHallway:PersistentLevel.PP_DoubleDoors_2",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_070_LobbyHUB.LVL_3_070_LobbyHUB:PersistentLevel.BP_TVEvents_2",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_338_CeilingTilesRoom.LVL_3_338_CeilingTilesRoom:PersistentLevel.PP_DraggableMorgueDrawer12",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_370_DoctorBeds.LVL_3_370_DoctorBeds:PersistentLevel.SmartPointActor1_SixHideFromDoctor",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_370_DoctorBeds.LVL_3_370_DoctorBeds:PersistentLevel.SP_DocTakesCareOfDyingPatient11",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_370_DoctorBeds.LVL_3_370_DoctorBeds:PersistentLevel.SP_DocTakesCareOfDyingPatient14",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_370_DoctorBeds.LVL_3_370_DoctorBeds:PersistentLevel.SP_DocTakesCareOfDyingPatient12",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_370_DoctorBeds.LVL_3_370_DoctorBeds:PersistentLevel.SP_DocTakesCareOfDyingPatient13",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_370_DoctorBeds.LVL_3_370_DoctorBeds:PersistentLevel.SP_DocTakesCareOfDyingPatient10",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_370_DoctorBeds.LVL_3_370_DoctorBeds:PersistentLevel.PP_RegularButton2",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_375_PatientFuseRoom.LVL_3_375_PatientFuseRoom:PersistentLevel.PP_ExchangeHatch2_2",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_460_DoctorMorgueRoomCrank.LVL_3_460_DoctorMorgueRoomCrank:PersistentLevel.PP_DraggableMorgueDrawer4",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_460_DoctorMorgueRoomCrank.LVL_3_460_DoctorMorgueRoomCrank:PersistentLevel.PP_FuseBox_Single_2",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_469_DoctorChaseBeds.LVL_3_469_DoctorChaseBeds:PersistentLevel.BP_PlaypalSixSpawner8",
+  "/Game/Levels/Hospital/SubLevels/LVL_3_470_DoctorIncineratorRoom.LVL_3_470_DoctorIncineratorRoom:PersistentLevel.PP_WallSwitch7",
+  "/Game/Levels/PaleCity/SubLevels/LVL_4_110_ApartmentTVRoom_TVEvent.LVL_4_110_ApartmentTVRoom_TVEvent:PersistentLevel.SP_StandbyPoint2_2",
+  "/Game/Levels/PaleCity/SubLevels/LVL_4_110_ApartmentTVRoom_TVEvent.LVL_4_110_ApartmentTVRoom_TVEvent:PersistentLevel.HeliosPlayerStart5",
+  "/Game/Levels/PaleCity/SubLevels/LVL_4_110_ApartmentTVRoom_TVEvent.LVL_4_110_ApartmentTVRoom_TVEvent:PersistentLevel.BP_TVEvents_2",
+  "/Game/Levels/PaleCity/SubLevels/LVL_4_170_ElevatorStairwell.LVL_4_170_ElevatorStairwell:PersistentLevel.SmartPointActor_1",
+  "/Game/Levels/PaleCity/SubLevels/LVL_4_170_ElevatorStairwell.LVL_4_170_ElevatorStairwell:PersistentLevel.PP_ElevatorSimple_2",
+  "/Game/Levels/PaleCity/SubLevels/LVL_4_170_ElevatorStairwell.LVL_4_170_ElevatorStairwell:PersistentLevel.PP_Padlock_02_2",
+  "/Game/Levels/PaleCity/SubLevels/LVL_4_170_ElevatorStairwell.LVL_4_170_ElevatorStairwell:PersistentLevel.PP_WallSwitch2_4",
+  "/Game/Levels/PaleCity/SubLevels/LVL_4_170_ElevatorStairwell.LVL_4_170_ElevatorStairwell:PersistentLevel.FallingCeilingStartTrigger",
+  "/Game/Levels/Wilderness/GamescomSublevels/LVL_GC_151_Cabin_Hallway.LVL_GC_151_Cabin_Hallway:PersistentLevel.SP_StandbyPoint2_2",
+  "/Game/Levels/Wilderness/GamescomSublevels/LVL_GC_1_500_HuntingGrounds.LVL_GC_1_500_HuntingGrounds:PersistentLevel.PTV_PlayerCheatFailsafe",
+  "/Game/Levels/Wilderness/GamescomSublevels/LVL_GC_570_ToolShed.LVL_GC_570_ToolShed:PersistentLevel.SmartPointActor_SixShed",
+}
+CASTA = CASTA or { objs = {}, at = -9999 }
+function castActorsNear()
+  if S.frames - CASTA.at > 150 then
+    CASTA.at, CASTA.objs = S.frames, {}
+    for _, path in ipairs(PFE_CASTACT) do
+      local o = nil; pcall(function() o = StaticFindObject(path) end)
+      if valid(o) then CASTA.objs[#CASTA.objs + 1] = o end
+    end
+  end
+  local out = {}
+  for _, o in ipairs(CASTA.objs) do
+    pcall(function()
+      if not valid(o) then return end
+      local l = o:K2_GetActorLocation()
+      for _, h in ipairs({ S.mono, S.six }) do
+        if valid(h) then local p = h:K2_GetActorLocation(); if math.sqrt((p.X - l.X)^2 + (p.Y - l.Y)^2 + (p.Z - l.Z)^2) < 4000 then out[#out + 1] = o; return end end
+      end
+    end)
+  end
+  return out
+end
 function pfeCast(v)
   local nm, lv = "", ""
   pcall(function() nm = v:GetFName():ToString() end)
@@ -27535,6 +27619,11 @@ function pinTick(force)
       end
       if S.frames >= untilF then SCN.pinMono[la] = nil; if SCN.pinMonoFar then SCN.pinMonoFar[la] = nil end end
     end
+  end)
+  -- v0.9.173: предметы-постановки (PFE_CASTACT) — «игрок» для них Моно (флаг 4), пока Шестая у игрока 2
+  pcall(function()
+    if not (SIX_PLAYER and SIXP and SIXP.on) then return end
+    for _, o in ipairs(castActorsNear()) do local k = string.format("%x", addrOf(o)); if not want[k] then add(o, 4, "постановка: игрок — Моно") end end
   end)
   local keys = {}; for k in pairs(want) do keys[#keys + 1] = k end; table.sort(keys)
   local parts = {}; for _, k in ipairs(keys) do parts[#parts + 1] = k .. "," .. want[k] end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.177"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.178"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10939,6 +10939,7 @@ end
 -- v0.9.174: ЗОНЫ-ПОСТАНОВКИ ЖДУТ ОБОИХ. Пока Шестая у игрока 2, зона из PFE_CAST выключена (столкновения), если хоть один
 -- герой дальше CAST_NEAR от неё; подошли оба — включается, сценарию «вошёл» за того, кто уже внутри (как gateOpen)
 CAST_NEAR = 500
+CAST_OTHER = 1000
 CGATE = CGATE or { list = nil, at = -9999, gated = {} }
 function cgDist(b, p)
   local dx = math.max(0, math.abs(p.X - b.o.X) - b.e.X); local dy = math.max(0, math.abs(p.Y - b.o.Y) - b.e.Y); local dz = math.max(0, math.abs(p.Z - b.o.Z) - b.e.Z)
@@ -10971,10 +10972,12 @@ function castGateTick()
     pcall(function()
       if not valid(z.v) then return end
       local dm, dx = cgDist(z.b, pm), cgDist(z.b, px)
-      local both = dm < CAST_NEAR and dx < CAST_NEAR
+      -- v0.9.178: зону включает Моно (фильтр), ей нужно лишь, чтобы Шестая была рядом (оригинал: ИИ-Шестая в ~5 м за Моно).
+      -- v0.9.174–177 требовали обоих в 5 м — зона в углу у шкафа мигала и не срабатывала
+      local both = dx < CAST_OTHER
       local g = CGATE.gated[z.a]
       if not both and not g then
-        if dm > CAST_NEAR + 1500 and dx > CAST_NEAR + 1500 then return end   -- оба далеко — не трогаем
+        if dm > CAST_OTHER + 1500 and dx > CAST_OTHER + 1500 then return end   -- оба далеко — не трогаем
         z.v:SetActorEnableCollision(false)
         CGATE.gated[z.a] = { v = z.v, n = z.n }
         log("зоны-постановки: %s ждёт обоих (Моно %.0f см, Шестая %.0f см) — выключена", z.n, dm, dx)
@@ -27718,18 +27721,22 @@ function pinTick(force)
   end)
   -- v0.9.173: предметы-постановки (PFE_CASTACT) — «игрок» для них Моно (флаг 4), пока Шестая у игрока 2
   pcall(function()
-    if not (SIX_PLAYER and SIXP and SIXP.on) then return end
+    if not (SIX_PLAYER and ((SIXP and SIXP.on) or (ORL and ORL.cur and ORL.cur.cast))) then return end
     -- v0.9.174: «игрок» для предмета-постановки — ДАЛЬНИЙ из героев: предмет (шкаф хулиганов) срабатывает, только когда
     -- рядом оба. Пользователь: «шкаф и на Моно не должен упасть, пока оба героя не прибегут» (ИИ-Шестая в игре всегда рядом)
     for _, o in ipairs(castActorsNear()) do
       local k = string.format("%x", addrOf(o))
       if not want[k] then
         local far = 4
-        pcall(function()
+        -- v0.9.178: сцена началась (Шестая у ИИ ради постановки) — «игрок» только Моно: шкаф запирает Моно, пока Шестая
+        -- идёт на точку. До начала — дальний герой (не сработать раньше). v0.9.177: «дальний» и во время сцены — шкаф ждал
+        -- Шестую под собой и упал на обоих, она застряла
+        local scene = ORL and ORL.cur and ORL.cur.cast
+        if not scene then pcall(function()
           local l = o:K2_GetActorLocation(); local m, x = S.mono:K2_GetActorLocation(), S.six:K2_GetActorLocation()
           local dm = math.sqrt((m.X - l.X)^2 + (m.Y - l.Y)^2 + (m.Z - l.Z)^2); local dx = math.sqrt((x.X - l.X)^2 + (x.Y - l.Y)^2 + (x.Z - l.Z)^2)
           if dx > dm + 50 then far = 1 end
-        end)
+        end) end
         add(o, far, far == 1 and "постановка: ждёт Шестую (игрок — дальний герой)" or "постановка: игрок — Моно")
       end
     end

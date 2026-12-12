@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.142"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.143"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24416,6 +24416,21 @@ function latchNodeW(p, off)
   local w = PK_f32(o, 0); if w < 0 then w = 0 elseif w > 1 then w = 1 end
   return w
 end
+-- вес узла и настоящее время клипа n в нём — двумя чтениями за такт (вес + заголовок массива, потом элемент)
+function heroNodeState(p, off, n)
+  local a = rifleAnim(n); local aA = a and addrOf(a)
+  local base = heroOvrNodes(p)
+  if not (aA and base) then return nil end
+  local o = peekRun({ { base + off + 0x1C, 4 }, { base + off + 0x140, 16 } }) or {}
+  if not o[1] or o[1] == "ERR" then return nil end
+  local w = PK_f32(o[1], 0); if w < 0 then w = 0 elseif w > 1 then w = 1 end
+  local h = o[2]
+  if not h or h == "ERR" then return w end
+  local num = PK_i32(h, 8); if num <= 0 or num > 4 then return w end
+  local e = (peekRun({ { PK_u64(h, 0), 0x60 } }) or {})[1]
+  if not e or e == "ERR" or PK_u64(e, 0) ~= aA or PK_f32(e, 0x50) < 0 then return w end
+  return w, PK_f32(e, 0x54)
+end
 -- настоящее время клипа n в узле off (элемент с этим клипом, пред ≥ 0)
 function heroNodeClipTime(p, off, n)
   local a = rifleAnim(n); local aA = a and addrOf(a)
@@ -24428,11 +24443,29 @@ function heroNodeClipTime(p, off, n)
   if not e or e == "ERR" or PK_u64(e, 0) ~= aA or PK_f32(e, 0x50) < 0 then return nil end
   return PK_f32(e, 0x54)
 end
+-- времена смешивания узла подмены (mBlendInTime @0xC8, mBlendOutTime @0xCC): на время щеколды — 0, чтобы поза менялась
+-- сразу, а не за ~0.3 с (журнал: вес 0.55 на такте 4) — пока вес промежуточный, тело в смеси поз рисуется не там
+function latchBlendZero(p, off)
+  local base = heroOvrNodes(p)
+  if not (base and off) then return nil end
+  local old
+  if BLENDBACK then old = BLENDBACK.v; BLENDBACK = nil   -- ещё не вернули с прошлой хватки — прежние значения там
+  else
+    local h = (peekRun({ { base + off + 0xC8, 8 } }) or {})[1]
+    if not h or h == "ERR" then return nil end
+    old = { { base + off + 0xC8, PK_i32(h, 0) }, { base + off + 0xCC, PK_i32(h, 4) } }
+  end
+  local h = string.pack("<i4<i4", old[1][2], old[2][2]):gsub(".", function(c) return string.format("%02x", c:byte()) end)
+  pokeRun({ { base + off + 0xC8, 0 }, { base + off + 0xCC, 0 } })
+  log("дверь сарая: смешивание узла подмены было %.2f/%.2f с — на время щеколды 0", PK_f32(h, 0), PK_f32(h, 4))
+  return old
+end
 function latchShift(p, rel, S, w)
   pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + S.X * w, Y = rel.Y + S.Y * w, Z = rel.Z }, false, {}, true) end)
 end
 LFADE = LFADE or nil
 function latchFadeTick(force)
+  if BLENDBACK then BLENDBACK.n = BLENDBACK.n + 1; if BLENDBACK.n >= 4 then pcall(pokeRun, BLENDBACK.v); BLENDBACK = nil end end
   local f = LFADE
   if not f then return end
   f.n = f.n + 1
@@ -24449,8 +24482,14 @@ function doorLatchHeroEnd(why)
   if valid(h) then
     heroClipStop(h)
     if DLH.ign then pcall(function() if valid(DLH.ign) then DLH.ign:SetIgnoreMoveInput(false) end end); DLH.ign = nil end
+    -- (смешивание узла вернуть через несколько тактов: выход из подмены идёт в следующих кадрах и берёт время отсюда)
+    if DLH.blendOld then BLENDBACK = { v = DLH.blendOld, n = 0 } end
+    local zeroed = DLH.blendOld and true or false
+    DLH.blendOld = nil
     if DLH.rel then
-      if DLH.node and DLH.S then LFADE = { p = h, rel = DLH.rel, S = DLH.S, node = DLH.node, n = 0 }; latchFadeTick()
+      -- выход мгновенный (смешивание 0) — тело на место сразу, в том же такте; иначе — по весу
+      if zeroed then pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end)
+      elseif DLH.node and DLH.S then LFADE = { p = h, rel = DLH.rel, S = DLH.S, node = DLH.node, n = 0 }; latchFadeTick()
       else pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end) end
     end
     if not RIFLEP.st then pcall(rifleRepulsion, h, true) end
@@ -24528,6 +24567,7 @@ function doorLatchHero(lvl, who, r, t)
     local okM = true   -- сдвиг — по весу подмены, каждый такт (ниже)
     -- (смешивание входа/выхода — 0: тело сдвинуто на ~4 м, а смешивание идёт между позами в осях меша — 0.2 с тело
     -- пролетало бы от сдвинутого места к своему: «телепортирует в середину комнаты», v0.9.130–132)
+    pcall(function() local _, _, key = heroOvrNodes(p); if key and HNODEACT[key] then DLH.node = HNODEACT[key]; DLH.blendOld = latchBlendZero(p, DLH.node) or false end end)
     local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
     log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
     return
@@ -24542,8 +24582,11 @@ function doorLatchHero(lvl, who, r, t)
     local okN, _, offN = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor")
     if okN and offN then DLH.node = offN; log("дверь сарая: подмена щеколды играет (узел +0x%X, такт %d)", offN, DLH.pn) end
   end
+  if DLH.node and not DLH.blendOld then local okB, bo = pcall(latchBlendZero, p, DLH.node); DLH.blendOld = okB and bo or false end
+  local realT = nil
   if DLH.node and DLH.S then
-    local w = latchNodeW(p, DLH.node)
+    local w, rt = heroNodeState(p, DLH.node, "ANIM_Six_HunterShedCloseDoor")
+    realT = rt
     if w then
       latchShift(p, DLH.rel, DLH.S, w)
       if w > (DLH.wMax or 0) then DLH.wMax = w end
@@ -24569,10 +24612,7 @@ function doorLatchHero(lvl, who, r, t)
   -- из узла (свой счёт уплывал), и не ниже CLOSED: в клипе Шестой до 2.6 с тело идёт от середины комнаты к двери — при
   -- отодвигании туда-сюда клип героя уезжал ниже 2.6, «буквально двигал щеколду и телепортировался в середину комнаты»
   local pos = heroClipPos(p)
-  if DLH.node then
-    local real = heroNodeClipTime(p, DLH.node, "ANIM_Six_HunterShedCloseDoor")
-    if real then local hc = HCLIP[addrOf(p)]; if hc then hc.at = real end; pos = real end
-  end
+  if realT then local hc = HCLIP[addrOf(p)]; if hc then hc.at = realT end; pos = realT end
   local adj = 0; if pos >= 0 then adj = math.max(-2, math.min(2, (math.max(t, DOORT.CLOSED + 0.02) - pos) * 2)) end
   local rr = r + adj
   if pos >= 0 and pos <= DOORT.CLOSED + 0.03 and rr < 0 then rr = 0 end
@@ -24837,11 +24877,16 @@ function heroOvrNodes(p)
     HNODES[key] = list
     log("анимация героя: в %s узлов подмены %d (классы %s)", key, #list, table.concat(names, " → "))
   end
-  return addrOf(ai), HNODES[key]
+  return addrOf(ai), HNODES[key], key
 end
+-- v0.9.143: узел, который на деле играет подмену (у Моно +0x24F20), — один на класс анимации; запоминаем при первой находке.
+-- Дальше — только он: обход 67 узлов через файлы ln2_peek/ln2_poke каждый такт тормозил весь мод до ~2 тактов в секунду
+-- (журнал v0.9.142: такт 4 щеколды через 1.8 с после старта) — сдвиг тела отставал, Моно «исчезал» и мотался
+HNODEACT = HNODEACT or {}
 function heroStartAt(p, pos)
-  local base, list = heroOvrNodes(p)
+  local base, list, key = heroOvrNodes(p)
   if not (base and list and #list > 0) then return nil end
+  if key and HNODEACT[key] then list = { HNODEACT[key] } end
   local old, put = {}, {}
   for i0 = 1, #list, 60 do
     local req = {}
@@ -24865,7 +24910,8 @@ end
 -- проверка: играет ли подмена с клипом n (узел, где элемент с этим клипом и предыдущее время ≥ 0): время и вес узла
 function heroClipProbe(p, n)
   local a = rifleAnim(n); local aA = a and addrOf(a)
-  local base, list = heroOvrNodes(p)
+  local base, list, key = heroOvrNodes(p)
+  if key and HNODEACT[key] then list = { HNODEACT[key] } end
   if not (aA and base) then return "нет данных" end
   local res, active = {}, false
   for i0 = 1, #list, 60 do
@@ -24884,6 +24930,7 @@ function heroClipProbe(p, n)
     end
   end
   local sc = -1; pcall(function() sc = p.Mesh.GlobalAnimRateScale end)
+  if active and key and not HNODEACT[key] then HNODEACT[key] = active; log("анимация героя: подмену в %s играет узел +0x%X — дальше только он", key, active) end
   return (#res > 0 and table.concat(res, "; ") or "клипа нет ни в одном узле") .. string.format(" | скорость меша %.2f", sc), active
 end
 function heroStartBack(h)

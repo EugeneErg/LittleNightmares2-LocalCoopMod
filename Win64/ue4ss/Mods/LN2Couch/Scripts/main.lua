@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.148"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.149"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24460,38 +24460,6 @@ function latchBlendZero(p, off)
   log("дверь сарая: смешивание узла подмены было %.2f/%.2f с — на время щеколды 0", PK_f32(h, 0), PK_f32(h, 4))
   return old
 end
--- v0.9.148: СДВИГ ТЕЛА ПО ВЕСУ — КАЖДЫЙ КАДР. Клип Шестой рисует тело в ~4 м от корня, меш сдвинут обратно на вес × 4 м.
--- Пока это делалось по тактам мода (~0.1 с), вход/выход и любые колебания веса узла уносили тело (v0.9.130–145). Хук на
--- ReceiveTick пешки героя (он работал в замере дрожи камер — CFD): каждый кадр сдвиг = вес узла подмены × полный сдвиг.
--- Тело в смеси поз остаётся там, где герой, при любом весе — смешивание узла штатное (0.2 с), без обнуления и пряток
-LSYNC = LSYNC or { hooked = {} }
-function latchSyncHook(p)
-  local c = nil; pcall(function() c = p:GetClass() end); local depth = 0
-  while c and c:IsValid() and depth < 5 do
-    local path = nil
-    pcall(function() c:ForEachFunction(function(fn) if fn:GetFName():ToString() == "ReceiveTick" then path = fn:GetFullName():gsub("^Function ", "") end end) end)
-    if path then
-      if LSYNC.hooked[path] == nil then
-        local ok, e = pcall(function() RegisterHook(path, function(ctx) if DLH.h or LFADE then pcall(latchFrameSync, ctx) end end) end)
-        LSYNC.hooked[path] = ok
-        log("дверь сарая: покадровый сдвиг тела через %s — %s", path, ok and "есть" or tostring(e))
-      end
-      if LSYNC.hooked[path] then return true end
-    end
-    local ok, sup = pcall(function() return c:GetSuperStruct() end); c = ok and sup or nil; depth = depth + 1
-  end
-  return false
-end
-function latchFrameSync(ctx)
-  local pw = ctx:get()
-  local a = addrOf(pw)
-  if DLH.h and a == addrOf(DLH.h) and DLH.node and DLH.S and DLH.rel then
-    local w = latchNodeW(DLH.h, DLH.node)
-    if w then latchShift(DLH.h, DLH.rel, DLH.S, w); LSYNC.frames = (LSYNC.frames or 0) + 1 end
-  elseif LFADE and valid(LFADE.p) and a == addrOf(LFADE.p) then
-    latchFadeTick()
-  end
-end
 function latchShift(p, rel, S, w)
   pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + S.X * w, Y = rel.Y + S.Y * w, Z = rel.Z }, false, {}, true) end)
 end
@@ -24526,8 +24494,7 @@ function doorLatchHeroEnd(why)
     end
     if not RIFLEP.st then pcall(rifleRepulsion, h, true) end
     pcall(rifleAbi, h, false)
-    log("дверь сарая: %s отпустил щеколду (%s) — тело как было; поворот между тактами до %.0f°; покадровых сдвигов %d", DLH.n or "?", why, DLH.yawMax or 0, LSYNC.frames or 0)
-    LSYNC.frames = 0
+    log("дверь сарая: %s отпустил щеколду (%s) — тело как было; поворот между тактами до %.0f°", DLH.n or "?", why, DLH.yawMax or 0)
     DLH.yawMax = nil
   end
   DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go, DLH.pn, DLH.S, DLH.node, DLH.stickLogged = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
@@ -24600,9 +24567,8 @@ function doorLatchHero(lvl, who, r, t)
     local okM = true   -- сдвиг — по весу подмены, каждый такт (ниже)
     -- (смешивание входа/выхода — 0: тело сдвинуто на ~4 м, а смешивание идёт между позами в осях меша — 0.2 с тело
     -- пролетало бы от сдвинутого места к своему: «телепортирует в середину комнаты», v0.9.130–132)
-    pcall(function() local _, _, key = heroOvrNodes(p); if key and HNODEACT[key] then DLH.node = HNODEACT[key]; DLH.blendOld = false end end)
-    pcall(latchSyncHook, p)
-    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.2, 0.2)
+    pcall(function() local _, _, key = heroOvrNodes(p); if key and HNODEACT[key] then DLH.node = HNODEACT[key]; DLH.blendOld = latchBlendZero(p, DLH.node) or false end end)
+    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
     log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
     return
   end
@@ -24616,7 +24582,7 @@ function doorLatchHero(lvl, who, r, t)
     local okN, _, offN = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor")
     if okN and offN then DLH.node = offN; log("дверь сарая: подмена щеколды играет (узел +0x%X, такт %d)", offN, DLH.pn) end
   end
-  if DLH.node and DLH.blendOld == nil then DLH.blendOld = false end
+  if DLH.node and not DLH.blendOld then local okB, bo = pcall(latchBlendZero, p, DLH.node); DLH.blendOld = okB and bo or false end
   local realT = nil
   if DLH.node and DLH.S then
     local w, rt = heroNodeState(p, DLH.node, "ANIM_Six_HunterShedCloseDoor")
@@ -24627,7 +24593,7 @@ function doorLatchHero(lvl, who, r, t)
       -- подмену сняли (вес был > 0.5, стал < 0.05) — запускаем заново, не больше 3 раз
       if DLH.wMax > 0.5 and w < 0.05 and (DLH.re or 0) < 3 then
         DLH.re = (DLH.re or 0) + 1; DLH.wMax = 0
-        local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.2, 0.2)
+        local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
         log("дверь сарая: подмену щеколды сняли (вес %.2f) — запускаю заново (%d): %s", w, DLH.re, tostring(okA))
       end
     end
@@ -24637,7 +24603,7 @@ function doorLatchHero(lvl, who, r, t)
     log("дверь сарая: проверка клипа щеколды (такт %d): %s", DLH.pn, tostring(r0))
     -- подмена не началась — запускаем заново (одна попытка на такте 4)
     if ok and not act and DLH.pn == 4 then
-      local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.2, 0.2)
+      local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
       log("дверь сарая: клип щеколды не начался — запускаю заново с %.2f с: %s", t, tostring(okA))
     end
   end
@@ -24904,11 +24870,7 @@ function heroOvrNodes(p)
       c:ForEachProperty(function(q)
         if q:GetClass():GetFName():ToString() == "StructProperty" then
           local sn = ""; pcall(function() sn = q:GetStruct():GetFName():ToString() end)
-          if sn == "AnimNode_HeliosOverride" then
-            list[#list + 1] = q:GetOffset_Internal()
-            -- (опыты seek1–5, журналы v0.9.143–145: подмену играет AnimGraphNode_HeliosOverride_2, у Моно +0x24F20)
-            if q:GetFName():ToString() == "AnimGraphNode_HeliosOverride_2" and not HNODEACT[key] then HNODEACT[key] = q:GetOffset_Internal() end
-          end
+          if sn == "AnimNode_HeliosOverride" then list[#list + 1] = q:GetOffset_Internal() end
         end
       end)
       local ok, sup = pcall(function() return c:GetSuperStruct() end)

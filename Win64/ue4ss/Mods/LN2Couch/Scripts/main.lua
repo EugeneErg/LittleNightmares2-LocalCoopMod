@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.126"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.127"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24688,7 +24688,14 @@ function heroClipTick(p, now)
   if h.last then h.at = h.at + h.rate * (now - h.last) end
   h.last = now
   -- (сторож по mAnimationSequenceOverrideData.mIsSet не годится: опыт set1 — поле всегда false, и когда подмена играет)
-  if h.target and h.at >= h.target then
+  -- v0.9.127: перемотка с торможением у цели (скорость = остаток / 0.15 с, от 1.5 до 12). ×12 при такте 0.07–0.09 с
+  -- перескакивал до ~1 с (опыт cdr2): при цели 6.95 у клипа 6.97 подмена доходила до конца и сама кончалась —
+  -- «ружьё удалось, но Моно при этом просто стоял»
+  if h.target and h.at < h.target - 0.03 then
+    local r = math.max(1.5, math.min(12, (h.target - h.at) / 0.15))
+    if r ~= h.rate then h.rate = r; pcall(function() p.Mesh.GlobalAnimRateScale = r end) end
+  end
+  if h.target and h.at >= h.target - 0.03 then
     h.target = nil; h.rate = h.want
     pcall(function() p.Mesh.GlobalAnimRateScale = h.want end)
     pcall(function() p.Mesh:SetVisibility(true, true) end)
@@ -24782,7 +24789,7 @@ function riflePutDown(lvl, rifle, h, why)
   if hc and hc.n == "ANIM_Six_HunterShedPickUpRifle" and not hc.target then
     heroClipRate(h, -1.0)                                   -- ещё в подъёме — тот же клип назад с текущего места
   else
-    pos = RIFLE_PICK_END
+    pos = RIFLE_PICK_END - 0.25   -- запас до конца клипа (6.97): подмена у конца кончается сама
     okH = rifleClip(h, "ANIM_Six_HunterShedPickUpRifle", false, pos, -1.0)   -- держал — подъём с конца, назад
   end
   pcall(function() lvl.CurrentSixAction = FName("None") end)

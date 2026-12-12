@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.153"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.154"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24644,17 +24644,31 @@ function doorPushAnim(p, nm, pushing, moving)
   local st = DPUSH[k] or {}; DPUSH[k] = st
   -- занят другим (щеколда, ружьё, клип героя) — не трогаем
   local busy = DLH.h == p or DLH.go == p or RIFLEP.holder == p or (HCLIP and HCLIP[k] ~= nil)
-  if busy then if st.anim then st.anim = nil end; return end
+  if busy then if st.anim then st.anim = nil end; if st.rel then pcall(function() p.Mesh:K2_SetRelativeLocation(st.rel, false, {}, true) end); st.rel = nil end; return end
   if not pushing then
     st.off = (st.off or 0) + 1
     if st.anim and st.off >= 3 then
       pcall(function() p.mAnimationOverrideComponent:StopAnimationSequenceOverride(false) end)
       st.anim = nil
     end
+    -- тело назад на место — за 3 такта
+    if st.rel and not st.anim then
+      st.back = math.max(0, (st.back or 0) - 7)
+      pcall(function() p.Mesh:K2_SetRelativeLocation({ X = st.rel.X - st.back, Y = st.rel.Y, Z = st.rel.Z }, false, {}, true) end)
+      if st.back <= 0 then st.rel = nil end
+    end
     return
   end
   st.off = 0
-  local want = moving and "ANIM_Player_PushingWithEffortFast" or "ANIM_Player_PushPanelPose"
+  -- v0.9.154: PushPanelPose на теле — T-поза (пользователь: «когда некуда толкать — в Т-позу», и снаружи — там дверь
+  -- «не едет»): похоже, это поза-добавка для смешивания, сама по себе не годится. Всегда PushingWithEffortFast; а руки
+  -- в этой позе уходили сквозь дверь (наклон вперёд ~20 см) — тело отодвигаем назад на 20 см (за 3 такта)
+  local want = "ANIM_Player_PushingWithEffortFast"
+  if not st.rel then pcall(function() local v = p.Mesh.RelativeLocation; st.rel = { X = v.X, Y = v.Y, Z = v.Z } end); st.back = 0 end
+  if st.rel and (st.back or 0) < 20 then
+    st.back = math.min(20, (st.back or 0) + 7)
+    pcall(function() p.Mesh:K2_SetRelativeLocation({ X = st.rel.X - st.back, Y = st.rel.Y, Z = st.rel.Z }, false, {}, true) end)
+  end
   if want ~= st.anim then
     local path = "/Game/Characters/Player/Animations/" .. want .. "." .. want
     local a = StaticFindObject(path)

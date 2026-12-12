@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.183"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.184"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11014,7 +11014,19 @@ function castWalkEnd(why)
   if c.r and ORL.cur == c.r then pcall(orlEnd, c.r, "постановка: %s", why) end
   log("постановка: %s — %s", tostring(c.name), why)
 end
+function castWalkDiag()
+  local c = CASTWALK; if not c then return end
+  c.dn = (c.dn or 0) + 1
+  if c.dn % 10 ~= 1 then return end
+  pcall(function()
+    local m = S.mono:K2_GetActorLocation(); local x = valid(S.six) and S.six:K2_GetActorLocation() or nil
+    local mode = -1; pcall(function() mode = S.mono.CharacterMovement.MovementMode end)
+    local f = math.floor
+    log("постановка (разбор): Моно (%d, %d, %d) режим %s | Шестая %s | этап %s", f(m.X), f(m.Y), f(m.Z), tostring(mode), x and string.format("(%d, %d, %d)", f(x.X), f(x.Y), f(x.Z)) or "-", tostring(c.st))
+  end)
+end
 function castWalkTick()
+  pcall(castWalkDiag)
   local c = CASTWALK
   if not c then return end
   local six = S.six
@@ -27817,6 +27829,9 @@ function pinTick(force)
     for la, untilF in pairs(SCN.pinMono or {}) do
       if S.frames < untilF and valid(SCN.obj[la]) and not (SCN.pin[la] and S.frames < SCN.pin[la]) then
         local far = SCN.pinMonoFar and SCN.pinMonoFar[la]
+        -- v0.9.184: в уровне с несыгранной сценой Шестой «напарника нет» (флаг 8) съедало её приказ SP_SixWaitsForPlayer
+        -- (журнал 01:54:40: приказа не было, сцена сразу перешла к SixGetsTaken). Телепорт и так не даём — напарник остаётся
+        if far and castSceneLevel(SCN.obj[la]) then far = nil end
         add(SCN.obj[la], far and 12 or 4, far and "сценарий: Моно вошёл в его зону, Шестая далеко — напарника нет" or "сценарий: Моно вошёл в его зону")
       end
       if S.frames >= untilF then SCN.pinMono[la] = nil; if SCN.pinMonoFar then SCN.pinMonoFar[la] = nil end end

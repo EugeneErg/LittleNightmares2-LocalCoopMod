@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.119"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.120"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24400,6 +24400,60 @@ end
 DOORP = DOORP or {}
 DOORT = { IDX = 8, LEN = 5.667, CLOSED = 2.6, L0 = 4.35, L1 = 4.9, FAST = 4 }
 function doorV2n(x, y) local l = math.sqrt(x * x + y * y); if l < 1e-4 then return 0, 0, 0 end; return x / l, y / l, l end
+-- v0.9.120: ЩЕКОЛДУ ДВИГАЕТ ГЕРОЙ — анимацией Шестой (пользователь: «щеколда закрывается без анимации игрока»).
+-- ANIM_Six_HunterShedCloseDoor (6.0 с, опыт cd1) идёт по тому же времени, что клип двери (дверь у косяка к 2.6, щеколда
+-- 4.4–4.85); тело в ней смещено от точки SixShed (взгляд 90°) к двери (~−110, −377 см). Герою, который двигает щеколду: взгляд
+-- точки, тот же клип одним клипом на теле на времени клипа двери и с его скоростью, а тело (меш) сдвинуто на (точка − герой) —
+-- оно оказывается там, где стояла бы Шестая. Ходьба на это время запрещена (как держащему ружьё). Отпустил — всё как было
+DLH = DLH or {}
+function doorLatchHeroEnd(why)
+  local h = DLH.h
+  if valid(h) then
+    pcall(function() h.Mesh:SetPlayRate(1.0) end)
+    pcall(function() h.Mesh:SetAnimationMode(0) end)
+    if DLH.rel then pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end) end
+    pcall(rifleRepulsion, h, true); pcall(rifleAbi, h, false)
+    log("дверь сарая: %s отпустил щеколду (%s) — тело как было", DLH.n or "?", why)
+  end
+  DLH.h, DLH.rel, DLH.n, DLH.off = nil, nil, nil, nil
+end
+function doorLatchHero(lvl, who, r, t)
+  local p = (who == "Моно" and S.mono) or (who == "Шестая" and S.six) or nil
+  if DLH.h and (not valid(DLH.h) or (p ~= DLH.h)) then
+    DLH.off = (DLH.off or 0) + 1
+    if DLH.off >= 4 or not valid(DLH.h) then doorLatchHeroEnd("действие отпущено") end
+    return
+  end
+  DLH.off = 0
+  if not p then return end
+  local a = rifleAnim and rifleAnim("ANIM_Six_HunterShedCloseDoor")
+  if not a then return end
+  if not DLH.h then
+    local sp = DOORP.sp
+    local spL, yaw = nil, 90
+    pcall(function() spL = sp.mSmartPointComponent:GetMoveToLocation() end)
+    pcall(function() yaw = sp:K2_GetActorRotation().Yaw end)
+    if not spL then return end
+    pcall(function() p.mFlowControlComponent:ReleaseGrab() end)
+    pcall(rifleRepulsion, p, false); pcall(rifleAbi, p, true)
+    pcall(function() p:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, false) end)
+    local hl = p:K2_GetActorLocation()
+    local dx, dy = spL.X - hl.X, spL.Y - hl.Y
+    local cy, sy = math.cos(math.rad(yaw)), math.sin(math.rad(yaw))
+    local lx, ly = dx * cy + dy * sy, -dx * sy + dy * cy     -- в местные оси героя (вперёд, вправо)
+    local rel = nil; pcall(function() local v = p.Mesh.RelativeLocation; rel = { X = v.X, Y = v.Y, Z = v.Z } end)
+    if not rel then return end
+    DLH.h, DLH.n, DLH.rel = p, who, rel
+    local okM = pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + lx, Y = rel.Y + ly, Z = rel.Z }, false, {}, true) end)
+    local okA = pcall(function() p.Mesh:PlayAnimation(a, false); p.Mesh:SetPosition(t, false); p.Mesh:SetPlayRate(r) end)
+    log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
+    return
+  end
+  -- скорость — как у двери; разошлись больше чем на 0.1 с — поправка места
+  pcall(function() p.Mesh:SetPlayRate(r) end)
+  local pos = t; pcall(function() pos = p.Mesh:GetPosition() end)
+  if math.abs(pos - t) > 0.1 then pcall(function() p.Mesh:SetPosition(t, false) end) end
+end
 function shedDoorTick()
   if not S.coop then return end
   local lvl, door = DOORP.lvl, DOORP.door
@@ -24438,6 +24492,7 @@ function shedDoorTick()
     end
   end
   if DOORP.st and ds ~= 2 then
+    if DLH.h then pcall(doorLatchHeroEnd, "дверь ушла из «закрывается»") end
     rate(1.0); DOORP.st = nil
     log("дверь сарая: состояние %s — %s", tostring(ds), isOpenState and "снова открыта, жду толчка заново" or "дальше правит игра")
   end
@@ -24468,6 +24523,8 @@ function shedDoorTick()
     local side = -(rx * mx + ry * my)          -- > 0 — со стороны сарая
     local iv = p:GetLastMovementInputVector()
     local ix, iy, il = doorV2n(iv.X, iv.Y)
+    -- герой двигает щеколду (ходьба запрещена — ввод может обнулиться): пока зажато действие — то же направление
+    if DLH.h == p and act and il < 0.3 then if DLH.dir == "F" then latF = latF or name else latB = latB or name end; return end
     if il < 0.3 then return end
     local toM = ix * mx + iy * my
     local toU = ix * ux + iy * uy                -- > 0 — от петель к ручке
@@ -24482,7 +24539,8 @@ function shedDoorTick()
       end
     end
   end
-  local a1 = (PADS.slots and PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger")
+  local a1 = false
+  if PADS.slots and PADS.slots[0] then a1 = PADS.slots[0].rt > 0.5 else a1 = isDown(S.pc1, "Gamepad_RightTrigger") end
   local a2 = false; pcall(function() a2 = p2RtHeld() end)
   pcall(hero, S.mono, "Моно", a1)
   pcall(hero, S.six, "Шестая", a2)
@@ -24518,6 +24576,8 @@ function shedDoorTick()
     else what = outP .. " толкает — заперто" end
   elseif inP and outP then what = "толкают с двух сторон" end
   rate(r)
+  if latF then DLH.dir = "F" elseif latB then DLH.dir = "B" end
+  pcall(doorLatchHero, lvl, (t >= DOORT.CLOSED - 0.05) and (latF or latB) or nil, r, t)
   if what ~= DOORP.what then log("дверь сарая: %s (клип %.2f с)", what, t); DOORP.what = what end
   local latched = lockD >= 40
   -- щеколда прошла половину хода (от 10 до 44 см — с 25) — доезжает сама до конца клипа. Журнал v0.9.118 16:56:20: задвигали

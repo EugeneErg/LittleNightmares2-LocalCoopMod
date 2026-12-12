@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.139"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.140"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24448,15 +24448,17 @@ function doorLatchHeroEnd(why)
   local h = DLH.h
   if valid(h) then
     heroClipStop(h)
+    if DLH.ign then pcall(function() if valid(DLH.ign) then DLH.ign:SetIgnoreMoveInput(false) end end); DLH.ign = nil end
     if DLH.rel then
       if DLH.node and DLH.S then LFADE = { p = h, rel = DLH.rel, S = DLH.S, node = DLH.node, n = 0 }; latchFadeTick()
       else pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end) end
     end
     if not RIFLEP.st then pcall(rifleRepulsion, h, true) end
     pcall(rifleAbi, h, false)
-    log("дверь сарая: %s отпустил щеколду (%s) — тело как было", DLH.n or "?", why)
+    log("дверь сарая: %s отпустил щеколду (%s) — тело как было; поворот между тактами до %.0f°", DLH.n or "?", why, DLH.yawMax or 0)
+    DLH.yawMax = nil
   end
-  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go, DLH.pn, DLH.S, DLH.node = nil, nil, nil, nil, nil, nil, nil, nil, nil
+  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go, DLH.pn, DLH.S, DLH.node, DLH.stickLogged = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 end
 function doorLatchHero(lvl, who, r, t)
   local p = (who == "Моно" and S.mono) or (who == "Шестая" and S.six) or nil
@@ -24506,6 +24508,10 @@ function doorLatchHero(lvl, who, r, t)
     local rel = nil; pcall(function() local v = p.Mesh.RelativeLocation; rel = { X = v.X, Y = v.Y, Z = v.Z } end)
     if not rel then return end
     if LFADE then latchFadeTick(true) end
+    -- v0.9.140: ввод ходьбы контроллеру — игнор, пока держит щеколду: стик (который мод читает с геймпада сам) поворачивал
+    -- героя между тактами, а тело сдвинуто на ~4 м от корня — поворот на 30° уносит тело на 2 м: «пока дёргал — то
+    -- телепортировался, то возвращался»
+    pcall(function() local c = p.Controller; if valid(c) then c:SetIgnoreMoveInput(true); DLH.ign = c end end)
     DLH.h, DLH.n, DLH.rel, DLH.yaw, DLH.S, DLH.node = p, who, rel, yaw, { X = lx, Y = ly }, nil
     local okM = true   -- сдвиг — по весу подмены, каждый такт (ниже)
     -- (смешивание входа/выхода — 0: тело сдвинуто на ~4 м, а смешивание идёт между позами в осях меша — 0.2 с тело
@@ -24516,6 +24522,8 @@ function doorLatchHero(lvl, who, r, t)
   end
   -- скорость — как у двери; разошлись больше чем на 0.1 с — поправка места
   pcall(heroClipTick, p, rifleNow(lvl))
+  -- (замер: насколько герой успевает повернуться между тактами — в журнал при отпускании)
+  pcall(function() local y = p:K2_GetActorRotation().Yaw; local d = math.abs(((y - DLH.yaw) + 180) % 360 - 180); if d > (DLH.yawMax or 0) then DLH.yawMax = d end end)
   pcall(heroHoldYaw, p, DLH.yaw)
   DLH.pn = (DLH.pn or 0) + 1
   if not DLH.node then
@@ -24646,6 +24654,10 @@ function shedDoorTick()
         sg = ((-math.sin(cy)) * ux + math.cos(cy) * uy > 0) and 1 or -1
       end)
       if lx * sg > 0 then latB = latB or name else latF = latF or name end
+      if DLH.h == p and not DLH.stickLogged then
+        DLH.stickLogged = true
+        log("дверь сарая: стик %s → %s (знак по камере %d)", lx > 0 and "вправо" or "влево", (lx * sg > 0) and "отодвинуть" or "задвинуть", sg)
+      end
     end
     if (DLH.h == p or DLH.go == p) and act then latH = name; stickLat(); return end
     -- хватка за щеколду: действие у щеколды со стороны сарая, дверь закрыта — без шага и стика

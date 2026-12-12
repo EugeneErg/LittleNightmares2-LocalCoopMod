@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.160"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.161"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10643,6 +10643,37 @@ end
 -- mIgnoreHangingBlockCheck = true (у Моно false) — напарнице-ИИ упор на верёвке не считается, и mIsBlockHit у неё не бывает
 -- (записи tvr1/tvr3: ноги вверх, FeetUp есть, скорость есть, а упора нет — проходит сквозь место удара). Пока Шестой
 -- правит игрок 2 — false, как у Моно; отдали ИИ — прежнее значение
+-- v0.9.161: ПОДСКАЗКИ УМНЫХ ЗОН — ТОЛЬКО ДЛЯ ИИ-НАПАРНИЦЫ. Пользователь: «Шестая уклоняется сама от ловушек» (журнал
+-- 23:04: ловушки-лампы LVL_2_111_TrapsIntro, Шестая в SmartVolume2_1 / SV_SixSneak_UnderLamp, фильтр 4 — только напарница).
+-- Умная зона пишет напарнице на доску /AI/Smart Volume Hint (Sneak/Sprint/Slide/MimicPlayer), а образец
+-- ProcessSmartVolumeHintPattern есть и в мозгу контроллера игрока 2 (разбор 2026-12-11): он держит ей AutoSneak / Sprint /
+-- Slide — героиня сама крадётся под лампами, бежит, скользит. Когда ею играет человек — подсказку с её досок убираем
+SHINT = SHINT or { n = 0 }
+function sixSmartHintTick()
+  if S.frames % 5 ~= 2 then return end
+  local six = S.six
+  if not (S.coop and valid(six)) then return end
+  local isPlayer = false; pcall(function() isPlayer = valid(six.Controller) and cname(six.Controller):find("PlayerPawnController") ~= nil end)
+  if not isPlayer then return end
+  local lib = cbLibG and cbLibG() or StaticFindObject("/Script/Helios.Default__ChalkboardBlueprintsLibrary")
+  if not valid(lib) then return end
+  SHINT.keys = SHINT.keys or {
+    { n = "/AI/Smart Volume Hint", k = lib:MakeChalkboardSectionKeyFromName(FName("/AI/Smart Volume Hint"), { mType = { PinCategory = FName("byte") } }) },
+  }
+  for _, fn in ipairs({ "GetCharacterChalkboardWrapper", "GetAIChalkboardWrapper", "GetPublicInfoChalkboardWrapper" }) do
+    pcall(function()
+      local b = six[fn](six)
+      if not valid(b) then return end
+      for _, k in ipairs(SHINT.keys) do
+        if lib:HasChalkboardValue(b, k.k) then
+          local ok = pcall(function() lib:RemoveChalkboardValue(b, k.k) end)
+          SHINT.n = SHINT.n + 1
+          if SHINT.n <= 30 then log("умные зоны: на доске Шестой-игрока (%s) подсказка %s — убрал (%s): ведёт она сама", fn:gsub("Get", ""):gsub("ChalkboardWrapper", ""), k.n, tostring(ok)) end
+        end
+      end
+    end)
+  end
+end
 SHP = SHP or {}
 function sixHangParityTick()
   if S.frames % 30 ~= 21 then return end
@@ -21575,7 +21606,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

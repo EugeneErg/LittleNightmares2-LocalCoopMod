@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.124"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.125"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24528,7 +24528,16 @@ function shedDoorTick()
     local iv = p:GetLastMovementInputVector()
     local ix, iy, il = doorV2n(iv.X, iv.Y)
     -- герой двигает щеколду (ходьба запрещена — ввод может обнулиться): пока зажато действие — то же направление
-    if DLH.h == p and act and il < 0.3 then if DLH.dir == "F" then latF = latF or name else latB = latB or name end; return end
+    -- герой двигает щеколду: ходьба запрещена — ввод героя обнуляется, поэтому направление — по стику геймпада (ось X), знак
+    -- откалиброван в начале (стик ↔ «к ручке»). Пользователь: «хочется зажать действие и двигать туда-сюда и видеть это»
+    if DLH.h == p and act then
+      local lx = 0
+      pcall(function() local sl = (p == S.mono) and 0 or pickP2Slot(); lx = PADS.slots[sl].lx end)
+      if DLH.sign and math.abs(lx) > 0.35 then
+        if lx * DLH.sign > 0 then latB = latB or name else latF = latF or name end
+      end
+      return
+    end
     if il < 0.3 then return end
     local toM = ix * mx + iy * my
     local toU = ix * ux + iy * uy                -- > 0 — от петель к ручке
@@ -24539,6 +24548,9 @@ function shedDoorTick()
     if act and side > -5 then
       local dx, dy = l.X - lb.X, l.Y - lb.Y
       if dx * dx + dy * dy < 130 * 130 then
+        local lx = 0
+        pcall(function() local sl = (p == S.mono) and 0 or pickP2Slot(); lx = PADS.slots[sl].lx end)
+        if math.abs(lx) > 0.35 and math.abs(toU) > 0.5 then DLH.sign = ((toU > 0) == (lx > 0)) and 1 or -1 end
         if toU < -0.5 then latF = latF or name elseif toU > 0.5 then latB = latB or name end
       end
     end
@@ -24719,7 +24731,9 @@ function rifleRepulsion(p, on)
 end
 -- v0.9.124: держащий — твёрдый (пользователь: «Шестая сквозь Моно проходила, а потом смогла сдвинуть»): отталкивание у обоих
 -- выкл (иначе толкает), а капсула держащего блокирует героев (канал Pawn = 2 → Block = 2); вернуть — прежний ответ
--- (столкновение двух капсул — по меньшему из ответов, поэтому канал Pawn → Block ставим ОБОИМ героям на время удержания)
+-- (столкновение двух капсул — по меньшему из ответов, поэтому Block ставим ОБОИМ героям на время удержания). Мост cap1: капсулы
+-- героев — профиль PlayerPawn, тип объекта — канал 14, друг к другу Overlap (1); канал Pawn (2) у них и так Block — v0.9.124
+-- менял не тот канал («Шестая всё ещё проходила насквозь»)
 function rifleSolid(p, on)
   RIFLEP.capResp = RIFLEP.capResp or {}
   for _, x in ipairs({ S.mono, S.six }) do
@@ -24727,10 +24741,10 @@ function rifleSolid(p, on)
     if valid(cap) then
       local k = addrOf(x)
       if on then
-        if RIFLEP.capResp[k] == nil then pcall(function() RIFLEP.capResp[k] = cap:GetCollisionResponseToChannel(2) end) end
-        pcall(function() cap:SetCollisionResponseToChannel(2, 2) end)
+        if RIFLEP.capResp[k] == nil then pcall(function() RIFLEP.capResp[k] = cap:GetCollisionResponseToChannel(14) end) end
+        pcall(function() cap:SetCollisionResponseToChannel(14, 2) end)
       elseif RIFLEP.capResp[k] ~= nil then
-        pcall(function() cap:SetCollisionResponseToChannel(2, RIFLEP.capResp[k]) end); RIFLEP.capResp[k] = nil
+        pcall(function() cap:SetCollisionResponseToChannel(14, RIFLEP.capResp[k]) end); RIFLEP.capResp[k] = nil
       end
     end
   end
@@ -24810,7 +24824,8 @@ function rifleTick()
   local h = RIFLEP.holder
   if valid(h) then
     pcall(heroClipTick, h, now)
-    if RIFLEP.st and RIFLEP.st ~= "go" then local y = 90; pcall(function() y = sp:K2_GetActorRotation().Yaw end); pcall(heroHoldYaw, h, y) end
+    -- (при выстреле не держим: сценарий сам ведёт героев — v0.9.124 держал и «Моно колбасило» до конца выстрела)
+    if RIFLEP.st == "pick" or RIFLEP.st == "hold" or RIFLEP.st == "put" then local y = 90; pcall(function() y = sp:K2_GetActorRotation().Yaw end); pcall(heroHoldYaw, h, y) end
   end
   -- v0.9.124: ружьё на полу снова твёрдое (пользователь: «сквозь ружьё проходят»), но только когда оба героя отошли от места
   -- подъёма — иначе оно выталкивает стоящего у него (опыты pick3/pick5)

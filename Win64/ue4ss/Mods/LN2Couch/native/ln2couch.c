@@ -616,6 +616,7 @@ static void decide(int fn, unsigned char *stack, void *result)
     caller = findCaller(stack, &actor);
     if (g_npin && actor) {
         int pf = pinFlags(actor);
+        if (pf & 16) { *(void **)result = 0; spy(fn, R_PIN, 0, caller, actor, -1, -1); return; }   /* v0.9.183: player = nobody (a scene thing waits) */
         if (pf & 1) { *(void **)result = g_clone; spy(fn, R_PIN, g_clone, caller, actor, -1, -1); return; }
         if (pf & 4) { *(void **)result = g_mono; spy(fn, R_PIN, g_mono, caller, actor, -1, -1); return; }
     }

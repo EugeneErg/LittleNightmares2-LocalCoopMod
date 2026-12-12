@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.182"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.183"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -974,6 +974,7 @@ end
 function whoTick()
   if not WHO.ok then return end
   local p2h = P2PAWN()
+  if not valid(p2h) and CASTWALK and valid(S.six) then p2h = S.six end   -- v0.9.183: пока ИИ ведёт Шестую на место — привязки работают
   local on = S.coop and valid(p2h) and valid(S.mono) and true or false
   local block = on and DUO_BLOCK and DUO_BLOCK() and true or false
   local key = on and (tostring(addrOf(S.mono)) .. ":" .. tostring(addrOf(p2h)) .. ":" .. tostring(block)) or "off"
@@ -10940,6 +10941,9 @@ end
 -- герой дальше CAST_NEAR от неё; подошли оба — включается, сценарию «вошёл» за того, кто уже внутри (как gateOpen)
 CAST_NEAR = 500
 CAST_OTHER = 1000
+-- v0.9.183: шлюз зон выключен — журнал 01:49: Моно прошёл зону CloseLocker, пока она ждала Шестую, проход не засчитан;
+-- сцену ждёт сам шкаф (ответ «никого», пока Шестая не на месте), Шестую на место ведёт навигатор ИИ
+CAST_GATE = false
 CGATE = CGATE or { list = nil, at = -9999, gated = {} }
 function cgDist(b, p)
   local dx = math.max(0, math.abs(p.X - b.o.X) - b.e.X); local dy = math.max(0, math.abs(p.Y - b.o.Y) - b.e.Y); local dz = math.max(0, math.abs(p.Z - b.o.Z) - b.e.Z)
@@ -10949,7 +10953,7 @@ function castGateTick()
   -- v0.9.176: и пока Шестая у ИИ ради постановки (эстафета, точка постановки) — иначе при передаче ИИ все придержанные
   -- зоны включались разом (BulliesGetAway при входе зовёт StopAllAIOrders напарнице)
   local inScene = CASTSCENE and S.frames < CASTSCENE.untilF
-  local on = SIX_PLAYER and ((S.coop and SIXP and SIXP.on) or inScene) and valid(S.mono) and valid(S.six)
+  local on = CAST_GATE and SIX_PLAYER and ((S.coop and SIXP and SIXP.on) or inScene) and valid(S.mono) and valid(S.six)
   if not on then
     for a, e in pairs(CGATE.gated) do if valid(e.v) then pcall(function() e.v:SetActorEnableCollision(true) end) end; log("зоны-постановки: %s снова включена (Шестая не у игрока 2)", e.n) end
     CGATE.gated = {}
@@ -18280,6 +18284,20 @@ PFE_CASTACT = {
   "/Game/Levels/Wilderness/GamescomSublevels/LVL_GC_570_ToolShed.LVL_GC_570_ToolShed:PersistentLevel.SmartPointActor_SixShed",
 }
 CASTA = CASTA or { objs = {}, at = -9999 }
+-- v0.9.183: уровень предмета — с несыгранной сценой Шестой: в нём есть умная точка Шестой (SmartPointActor, имя с «Six»)
+-- и несыгранный ролик (как sceneAtPoint). Кеш на уровень 5 с
+CSL = CSL or {}
+function castSceneLevel(o)
+  local lv = nil; pcall(function() lv = o:GetFullName():match("/(LVL_[^%.]+)%.") end)
+  if not lv then return false end
+  local e = CSL[lv]
+  if e and S.frames - e.at < 150 then return e.v end
+  local sp, seq = false, false
+  pcall(function() for _, a in ipairs(FindAllOf("SmartPointActor") or {}) do if a:GetFullName():find("/" .. lv .. ".", 1, true) and a:GetFName():ToString():find("Six") then sp = true; break end end end)
+  if sp then pcall(function() for _, a in ipairs(FindAllOf("LevelSequenceActor") or {}) do if a:GetFullName():find("/" .. lv .. ".", 1, true) and not seqPlayed(a) then seq = true; break end end end) end
+  CSL[lv] = { at = S.frames, v = sp and seq }
+  return sp and seq
+end
 function castActorsNear()
   if S.frames - CASTA.at > 150 then
     CASTA.at, CASTA.objs = S.frames, {}
@@ -27806,7 +27824,7 @@ function pinTick(force)
   end)
   -- v0.9.173: предметы-постановки (PFE_CASTACT) — «игрок» для них Моно (флаг 4), пока Шестая у игрока 2
   pcall(function()
-    if not (SIX_PLAYER and ((SIXP and SIXP.on) or (CASTSCENE and S.frames < CASTSCENE.untilF))) then return end
+    if not (SIX_PLAYER and ((SIXP and SIXP.on) or CASTWALK or (CASTSCENE and S.frames < CASTSCENE.untilF))) then return end
     -- v0.9.174: «игрок» для предмета-постановки — ДАЛЬНИЙ из героев: предмет (шкаф хулиганов) срабатывает, только когда
     -- рядом оба. Пользователь: «шкаф и на Моно не должен упасть, пока оба героя не прибегут» (ИИ-Шестая в игре всегда рядом)
     for _, o in ipairs(castActorsNear()) do
@@ -27817,13 +27835,17 @@ function pinTick(force)
         -- идёт на точку. До начала — дальний герой (не сработать раньше). v0.9.177: «дальний» и во время сцены — шкаф ждал
         -- Шестую под собой и упал на обоих, она застряла
         -- v0.9.182: «игрок» — Моно, только когда Шестая дошла до своего места в постановке (CASTARRIVED)
+        -- v0.9.183: до этого предмет в уровне с несыгранной сценой Шестой — «игрока нет» (флаг 16): шкаф не сработает,
+        -- пока она не на месте (журнал 01:50: оба в углу — «дальний» тоже рядом, шкаф закрылся раньше её приказа)
         local scene = CASTARRIVED and S.frames < CASTARRIVED
-        if not scene then pcall(function()
+        local waitScene = (not scene) and castSceneLevel(o)
+        if waitScene then far = 16 end
+        if not scene and not waitScene then pcall(function()
           local l = o:K2_GetActorLocation(); local m, x = S.mono:K2_GetActorLocation(), S.six:K2_GetActorLocation()
           local dm = math.sqrt((m.X - l.X)^2 + (m.Y - l.Y)^2 + (m.Z - l.Z)^2); local dx = math.sqrt((x.X - l.X)^2 + (x.Y - l.Y)^2 + (x.Z - l.Z)^2)
           if dx > dm + 50 then far = 1 end
         end) end
-        add(o, far, far == 1 and "постановка: ждёт Шестую (игрок — дальний герой)" or "постановка: игрок — Моно")
+        add(o, far, far == 16 and "постановка: сцена ждёт Шестую на месте (игрока нет)" or (far == 1 and "постановка: ждёт Шестую (игрок — дальний герой)" or "постановка: игрок — Моно"))
       end
     end
   end)

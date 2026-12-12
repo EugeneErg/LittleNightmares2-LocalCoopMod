@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.123"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.124"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24411,7 +24411,8 @@ function doorLatchHeroEnd(why)
   if valid(h) then
     heroClipStop(h)
     if DLH.rel then pcall(function() h.Mesh:K2_SetRelativeLocation(DLH.rel, false, {}, true) end) end
-    pcall(rifleRepulsion, h, true); pcall(rifleAbi, h, false)
+    if not RIFLEP.st then pcall(rifleRepulsion, h, true) end
+    pcall(rifleAbi, h, false)
     log("дверь сарая: %s отпустил щеколду (%s) — тело как было", DLH.n or "?", why)
   end
   DLH.h, DLH.rel, DLH.n, DLH.off = nil, nil, nil, nil
@@ -24442,7 +24443,7 @@ function doorLatchHero(lvl, who, r, t)
     local lx, ly = dx * cy + dy * sy, -dx * sy + dy * cy     -- в местные оси героя (вперёд, вправо)
     local rel = nil; pcall(function() local v = p.Mesh.RelativeLocation; rel = { X = v.X, Y = v.Y, Z = v.Z } end)
     if not rel then return end
-    DLH.h, DLH.n, DLH.rel = p, who, rel
+    DLH.h, DLH.n, DLH.rel, DLH.yaw = p, who, rel, yaw
     local okM = pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + lx, Y = rel.Y + ly, Z = rel.Z }, false, {}, true) end)
     local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, t, r)
     log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
@@ -24450,6 +24451,7 @@ function doorLatchHero(lvl, who, r, t)
   end
   -- скорость — как у двери; разошлись больше чем на 0.1 с — поправка места
   pcall(heroClipTick, p, rifleNow(lvl))
+  pcall(heroHoldYaw, p, DLH.yaw)
   if heroClipBusy(p) then return end
   -- скорость — как у двери, плюс подтяжка к времени клипа двери (расхождение за ~0.5 с)
   local pos = heroClipPos(p)
@@ -24635,6 +24637,15 @@ function rifleNow(lvl) local t = 0; pcall(function() RIFLEP.gs = RIFLEP.gs or St
 -- v0.9.121 (монтаж в DefaultSlot) на теле не виден: в схеме анимации героя (ANIM_BP_Player) слотов монтажа нет — «Моно стоит
 -- как вкопанный», а сдвиг тела для щеколды без клипа уносил Шестую (пользователь, 12.12)
 HCLIP = HCLIP or {}
+-- v0.9.124: взгляд героя на время клипа — как у точки. Стик разворачивает героя (опыт cdr3: в позе у щеколды тело на +79° от
+-- героя; Шестая жмёт стик вдоль двери — герой поворачивается по стику, тело — спиной к двери; пользователь: «при защёлке Шестая
+-- встаёт спиной к двери»)
+function heroHoldYaw(p, yaw)
+  if not (valid(p) and yaw) then return end
+  local cur = p:K2_GetActorRotation().Yaw
+  local d = ((cur - yaw + 540) % 360) - 180
+  if math.abs(d) > 1 then pcall(function() p:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, false) end) end
+end
 function rifleClip(p, n, loop, pos, rate)
   local a = rifleAnim(n)
   if not a then return false, "нет анимации " .. n end
@@ -24678,6 +24689,7 @@ function heroClipStop(p)
 end
 function rifleBodyBack(p)
   if not valid(p) then return end
+  rifleSolid(p, false)
   rifleRepulsion(S.mono, true); rifleRepulsion(S.six, true)
   local r = rifleAbi(p, false); log("ружьё сарая: %s — снова ходит (запрет снят): %s", p == S.mono and "Моно" or "Шестая", tostring(r))
   heroClipStop(p)
@@ -24705,7 +24717,25 @@ function rifleRepulsion(p, on)
   end)
   if not ok then log("ружьё сарая: отталкивание %s у %s — не вышло: %s", on and "вкл" or "выкл", p == S.mono and "Моно" or "Шестой", tostring(err)) end
 end
-function rifleLock(p) rifleRepulsion(S.mono, false); rifleRepulsion(S.six, false); local r = rifleAbi(p, true); log("ружьё сарая: %s — стоит на месте (запрет умений): %s", p == S.mono and "Моно" or "Шестая", tostring(r)) end
+-- v0.9.124: держащий — твёрдый (пользователь: «Шестая сквозь Моно проходила, а потом смогла сдвинуть»): отталкивание у обоих
+-- выкл (иначе толкает), а капсула держащего блокирует героев (канал Pawn = 2 → Block = 2); вернуть — прежний ответ
+-- (столкновение двух капсул — по меньшему из ответов, поэтому канал Pawn → Block ставим ОБОИМ героям на время удержания)
+function rifleSolid(p, on)
+  RIFLEP.capResp = RIFLEP.capResp or {}
+  for _, x in ipairs({ S.mono, S.six }) do
+    local cap = nil; pcall(function() cap = x.CapsuleComponent end)
+    if valid(cap) then
+      local k = addrOf(x)
+      if on then
+        if RIFLEP.capResp[k] == nil then pcall(function() RIFLEP.capResp[k] = cap:GetCollisionResponseToChannel(2) end) end
+        pcall(function() cap:SetCollisionResponseToChannel(2, 2) end)
+      elseif RIFLEP.capResp[k] ~= nil then
+        pcall(function() cap:SetCollisionResponseToChannel(2, RIFLEP.capResp[k]) end); RIFLEP.capResp[k] = nil
+      end
+    end
+  end
+end
+function rifleLock(p) rifleRepulsion(S.mono, false); rifleRepulsion(S.six, false); rifleSolid(p, true); local r = rifleAbi(p, true); log("ружьё сарая: %s — стоит на месте (запрет умений): %s", p == S.mono and "Моно" or "Шестая", tostring(r)) end
 function rifleReset(why)
   if valid(RIFLEP.holder) then rifleBodyBack(RIFLEP.holder) end
   if RIFLEP.st then log("ружьё сарая: сброс (%s)", why) end
@@ -24778,7 +24808,17 @@ function rifleTick()
   local function act(p) for _, x in ipairs(heroes) do if x.p == p then return x.a end end return false end
   local ds = nil; pcall(function() ds = door.ANIM_BP["Door State"] end)
   local h = RIFLEP.holder
-  if valid(h) then pcall(heroClipTick, h, now) end
+  if valid(h) then
+    pcall(heroClipTick, h, now)
+    if RIFLEP.st and RIFLEP.st ~= "go" then local y = 90; pcall(function() y = sp:K2_GetActorRotation().Yaw end); pcall(heroHoldYaw, h, y) end
+  end
+  -- v0.9.124: ружьё на полу снова твёрдое (пользователь: «сквозь ружьё проходят»), но только когда оба героя отошли от места
+  -- подъёма — иначе оно выталкивает стоящего у него (опыты pick3/pick5)
+  if not RIFLEP.st and RIFLEP.colBack and valid(S.mono) and valid(S.six) and dist2(S.mono, spL) > 120 and dist2(S.six, spL) > 120 then
+    RIFLEP.colBack = nil
+    local ok = pcall(function() rifle.SkeletalMeshComponent:SetCollisionEnabled(3) end)
+    log("ружьё сарая: герои отошли — столкновения ружья снова включены (%s)", tostring(ok))
+  end
   -- 1) подъём: ружьё упало, герой-игрок жмёт действие у места подъёма
   if not RIFLEP.st then
     if not ready or killed then return end
@@ -24836,8 +24876,12 @@ function rifleTick()
     local allow = (ds == 3)
     if allow ~= RIFLEP.allowed then
       RIFLEP.allowed = allow
-      pcall(function() lvl.CurrentSixAction = FName(allow and "HoldGun" or "PickUpRifle") end)
-      if allow then log("ружьё сарая: охотник ломится — курок разрешён (сценарию «держит ружьё»)") end
+      -- v0.9.124: держит Моно — его же зажатый курок ловит ружьё («игрок пытается взять ружьё») и сценарий стрелял им самим
+      -- (журнал v0.9.123 17:39:18.75 → .93: выстрел в миг «охотник ломится»). «Держит ружьё» сценарию — только когда держит
+      -- Шестая (стреляет Моно путём игры); держит Моно — в миг курка Шестой (ниже)
+      local holdGun = allow and h ~= S.mono
+      pcall(function() lvl.CurrentSixAction = FName(holdGun and "HoldGun" or "PickUpRifle") end)
+      if allow then log("ружьё сарая: охотник ломится — курок разрешён%s", holdGun and " (сценарию «держит ружьё»)" or " (держит Моно — сценарию скажу в миг курка Шестой)") end
     end
     -- отпустил действие — кладёт ружьё (клип и ружьё назад)
     if not act(h) then riflePutDown(lvl, rifle, h, "отпустил действие"); return end
@@ -24849,6 +24893,7 @@ function rifleTick()
           else
             pcall(function() x.p.mFlowControlComponent:ReleaseGrab() end)
             RIFLEP.st, RIFLEP.shooter, RIFLEP.pinUntil, RIFLEP.t0 = "shoot", x.p, S.frames + 30 * 30, now
+            pcall(function() lvl.CurrentSixAction = FName("HoldGun") end)
             pcall(pinTick, true)
             local ok, err = pcall(function() lvl:BndEvt__BP_RifleToolShed_K2Node_ActorBoundEvent_57_PlayerIsTryingToGrabRifle__DelegateSignature() end)
             log("ружьё сарая: Шестая жмёт курок — сценарию «игрок взялся за ружьё», игрок для сценария и ружья — Шестая: %s%s", tostring(ok), ok and "" or (" " .. tostring(err)))
@@ -24869,6 +24914,7 @@ function rifleTick()
       rifleBodyBack(h)
       log("ружьё сарая: %s положил ружьё — снова на полу", tostring(RIFLEP.hname))
       RIFLEP.st, RIFLEP.holder, RIFLEP.hname, RIFLEP.allowed = nil, nil, nil, nil
+      RIFLEP.colBack = true
     end
   elseif RIFLEP.st == "shoot" then
     if killed and not RIFLEP.fired then

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.164"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.165"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10736,10 +10736,28 @@ function p2OrderPost(short, args)
   local o = nil; pcall(function() local h = args[hi]:get(); local x = h.mScriptedOrderShared; if valid(x) then o = x end end)
   if not o then log("приказ Шестой игрока 2: %s — объект приказа не прочитан, ловлю на такте", short); return end
   if not p2OrderIsReaction(o) then return end
-  p2OrderKill(o, ba, pat, "при выдаче")
+  -- v0.9.165: статус 4 при выдаче мозг не останавливал (приказ уже «следующий» в его очереди — журнал v0.9.164: засчитан,
+  -- а ReactShocked всё равно игрался ~1 с). Штатно: AIBlueprintLibrary.StopAIOrder(ручка, success=true) — в exe
+  -- (0x14114c380) ставит приказу +0x2A «остановить» и +0x2B «успешно»; мозг снимает его сам, сценарий получает «выполнено»
+  P2ORD.done[addrOf(o)] = true
+  local lib = aiLibG()
+  local ok, e = pcall(function() lib:StopAIOrder({ mScriptedOrderShared = o }, true) end)
+  local tgt = ""
+  pcall(function() local t = o.targetActor; if valid(t) then tgt = " → " .. t:GetFName():ToString() end end)
+  pcall(function() local t = o.towardsActor; if valid(t) then tgt = " к " .. t:GetFName():ToString() end end)
+  log("приказ Шестой игрока 2 (при выдаче): %s%s — реакция для ИИ-напарницы; остановлен как выполненный (StopAIOrder %s, статус %s)",
+    cname(o), tgt, ok and "ok" or tostring(e), tostring(orlStatus(o)))
+  P2ORD.chk = { o = o, a = addrOf(o), at = S.frames }
+  if not ok then p2OrderKill(o, ba, pat, "при выдаче, запасной путь") end
 end
 function p2OrderTick()
   if not AIW.hooked then pcall(aiwHooks) end
+  if P2ORD.chk and S.frames - P2ORD.chk.at >= 15 then
+    local c = P2ORD.chk; P2ORD.chk = nil
+    local st = "нет"; pcall(function() if valid(c.o) then st = tostring(orlStatus(c.o)) end end)
+    local an = "-"; pcall(function() local m = S.six.Mesh:GetAnimInstance():GetCurrentActiveMontage(); if valid(m) then an = m:GetFName():ToString() end end)
+    log("приказ Шестой игрока 2: через 0.5 с после остановки статус %s, монтаж %s", st, an)
+  end
   local ba, pat = p2Brain()
   if not (ba and valid(pat)) then return end
   local o = nil; pcall(function() local x = pat.mOrderBeingProcessed; if valid(x) then o = x end end)

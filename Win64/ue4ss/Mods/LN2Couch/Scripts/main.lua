@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.106"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.107"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24757,10 +24757,23 @@ function abiHook()
   ABI.hooked = true
   local function onApply(fnName, ctx, pData, pCaller)
     pcall(function()
-      if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.six)) then return end
+      if not (SIX_PLAYER and valid(S.six)) then return end
       local fc = ctx:get()
       if not (valid(fc) and addrOf(fc:GetOwner()) == addrOf(S.six)) then return end
       local caller = pCaller:get()
+      -- v0.9.107: журнал КАЖДОГО запрета на Шестой (кто, и что в последней записи списка: байт 0x15 = умение Crouch,
+      -- 2 = выключить). Список переопределений: FlowControl +0x3F0 (встроенный) / +0x630 (куча), число +0x638, запись 0x90
+      pcall(function()
+        local b = fc:GetAddress()
+        local q = peekRun({ { b + 0x630, 8 }, { b + 0x638, 4 } })
+        local heap = PK_u64(q[1], 0); local n = PK_i32(q[2], 0)
+        local arr = (heap ~= 0) and heap or (b + 0x3F0)
+        local r = (n > 0) and peekRun({ { arr + (n - 1) * 0x90, 0x28 } }) or { "-" }
+        local cr = "?"; pcall(function() cr = tostring(fc:IsLocomotionAbilityActive(2)) end)
+        ABI.k = (ABI.k or 0) + 1
+        if ABI.k <= 60 then log("умения Шестой: %s от %s (%s) — записей %d, последняя %s; присед %s, ведёт %s", fnName, caller:GetFName():ToString(), caller:GetClass():GetFName():ToString(), n, tostring(r[1]), cr, SIXP.on and "игрок 2" or "ИИ") end
+      end)
+      if not (SIXP and SIXP.on) then return end
       local why = abiAiOnlyCaller(caller)
       if not why then return end
       local ok, e = pcall(function() fc:RemoveAbilitySetOverride(pData:get(), caller) end)
@@ -24771,6 +24784,17 @@ function abiHook()
   -- снимать — ПОСЛЕ того, как игра наложила (второй обработчик RegisterHook — «после вызова»)
   local ok1, e1 = pcall(RegisterHook, "/Script/Helios.FlowControlComponent:ApplyAbilitySetOverride", function() end, function(ctx, d, c) onApply("ApplyAbilitySetOverride", ctx, d, c) end)
   local ok2, e2 = pcall(RegisterHook, "/Script/Helios.FlowControlComponent:ApplyTimedAbilitySetOverride", function() end, function(ctx, d, t, c) onApply("ApplyTimedAbilitySetOverride", ctx, d, c) end)
+  pcall(RegisterHook, "/Script/Helios.FlowControlComponent:RemoveAbilitySetOverride", function() end, function(ctx, d, c)
+    pcall(function()
+      if not (SIX_PLAYER and valid(S.six)) then return end
+      local fc = ctx:get()
+      if not (valid(fc) and addrOf(fc:GetOwner()) == addrOf(S.six)) then return end
+      local n = -1; pcall(function() n = PK_i32(peekRun({ { fc:GetAddress() + 0x638, 4 } })[1], 0) end)
+      local cr = "?"; pcall(function() cr = tostring(fc:IsLocomotionAbilityActive(2)) end)
+      ABI.k = (ABI.k or 0) + 1
+      if ABI.k <= 60 then log("умения Шестой: снят запрет от %s — записей %d; присед %s", c:get():GetFName():ToString(), n, cr) end
+    end)
+  end)
   log("умения Шестой-игрока: перехват запретов — %s / %s", ok1 and "есть" or tostring(e1):sub(1, 80), ok2 and "есть" or tostring(e2):sub(1, 80))
 end
 pcall(abiHook)

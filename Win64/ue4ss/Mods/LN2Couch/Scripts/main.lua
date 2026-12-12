@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.158"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.159"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10639,6 +10639,32 @@ end
 -- из levelHitInfo, а его звала только разведка верёвки swingPump → swingDiag → swingAccel → levelHitCheck. swingPump —
 -- часть p2Actions старого режима (Шестая-кукла ИИ); с режимом «Шестая — игрок» (SIX_PLAYER) он не зовётся, и перехваты
 -- не ставились. Теперь: на уровне лестницы раз в 3 с levelHitInfo — он ставит перехваты зоны и тика сценария
+-- v0.9.159: ВИС ШЕСТОЙ-ИГРОКА — КАК У ИГРОКА. Опыт hng3: у компонента виса PlayerHangableInterface у Шестой
+-- mIgnoreHangingBlockCheck = true (у Моно false) — напарнице-ИИ упор на верёвке не считается, и mIsBlockHit у неё не бывает
+-- (записи tvr1/tvr3: ноги вверх, FeetUp есть, скорость есть, а упора нет — проходит сквозь место удара). Пока Шестой
+-- правит игрок 2 — false, как у Моно; отдали ИИ — прежнее значение
+SHP = SHP or {}
+function sixHangParityTick()
+  if S.frames % 30 ~= 21 then return end
+  local six = S.six
+  if not valid(six) then return end
+  local h = nil; pcall(function() h = six.PlayerHangableInterface end)
+  if not valid(h) then return end
+  local isPlayer = false; pcall(function() isPlayer = S.coop and valid(six.Controller) and cname(six.Controller):find("PlayerPawnController") ~= nil end)
+  local cur = nil; pcall(function() cur = h.mIgnoreHangingBlockCheck end)
+  if type(cur) ~= "boolean" then return end
+  local a = addrOf(h)
+  if isPlayer then
+    if cur then
+      SHP[a] = true
+      pcall(function() h.mIgnoreHangingBlockCheck = false end)
+      log("вис Шестой-игрока: проверка упора на верёвке включена, как у Моно (mIgnoreHangingBlockCheck true → false)")
+    end
+  elseif SHP[a] and not cur then
+    pcall(function() h.mIgnoreHangingBlockCheck = true end); SHP[a] = nil
+    log("вис Шестой: снова ИИ — mIgnoreHangingBlockCheck как было (true)")
+  end
+end
 function stairwellKickTick()
   if not S.coop then return end
   -- запасной путь, если перехват тика сценария не срабатывает: каждый такт мода, пока FeetUp поставили мы, — упор Шестой
@@ -21549,7 +21575,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

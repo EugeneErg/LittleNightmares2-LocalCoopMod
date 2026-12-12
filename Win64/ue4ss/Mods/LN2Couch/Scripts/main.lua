@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.155"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.156"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10633,6 +10633,20 @@ end
 -- ReceiveTick — внутри кадра, до физики, — и видит высокую скорость. Чтобы
 -- проверять в тот же момент, мод включает сценарию тик (как его обработчик зоны)
 -- и проверяет упор Шестой, когда этот тик зовёт GetHeliosPlayerPawn.
+-- v0.9.156: УДАР ПО ТЕЛЕВИЗОРУ С ВЕРЁВКИ (лестница LVL_2_040) — снова для Шестой-игрока. Пользователь: «Шестая не пинает ТВ,
+-- вися на верёвке; я это давно чинил — не закомментировано ли?». Не закомментировано, но отключено обходом: починка v1.83–v1.95
+-- (FeetUp сценария по зоне FeetRaiseVolume для Шестой + проверка её упора mIsBlockHit из тика сценария → PlayerHitsBox) ставилась
+-- из levelHitInfo, а его звала только разведка верёвки swingPump → swingDiag → swingAccel → levelHitCheck. swingPump —
+-- часть p2Actions старого режима (Шестая-кукла ИИ); с режимом «Шестая — игрок» (SIX_PLAYER) он не зовётся, и перехваты
+-- не ставились. Теперь: на уровне лестницы раз в 3 с levelHitInfo — он ставит перехваты зоны и тика сценария
+function stairwellKickTick()
+  if not S.coop or S.frames % 90 ~= 45 then return end
+  if LFLAG.tickHooked and LFLAG.hooked.OnBeginOverlap and LFLAG.hooked.OnEndOverlap then return end
+  local sc = nil; pcall(function() sc = FindFirstOf("LVL_2_040_AbandonedStairwell_C") end)
+  if not valid(sc) then return end
+  local ok, info = pcall(levelHitInfo)
+  log("лестница (телевизор с верёвки): сценарий есть — перехваты для Шестой: зона %s, тик %s (%s)", tostring(LFLAG.hooked.OnBeginOverlap), tostring(LFLAG.tickHooked), ok and (info and "цель найдена" or "цель не найдена") or tostring(info))
+end
 function levelTickHook()
   if LFLAG.tickHooked then return end
   LFLAG.tickHooked = true
@@ -21503,7 +21517,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

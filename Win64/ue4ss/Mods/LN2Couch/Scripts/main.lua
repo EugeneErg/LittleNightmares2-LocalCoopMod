@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.118"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.119"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24520,8 +24520,9 @@ function shedDoorTick()
   rate(r)
   if what ~= DOORP.what then log("дверь сарая: %s (клип %.2f с)", what, t); DOORP.what = what end
   local latched = lockD >= 40
-  -- задвинута — клип доигрываем до конца сами (стоп кнопки на середине не оставляет щеколду «почти»)
-  if latched and r <= 0 and t < DOORT.LEN - 0.1 and not latB then r = 1.0; rate(r) end
+  -- щеколда прошла половину хода (от 10 до 44 см — с 25) — доезжает сама до конца клипа. Журнал v0.9.118 16:56:20: задвигали
+  -- рывками, клип встал на 4.73 (щеколда «почти»), заперто не засчитано — охотник не пришёл
+  if lockD >= 25 and r <= 0 and t < DOORT.LEN - 0.1 and not latB then r = 1.0; rate(r) end
   if latched and not DOORP.lvlCalled then
     DOORP.lvlCalled = true
     local ok, err = pcall(function() lvl:StartClosingDoor() end)
@@ -24577,6 +24578,7 @@ function rifleClip(p, n, loop, pos, rate)
 end
 function rifleBodyBack(p)
   if not valid(p) then return end
+  rifleRepulsion(p, true)
   local r = rifleAbi(p, false); log("ружьё сарая: %s — снова ходит (запрет снят): %s", p == S.mono and "Моно" or "Шестая", tostring(r))
   pcall(function() p.Mesh:SetPlayRate(1.0) end)
   pcall(function() p.Mesh:SetAnimationMode(0) end)
@@ -24596,7 +24598,9 @@ function rifleAbi(p, on)
   local o = io.open(DIR .. "native/abis_out.txt", "r"); local res = o and o:read("*l") or "?"; if o then o:close() end
   return res
 end
-function rifleLock(p) local r = rifleAbi(p, true); log("ружьё сарая: %s — стоит на месте (запрет умений): %s", p == S.mono and "Моно" or "Шестая", tostring(r)) end
+-- v0.9.119: держащего не толкают (пользователь: «Шестая успешно толкала Моно, когда он держал ружьё») — его отталкивание героев выкл
+function rifleRepulsion(p, on) pcall(function() local rc = p:GetComponentByClass(StaticFindObject("/Script/Helios.CharacterRepulsionComponent")); if valid(rc) then rc:SetEnabled(on) end end) end
+function rifleLock(p) rifleRepulsion(p, false); local r = rifleAbi(p, true); log("ружьё сарая: %s — стоит на месте (запрет умений): %s", p == S.mono and "Моно" or "Шестая", tostring(r)) end
 function rifleReset(why)
   if valid(RIFLEP.holder) then rifleBodyBack(RIFLEP.holder) end
   if RIFLEP.st then log("ружьё сарая: сброс (%s)", why) end
@@ -24647,7 +24651,10 @@ function rifleTick()
   if RIFLEP.st and RIFLEP.holder and not valid(RIFLEP.holder) then rifleReset("держащего больше нет"); return end
   if RIFLEP.st and not ready and not killed then rifleReset("ружьё снова на стене (перезапуск)"); return end
   local now = rifleNow(lvl)
-  local a1 = (PADS.slots and PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger")
+  -- v0.9.119: курок Моно — по геймпаду (XInput); движок (IsInputKeyDown) — только если геймпада нет. Журнал v0.9.118 16:56:49:
+  -- отпускание не увидели 2 минуты, Моно стоял «парализованный» (запрет умений держался) — нажатие у движка залипло
+  local a1 = false
+  if PADS.slots and PADS.slots[0] then a1 = PADS.slots[0].rt > 0.5 else a1 = isDown(S.pc1, "Gamepad_RightTrigger") end
   local a2 = false; pcall(function() a2 = p2RtHeld() end)
   local heroes = { { p = S.mono, n = "Моно", a = a1 }, { p = S.six, n = "Шестая", a = a2 } }
   local spL = nil; pcall(function() spL = sp.mSmartPointComponent:GetMoveToLocation() end)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.150"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.151"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24722,10 +24722,11 @@ function shedDoorTick()
         local cy = math.rad(S.pc1.PlayerCameraManager:GetCameraRotation().Yaw)
         sg = ((-math.sin(cy)) * ux + math.cos(cy) * uy > 0) and 1 or -1
       end)
-      if lx * sg > 0 then latB = latB or name else latF = latF or name end
+      -- v0.9.151: знак обратный (пользователь: «тянет в противоположную от стика сторону»)
+      if lx * sg < 0 then latB = latB or name else latF = latF or name end
       if DLH.h == p and not DLH.stickLogged then
         DLH.stickLogged = true
-        log("дверь сарая: стик %s → %s (знак по камере %d)", lx > 0 and "вправо" or "влево", (lx * sg > 0) and "отодвинуть" or "задвинуть", sg)
+        log("дверь сарая: стик %s → %s (знак по камере %d)", lx > 0 and "вправо" or "влево", (lx * sg < 0) and "отодвинуть" or "задвинуть", sg)
       end
     end
     if (DLH.h == p or DLH.go == p) and act then latH = name; stickLat(); return end

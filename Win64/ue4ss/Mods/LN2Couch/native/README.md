@@ -12,6 +12,7 @@ What it does (details in the comments of `ln2couch.c`):
 - safe memory reads/writes the Lua side needs (checked memory only);
 - removes an AI-partner ability override from Six when Player 2 controls her, with the game's own Remove function
   (`ln2_abirm`; the game finds the override by the address of the original data, which Lua cannot pass).
+- `ln2_abiset` — puts/removes the game's own ability override (no walking, jumping, sliding, grabbing) on a hero, from a persistent buffer in the DLL (ApplyAbilitySetOverride/RemoveAbilitySetOverride of the game, found by byte patterns ABI_APPLY/ABI_CTOR/ABI_REMOVE). Used while a hero holds the rifle in the tool shed.
 
 It patches a few call sites of `Little_Nightmares_II_Enhanced-Win64-Shipping.exe`. It does not use fixed addresses:
 on first use it scans the game's code section once for byte patterns (`SIGS[]` in `ln2couch.c`, `??` = bytes that differ

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.117"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.118"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24577,11 +24577,26 @@ function rifleClip(p, n, loop, pos, rate)
 end
 function rifleBodyBack(p)
   if not valid(p) then return end
+  local r = rifleAbi(p, false); log("ружьё сарая: %s — снова ходит (запрет снят): %s", p == S.mono and "Моно" or "Шестая", tostring(r))
   pcall(function() p.Mesh:SetPlayRate(1.0) end)
   pcall(function() p.Mesh:SetAnimationMode(0) end)
   pcall(function() p.CharacterMovement:SetMovementMode(1, 0) end)
 end
-function rifleLock(p) pcall(function() p.CharacterMovement:DisableMovement() end) end
+-- v0.9.118: «стоит на месте» — запрет ходьбы/прыжков/подкатов/хватов так, как делает игра (ApplyAbilitySetOverride, наш буфер в
+-- ln2couch.dll ln2_abiset). DisableMovement не держал: «Моно может прыгать и плавать в анимации, когда держит ружьё»
+function rifleAbi(p, on)
+  if not valid(p) then return "нет героя" end
+  RIFLEP.abiFn = RIFLEP.abiFn or package.loadlib(NATIVE_DLL, "ln2_abiset")
+  if not RIFLEP.abiFn then return "нет ln2_abiset в ln2couch.dll" end
+  local fc = nil; pcall(function() fc = p.mFlowControlComponent end)
+  if not valid(fc) then return "нет FlowControl" end
+  local f = io.open(DIR .. "native/abis_req.txt", "w"); if not f then return "нет файла запроса" end
+  f:write(string.format("%X %X %d\n", fc:GetAddress(), p:GetAddress(), on and 1 or 0)); f:close()
+  pcall(RIFLEP.abiFn)
+  local o = io.open(DIR .. "native/abis_out.txt", "r"); local res = o and o:read("*l") or "?"; if o then o:close() end
+  return res
+end
+function rifleLock(p) local r = rifleAbi(p, true); log("ружьё сарая: %s — стоит на месте (запрет умений): %s", p == S.mono and "Моно" or "Шестая", tostring(r)) end
 function rifleReset(why)
   if valid(RIFLEP.holder) then rifleBodyBack(RIFLEP.holder) end
   if RIFLEP.st then log("ружьё сарая: сброс (%s)", why) end
@@ -24600,6 +24615,18 @@ function rifleTransition(lvl, p, L, F, fast)
   local ok, e = pcall(function() p.mFlowControlComponent:QueueTransition(ts, { X = L.X, Y = L.Y, Z = hl.Z }, { X = F.X, Y = F.Y, Z = 0 }, nil) end)
   if fast then pcall(function() ts.mTransitionDuration = d0; ts.mUseAtlasTransition = a0; ts.mTransitionMask = m0 end) end
   return ok, e
+end
+-- положить: тело и ружьё назад с текущих мест. Ружьё, доиграв подъём, стоит (одиночный клип не играет) — SetPlayRate(-1) его
+-- не двигает; Play(false) запускает с текущего места (пользователь: «Шестая иногда кладёт ружьё без ружья»)
+function riflePutDown(lvl, rifle, h, why)
+  local pos = RIFLE_PICK_END; pcall(function() pos = h.Mesh:GetPosition() end)
+  if h.Mesh and RIFLEP.st == "hold" then pos = RIFLE_PICK_END end
+  local okH = rifleClip(h, "ANIM_Six_HunterShedPickUpRifle", false, pos, -1.0)
+  local okR = "не брал"
+  if RIFLEP.rif then okR = tostring(pcall(function() local m = rifle.SkeletalMeshComponent; m:SetPlayRate(-1.0); m:Play(false) end)) end
+  pcall(function() lvl.CurrentSixAction = FName("None") end)
+  RIFLEP.st, RIFLEP.t0 = "put", nil
+  log("ружьё сарая: %s %s — кладёт ружьё (назад с %.2f с: тело %s, ружьё %s)", RIFLEP.hname, why, pos, tostring(okH), tostring(okR))
 end
 function rifleTick()
   if not S.coop then return end
@@ -24662,6 +24689,11 @@ function rifleTick()
       log("ружьё сарая: %s поднимает (%.0f см от места): %s%s", RIFLEP.hname, d, tostring(ok), ok and "" or (" " .. tostring(err)))
     end
   elseif RIFLEP.st == "pick" then
+    if not act(h) and now - RIFLEP.t0 > 0.3 then
+      -- пользователь: «перестаю держать — сразу отматывать назад, а не ждать конца»: с того места клипа, где он сейчас
+      riflePutDown(lvl, rifle, h, RIFLEP.rif and "отпустил действие во время подъёма" or "отпустил действие, ещё не взяв ружьё")
+      return
+    end
     if not RIFLEP.rif and now - RIFLEP.t0 >= RIFLE_RIF_AT - RIFLE_START then
       RIFLEP.rif = true
       local ok, err = pcall(function() rifle:PlayPickupAnimation() end)
@@ -24682,14 +24714,7 @@ function rifleTick()
       if allow then log("ружьё сарая: охотник ломится — курок разрешён (сценарию «держит ружьё»)") end
     end
     -- отпустил действие — кладёт ружьё (клип и ружьё назад)
-    if not act(h) then
-      local okH = rifleClip(h, "ANIM_Six_HunterShedPickUpRifle", false, RIFLE_PICK_END, -1.0)
-      local okR = pcall(function() rifle.SkeletalMeshComponent:SetPlayRate(-1.0) end)
-      pcall(function() lvl.CurrentSixAction = FName("None") end)
-      RIFLEP.st, RIFLEP.t0 = "put", now
-      log("ружьё сарая: %s отпустил действие — кладёт ружьё (назад: тело %s, ружьё %s)", RIFLEP.hname, tostring(okH), tostring(okR))
-      return
-    end
+    if not act(h) then riflePutDown(lvl, rifle, h, "отпустил действие"); return end
     if allow then
       for _, x in ipairs(heroes) do
         if x.p ~= h and x.a and riflePlayerHero(x.p) and dist2(x.p, h:K2_GetActorLocation()) <= RIFLE_SHOOT_R then
@@ -24709,8 +24734,10 @@ function rifleTick()
     -- выстрел (стрелял Моно путём игры или Шестая): «охотник убит» ставится в миг выстрела
     if killed then RIFLEP.st, RIFLEP.t0 = "shoot", now end
   elseif RIFLEP.st == "put" then
-    -- ружьё назад вместе с телом: ружьё начинало на 3.8 с клипа — на 3.8 ружьё на полу; тело дальше до 3.3
-    if now - RIFLEP.t0 >= RIFLE_PICK_END - RIFLE_START then
+    -- тело назад до 3.3 с клипа (там герой у ружья, ещё не взял) — дальше обычная анимация
+    RIFLEP.t0 = RIFLEP.t0 or now
+    local pos = 0; pcall(function() pos = h.Mesh:GetPosition() end)
+    if pos <= RIFLE_START + 0.05 or now - RIFLEP.t0 > 5 then
       rifleBodyBack(h)
       log("ружьё сарая: %s положил ружьё — снова на полу", tostring(RIFLEP.hname))
       RIFLEP.st, RIFLEP.holder, RIFLEP.hname, RIFLEP.allowed = nil, nil, nil, nil

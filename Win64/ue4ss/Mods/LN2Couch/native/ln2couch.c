@@ -94,6 +94,8 @@ enum {
     R_FA_SHOOTAH,
     R_FA_AIMAT,
     R_ABI_REMOVE,
+    R_ABI_APPLY,
+    R_ABI_CTOR,
     R_SIGS,                                    /* дальше — не по образцам */
     R_GUOBJ_CHUNKS = R_SIGS,                   /* FUObjectArray.Objects = NumElements - 0x14 (движок 4.26) */
     R_KEY_HASTARGET, R_KEY_ACTORTARGET, R_KEY_TARGETDIST, R_KEY_LOCKED,   /* ключи доски — по именам */
@@ -161,6 +163,8 @@ static const SigDef SIGS[R_SIGS] = {
     { "FA_SHOOTAH", 0, 0, 0, 0x1205630, "4c 8b dc 55 53 49 8d ab 98 fe ff ff 48 81 ec 58 02 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 85 00 01 00 00 49 89 73 18" },
     { "FA_AIMAT", 0, 0, 0, 0x11e1d00, "f2 0f 10 02 8b 42 08 c7 81 20 02 00 00 ff ff ff" },
     { "ABI_REMOVE", 0, 0, 0, 0x11a7090, "48 89 5c 24 08 57 48 83 ec 20 48 8b fa 48 8b d9 48 8b cf 49 8b d0 e8 ?? ?? ?? ?? 41 b1 01 48 8d 8b 28 01 00 00 45 0f b6 c1 48 8b d7" },
+    { "ABI_APPLY", 0, 0, 0, 0x118cb10, "48 89 5c 24 08 57 48 83 ec 20 48 8b fa 48 8b d9 48 8b cf 49 8b d0 e8 ?? ?? ?? ?? 48 8d 8b 28 01" },
+    { "ABI_CTOR", 0, 0, 0, 0x1158470, "48 89 5c 24 08 57 48 83 ec 30 33 c0 c6 01 00 48" },
 };
 
 /* Ключи доски. Каждый файл игры держит свою копию ключа «/<раздел>/<имя>» (статическая переменная, собирается из
@@ -2403,6 +2407,58 @@ __declspec(dllexport) int ln2_abirm(void *L)
     if (found < 0) { fprintf(out, "ERR ключа нет в списке (записей %d)\n", before); fclose(out); return 0; }
     char r = ((AbiRemoveFn)f)((void *)(uintptr_t)flow, (void *)(uintptr_t)key, (void *)(uintptr_t)caller);
     fprintf(out, "OK было %d стало %d ответ %d запись %d\n", before, *(int *)(uintptr_t)(flow + 0x638), (int)r, found);
+    fclose(out);
+    return 0;
+}
+
+/* ======================================================================= ln2_abiset */
+/*
+ * v0.9.118: «стоит на месте» — запрет ходьбы, прыжков, подкатов и хватов герою так, как это делает сама игра
+ * (ApplyAbilitySetOverride, exe 0x118CB10(flow, данные, источник)). Данные — НАШ постоянный буфер (FAbilitySetOverride,
+ * конструктор exe 0x1158470): игра хранит по +0x88 записи его адрес, по нему же снимаем (Remove, как ln2_abirm). Раскладка
+ * (мост aso3): mCategories 0x0[9], mGrabs 0x9[6], mJumps 0xF[4], mLocomotion 0x13[4], mSlides 0x17[2]; 2 = Disable.
+ * Пользователь: «Моно может прыгать и плавать в анимации, когда держит ружьё».
+ *   запрос native/abis_req.txt "<flow hex> <источник hex> <1 — поставить | 0 — снять>"   ответ native/abis_out.txt
+ */
+typedef void (*AbiApplyFn)(void *flow, void *data, void *caller);
+typedef void (*AbiCtorFn)(void *data);
+static unsigned char g_abiHold[0x100]; static int g_abiHoldInit = 0;
+__declspec(dllexport) int ln2_abiset(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/abis_out.txt", "w"); if (!out) return 0;
+    FILE *rq = fopen("ue4ss/Mods/LN2Couch/native/abis_req.txt", "r"); if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned long long flow = 0, caller = 0; int on = 0;
+    int n = fscanf(rq, "%llx %llx %d", &flow, &caller, &on); fclose(rq);
+    if (n != 3) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+    unsigned char *fa = RA(R_ABI_APPLY), *fr = RA(R_ABI_REMOVE), *fc = RA(R_ABI_CTOR);
+    if (!fa || !fr || !fc) { fprintf(out, "ERR не та версия игры (ABI_APPLY/REMOVE/CTOR)\n"); fclose(out); return 0; }
+    if (!readable((void *)(uintptr_t)flow, 0x640) || !readable((void *)(uintptr_t)caller, 0x20)) { fprintf(out, "ERR адреса\n"); fclose(out); return 0; }
+    if (!g_abiHoldInit) {
+        memset(g_abiHold, 0, sizeof g_abiHold);
+        ((AbiCtorFn)fc)(g_abiHold);
+        memset(g_abiHold + 0x9, 2, 6);    /* хваты */
+        memset(g_abiHold + 0xF, 2, 4);    /* прыжки */
+        memset(g_abiHold + 0x13, 2, 4);   /* ходьба/бег/присед */
+        memset(g_abiHold + 0x17, 2, 2);   /* подкаты */
+        g_abiHoldInit = 1;
+    }
+    int before = *(int *)(uintptr_t)(flow + 0x638);
+    unsigned long long heap = *(unsigned long long *)(uintptr_t)(flow + 0x630);
+    unsigned long long arr = heap ? heap : flow + 0x3F0;
+    int found = -1;
+    for (int i = 0; i < before && i < 64; i++) {
+        if (!readable((void *)(uintptr_t)(arr + i * 0x90ULL), 0x90)) break;
+        if (*(unsigned long long *)(uintptr_t)(arr + i * 0x90ULL + 0x88) == (unsigned long long)(uintptr_t)g_abiHold) { found = i; break; }
+    }
+    if (on) {
+        if (found >= 0) { fprintf(out, "OK уже стоит (записей %d)\n", before); fclose(out); return 0; }
+        ((AbiApplyFn)fa)((void *)(uintptr_t)flow, g_abiHold, (void *)(uintptr_t)caller);
+    } else {
+        if (found < 0) { fprintf(out, "OK и так нет (записей %d)\n", before); fclose(out); return 0; }
+        ((AbiRemoveFn)fr)((void *)(uintptr_t)flow, g_abiHold, (void *)(uintptr_t)caller);
+    }
+    fprintf(out, "OK было %d стало %d\n", before, *(int *)(uintptr_t)(flow + 0x638));
     fclose(out);
     return 0;
 }

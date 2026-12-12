@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.181"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.182"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10997,70 +10997,77 @@ end
 -- v0.9.180: сцена-постановка идёт, пока у её приказов (CASTPC) нет итога (статус 4/5) — не дольше 30 с. v0.9.179 выключал
 -- ввод движения игрока 2 (SetIgnoreMoveInput) — это выключило и шаги от мозга его контроллера (журнал 01:29: Шестая
 -- стояла 7 с и пошла к точке через 2 с после возврата ввода). Ввод больше не трогаем
--- v0.9.181: ПУТЬ К ТОЧКЕ ПОСТАНОВКИ. Мозг контроллера игрока 2 играет действие умной точки, когда Шестая у точки (журнал
--- 01:29: встала ровно на (−1445,1259) и пошла анимация), но к точке не ведёт: у контроллера игрока нет следования по пути
--- (журнал 01:33: приказ «в работе», 5 с на месте). Мод ведёт её сам — путь по навсетке игры
--- (NavigationSystemV1.FindPathToLocationSynchronously) и ввод тела контроллера (SetMoveInput/SetFacingInput — как стик),
--- у точки (≤ SCENE_PILOT_R) отпускает: действие играет мозг. Ногами, без переноса
-SCENE_PILOT_R = 45
-function scenePilot(c)
-  local pc = SIXP and SIXP.pc
+-- v0.9.182: ВЕСТИ ШЕСТУЮ НА МЕСТО В ПОСТАНОВКЕ (castWalkTick). Этапы: release — Шестая у ИИ (SIXP.resetting держит, чтобы
+-- такт игрока 2 не взял её обратно), приказ сценария — статус 0 (сценарий ждёт); walk — навигатор ИИ BlueprintMoveTo к
+-- точке (лицом как точка), до ≤ 40 см или 10 с; back — снова игроку 2; play — тот же приказ заново (queue) и держатель
+-- итога на нём: действие точки играет мозг контроллера игрока 2; конец — итог 4/5 или 20 с
+function castWalkEnd(why)
+  local c = CASTWALK
+  if not c then return end
+  CASTWALK = nil
+  if SIXP.resetting and SIXP.castHold then SIXP.resetting = nil; SIXP.castHold = nil end
+  pcall(function() if c.ai and valid(c.ai) then c.ai.mNavigator:Stop(true) end end)
+  if c.r and ORL.cur == c.r then pcall(orlEnd, c.r, "постановка: %s", why) end
+  log("постановка: %s — %s", tostring(c.name), why)
+end
+function castWalkTick()
+  local c = CASTWALK
+  if not c then return end
   local six = S.six
-  if not (SIXP and SIXP.on and valid(pc) and valid(six)) then return end
-  local o = nil
-  for a, x in pairs(CASTPC or {}) do pcall(function() if valid(x) and orlStatus(x) == 3 then o = x end end) end
-  local ba = nil; pcall(function() ba = pc.mBodyAnimator end)
-  local function stop(why)
-    if c.piloting then c.piloting = false; pcall(function() ba:ClearMoveInput() end); log("постановка: путь к точке — %s", why) end
-  end
-  if not o then stop("приказа в работе нет"); return end
-  local sp = nil; pcall(function() sp = o.mSmartPoint end)
-  if not valid(sp) then stop("у приказа нет точки"); return end
+  if not valid(six) then castWalkEnd("Шестой нет"); return end
+  local sp = c.sp
+  if not valid(sp) then pcall(function() sp = c.o.mSmartPoint end); c.sp = sp end
+  if not valid(sp) then castWalkEnd("точки нет"); return end
   local t = sp:K2_GetComponentLocation()
+  local fw = { X = 1, Y = 0, Z = 0 }; pcall(function() local f = sp:GetForwardVector(); fw = { X = f.X, Y = f.Y, Z = 0 } end)
   local p = six:K2_GetActorLocation()
   local d = math.sqrt((t.X - p.X)^2 + (t.Y - p.Y)^2)
-  if d <= SCENE_PILOT_R then stop(string.format("дошла (%.0f см) — действие играет мозг контроллера", d)); return end
-  if not valid(ba) then return end
-  -- путь — раз в 10 тактов
-  if not c.path or S.frames - (c.pathAt or -99) >= 10 or c.pathFor ~= addrOf(o) then
-    c.pathAt, c.pathFor, c.path = S.frames, addrOf(o), nil
-    pcall(function()
-      local nav = StaticFindObject("/Script/NavigationSystem.Default__NavigationSystemV1")
-      local np = nav:FindPathToLocationSynchronously(six, { X = p.X, Y = p.Y, Z = p.Z }, { X = t.X, Y = t.Y, Z = t.Z }, six, nil)
-      if valid(np) then
-        local pts = {}
-        np.PathPoints:ForEach(function(_, e) local v = e:get(); pts[#pts + 1] = { X = v.X, Y = v.Y } end)
-        if #pts > 0 then c.path = pts end
-      end
-    end)
-  end
-  local tx, ty = t.X, t.Y
-  if c.path then
-    for _, q in ipairs(c.path) do
-      if math.sqrt((q.X - p.X)^2 + (q.Y - p.Y)^2) > 35 then tx, ty = q.X, q.Y; break end
+  if c.st == "release" then
+    if d <= 40 then c.st = "play"; log("постановка: %s — Шестая уже у точки (%.0f см)", c.name, d)
+    else
+      SIXP.resetting = true; SIXP.castHold = true
+      if SIXP.on then pcall(sixPlayerRelease, "постановка: веду на место") end
+      if valid(c.o) then pcall(orlNative, string.format("status %X 0", c.oa)) end
+      c.ai = SIXP.ai
+      local ok, e = pcall(function() c.ai.mNavigator:BlueprintMoveTo({ X = t.X, Y = t.Y, Z = t.Z }, fw) end)
+      c.st = "walk"; c.walkAt = S.frames
+      log("постановка: %s — веду Шестую к точке (%.0f см) навигатором ИИ: %s", c.name, d, ok and "ok" or tostring(e))
+      return
     end
   end
-  local dx, dy = tx - p.X, ty - p.Y
-  local L = math.sqrt(dx * dx + dy * dy); if L < 1 then return end
-  local dir = { X = dx / L, Y = dy / L, Z = 0 }
-  pcall(function() ba:SetMoveInput(dir); ba:SetRawMoveInput(dir); ba:SetFacingInput(dir, false) end)
-  pcall(function() six:AddMovementInput(dir, 1.0, true) end)
-  if not c.piloting then c.piloting = true; log("постановка: веду Шестую к точке %s — %.0f см, путь %s", sp:GetOuter():GetFName():ToString(), d, c.path and (#c.path .. " точек") or "прямо") end
+  if c.st == "walk" then
+    if d <= 40 or S.frames - c.walkAt > 300 then
+      pcall(function() c.ai.mNavigator:Stop(true) end)
+      SIXP.resetting = nil; SIXP.castHold = nil
+      c.st = "back"; c.backAt = S.frames
+      CASTARRIVED = S.frames + 900
+      log("постановка: %s — %s (%.0f см), Шестая снова игроку 2", c.name, d <= 40 and "дошла" or "10 с не дошла", d)
+    end
+    return
+  end
+  if c.st == "back" then
+    if not SIXP.on then if S.frames - c.backAt > 90 then castWalkEnd("игрок 2 не взял Шестую за 3 с") end; return end
+    c.st = "play"
+  end
+  if c.st == "play" and not c.queued then
+    c.queued = true; c.playAt = S.frames
+    local rs = nil; pcall(function() rs = orlNative(string.format("status %X 0", c.oa)) end)
+    local rq = nil; pcall(function() rq = orlNative(string.format("queue %X %X", addrOf(six), c.oa)) end)
+    if valid(c.holder) then pcall(function() c.holder.mOrder = c.o end) end
+    log("постановка: %s — у точки: приказ заново мозгу контроллера игрока 2 (%s; %s) — действие точки", c.name, tostring(rs), tostring(rq))
+    return
+  end
+  if c.st == "play" then
+    local st = valid(c.o) and orlStatus(c.o) or nil
+    if st ~= c.lastSt then log("постановка: %s — статус приказа %s", c.name, tostring(st)); c.lastSt = st end
+    if st == 4 or st == 5 or not st or S.frames - c.playAt > 600 then castWalkEnd(st == 4 and "действие выполнено" or (st == 5 and "действие прервано" or "20 с / приказа нет")) end
+  end
 end
 function castSceneTick()
+  pcall(castWalkTick)
   local c = CASTSCENE
-  if not c then return end
-  local open = 0
-  for a, o in pairs(CASTPC or {}) do
-    local n = nil; pcall(function() if valid(o) and addrOf(o) == a then n = orlStatus(o) end end)
-    if n and n < 4 then open = open + 1 else CASTPC[a] = nil end
-  end
-  if open > 0 then c.idleAt = nil else c.idleAt = c.idleAt or S.frames end
-  pcall(scenePilot, c)
-  if S.frames >= c.untilF or (c.idleAt and S.frames - c.idleAt > 60) then
-    log("постановка: %s — конец (%s)", tostring(c.name), S.frames >= c.untilF and "30 с" or "у приказов сцены есть итог")
-    CASTSCENE = nil
-  end
+  if c and not CASTWALK and S.frames - c.at > 60 then CASTSCENE = nil; log("постановка: %s — сцена окончена", tostring(c.name)) end
+  if c and S.frames >= c.untilF then CASTSCENE = nil end
 end
 AIORPH = AIORPH or { frozen = {} }
 -- v0.9.172: ВЫКЛЮЧЕНО. Два фатала (23:57, 00:30, дампы UE4Minidump: exe+0x1139598) — при снятии второго игрока
@@ -18515,6 +18522,7 @@ function orlTick()
     end
     return
   end
+  if r.stage == "castwalk" then return end   -- v0.9.182: ведёт castWalkTick
   if r.stage == nil and (st == 4 or st == 5) then orlEnd(r, "кончился до решения (статус %d)", st); return end
   local d = orlDist(r)
   if not d then return end
@@ -18545,10 +18553,14 @@ function orlTick()
       -- делает, через 1.5 с прерван — дважды). А мозг контроллера игрока 2 сам исполняет приказы сценария (как у Моно в
       -- роликах; так он водил Шестую от вёдер). Постановка: приказ не трогаем — его исполняет мозг контроллера игрока 2,
       -- ввод движения игрока 2 на время сцены выключен (castSceneTick)
-      CASTPC = CASTPC or {}
-      if orlOAlive(r) then CASTPC[r.oa] = r.o end
+      -- v0.9.182: опыт nvt2 — ИИ-контроллер + навигатор (BlueprintMoveTo) довёл Шестую до цели с точностью 2 см.
+      -- Постановка: Шестая на время пути у ИИ (приказ сценария ждёт — статус 0), навигатор ведёт к точке, у точки —
+      -- снова игроку 2 и тот же приказ заново: действие точки играет мозг её контроллера (у точки он это умеет)
+      if CASTWALK and CASTWALK.r and CASTWALK.r ~= r then pcall(castWalkEnd, "новый приказ постановки") end
+      r.stage = "castwalk"
+      CASTWALK = { r = r, o = r.o, oa = r.oa, sp = orlLiveSp(r), holder = orlHolderOf(r.o), st = "release", at = S.frames, name = nm }
       CASTSCENE = { untilF = S.frames + 900, at = S.frames, name = nm }
-      orlEnd(r, "место Шестой в постановке (ролик %s): приказ исполняет мозг контроллера игрока 2 — Шестая сама займёт позицию", tostring(STAGE.sceneSeq))
+      log("эстафета приказа: %s — место Шестой в постановке (ролик %s): веду её туда навигатором ИИ, у точки — игроку 2 и приказ заново", nm, tostring(STAGE.sceneSeq))
       return
     end
   end
@@ -22245,7 +22257,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(p2SmartVolTick); pcall(castGateTick); pcall(castSceneTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(p2SmartVolTick); pcall(castGateTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -27804,7 +27816,8 @@ function pinTick(force)
         -- v0.9.178: сцена началась (Шестая у ИИ ради постановки) — «игрок» только Моно: шкаф запирает Моно, пока Шестая
         -- идёт на точку. До начала — дальний герой (не сработать раньше). v0.9.177: «дальний» и во время сцены — шкаф ждал
         -- Шестую под собой и упал на обоих, она застряла
-        local scene = CASTSCENE and S.frames < CASTSCENE.untilF
+        -- v0.9.182: «игрок» — Моно, только когда Шестая дошла до своего места в постановке (CASTARRIVED)
+        local scene = CASTARRIVED and S.frames < CASTARRIVED
         if not scene then pcall(function()
           local l = o:K2_GetActorLocation(); local m, x = S.mono:K2_GetActorLocation(), S.six:K2_GetActorLocation()
           local dm = math.sqrt((m.X - l.X)^2 + (m.Y - l.Y)^2 + (m.Z - l.Z)^2); local dx = math.sqrt((x.X - l.X)^2 + (x.Y - l.Y)^2 + (x.Z - l.Z)^2)
@@ -28635,6 +28648,7 @@ local function Tick()
   pcall(posLockTick)
   SPT("тм: curtainTick")
   pcall(curtainTick)
+  pcall(castSceneTick)   -- v0.9.182: и пока Шестая у ИИ (такт игрока 2 тогда не идёт)
   SPT("тм: earlyTick")
   do local okEp, eEp = pcall(earlyTick); if not okEp and not EP.err then EP.err = true; log("второй игрок (до загрузки): ошибка %s", tostring(eEp)) end end
   SPT("тм: posRestartTick")

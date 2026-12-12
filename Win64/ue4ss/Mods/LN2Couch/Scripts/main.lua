@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.185"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.186"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11008,17 +11008,56 @@ end
 CAST_GATHER_SIX = 700
 CAST_GATHER_MONO = 1000
 -- v0.9.185: блок Моно на время постановки (стик Моно не двигает), снимается в конце постановки
-function castLockMono(c, on)
-  if on and c.monoLocked then return end
-  if not on and not c.monoLocked then return end
-  local ok = pcall(function() if on then S.pc1:SetIgnoreMoveInput(true) else S.pc1:ResetIgnoreMoveInput() end end)
-  c.monoLocked = on or nil
-  log("постановка: Моно %s (%s)", on and "заблокирован" or "снова у игрока 1", ok and "ok" or "ошибка")
+-- v0.9.186: блок обоих героев на всю сцену (через все приказы постановки), не на один приказ: Моно — стик не двигает,
+-- Шестая — у ИИ или (у точки, у игрока 2) стик не двигает, чтобы игрок 2 не сорвал действие точки (журнал 02:08:59:
+-- Шестую сдвинули — WaitsForPlayer прерван). Снимается, когда постановки нет 5 с, Шестой нет или через 90 с
+function castLock(on)
+  if on then
+    if not CASTLOCK then CASTLOCK = { at = S.frames }; log("постановка: оба героя заблокированы до конца сцены") end
+    CASTLOCK.seen = S.frames
+    pcall(function() S.pc1:SetIgnoreMoveInput(true) end)
+    if SIXP and SIXP.on then pcall(function() S.pc2:SetIgnoreMoveInput(true) end) end
+    return
+  end
+  if not CASTLOCK then return end
+  CASTLOCK = nil
+  pcall(function() S.pc1:ResetIgnoreMoveInput() end)
+  pcall(function() S.pc2:ResetIgnoreMoveInput() end)
+  log("постановка: блок снят — герои снова у игроков")
+end
+function castLockTick()
+  if not CASTLOCK then return end
+  if CASTWALK then castLock(true) end
+  if (not CASTWALK and S.frames - CASTLOCK.seen > 150) or not valid(S.six) or S.frames - CASTLOCK.at > 2700 then castLock(false) end
+end
+-- Моно стоит в зоне предмета постановки этого уровня (IsOverlappingActor: шкаф — его TV_PlayerDetection);
+-- в уровне нет предметов постановки — по расстоянию до точки
+function castMonoAtProp(c, dm)
+  local lv = nil; pcall(function() lv = c.sp:GetFullName():match("/(LVL_[^%.]+)%.") end)
+  local any = false
+  for _, o in ipairs(castActorsNear()) do
+    local inLv = false; pcall(function() inLv = lv and o:GetFullName():find("/" .. lv .. ".", 1, true) ~= nil end)
+    if inLv then
+      any = true
+      local ov = false; pcall(function() ov = o:IsOverlappingActor(S.mono) end)
+      if ov then return true, "в зоне " .. cname(o) end
+    end
+  end
+  if any then return false, "не у предмета постановки" end
+  return dm <= CAST_GATHER_MONO, string.format("%.0f см от точки", dm)
+end
+-- у точки: Моно уже стоит в зоне шкафа, а шкаф ловит только вход в зону — вход повторяем (как Шестой: перекл. перекрытий капсулы)
+function castReoverlap(c)
+  if not c.reovAt or S.frames < c.reovAt then return end
+  local cap = nil; pcall(function() cap = S.mono.CapsuleComponent end)
+  if not valid(cap) then c.reovAt = nil; return end
+  if not c.reovOff then pcall(function() cap:SetGenerateOverlapEvents(false) end); c.reovOff = true; c.reovAt = S.frames + 1
+  else pcall(function() cap:SetGenerateOverlapEvents(true) end); c.reovOff = nil; c.reovAt = nil; log("постановка: %s — Моно: вход в зоны повторён (шкаф видит его заново)", c.name) end
 end
 function castWalkEnd(why)
   local c = CASTWALK
   if not c then return end
-  pcall(castLockMono, c, false)
+  if c.reovOff then pcall(function() S.mono.CapsuleComponent:SetGenerateOverlapEvents(true) end) end
   CASTWALK = nil
   if SIXP.resetting and SIXP.castHold then SIXP.resetting = nil; SIXP.castHold = nil end
   pcall(function() if c.ai and valid(c.ai) then c.ai.mNavigator:Stop(true) end end)
@@ -11038,6 +11077,7 @@ function castWalkDiag()
 end
 function castWalkTick()
   pcall(castWalkDiag)
+  if CASTWALK then pcall(castReoverlap, CASTWALK) end
   local c = CASTWALK
   if not c then return end
   local six = S.six
@@ -11054,17 +11094,21 @@ function castWalkTick()
   if c.st == "gather" then
     local m = S.mono:K2_GetActorLocation()
     local dm = math.sqrt((t.X - m.X)^2 + (t.Y - m.Y)^2)
-    if d <= CAST_GATHER_SIX and dm <= CAST_GATHER_MONO then
-      log("постановка: %s — оба на месте (Шестая %.0f см, Моно %.0f см от точки): блокирую обоих, веду Шестую", c.name, d, dm)
-      castLockMono(c, true)
+    -- v0.9.186: Моно «на месте» — стоит в зоне предмета постановки (шкаф: TV_PlayerDetection), а не «в 10 м от точки»
+    -- (журнал 02:08: Моно заблокирован в 4 м от шкафа — шкаф ждал его, сцена встала). Уже собраны в этой сцене — сразу
+    local monoOk, where = castMonoAtProp(c, dm)
+    if CASTLOCK then monoOk, where = true, "уже собраны" end
+    if d <= CAST_GATHER_SIX and monoOk then
+      log("постановка: %s — оба на месте (Шестая %.0f см от точки, Моно: %s): блокирую обоих, веду Шестую", c.name, d, where)
+      castLock(true)
       c.st = "release"
     else
-      if not c.waitLogged then c.waitLogged = true; log("постановка: %s — ждёт обоих героев (Шестая %.0f см, Моно %.0f см от точки; нужно ≤%d и ≤%d)", c.name, d, dm, CAST_GATHER_SIX, CAST_GATHER_MONO) end
+      if not c.waitLogged or S.frames - c.waitLogged > 300 then c.waitLogged = S.frames; log("постановка: %s — ждёт обоих героев (Шестая %.0f см от точки, нужно ≤%d; Моно: %s)", c.name, d, CAST_GATHER_SIX, where) end
       return
     end
   end
   if c.st == "release" then
-    castLockMono(c, true)
+    castLock(true)
     if d <= 40 then c.st = "play"; log("постановка: %s — Шестая уже у точки (%.0f см)", c.name, d)
     else
       SIXP.resetting = true; SIXP.castHold = true
@@ -11083,7 +11127,8 @@ function castWalkTick()
       SIXP.resetting = nil; SIXP.castHold = nil
       c.st = "back"; c.backAt = S.frames
       CASTARRIVED = S.frames + 900
-      log("постановка: %s — %s (%.0f см), Шестая снова игроку 2", c.name, d <= 40 and "дошла" or "10 с не дошла", d)
+      c.reovAt = S.frames + 10
+      log("постановка: %s — %s (%.0f см), Шестая снова игроку 2 (стик заблокирован)", c.name, d <= 40 and "дошла" or "10 с не дошла", d)
     end
     return
   end
@@ -11107,6 +11152,7 @@ function castWalkTick()
 end
 function castSceneTick()
   pcall(castWalkTick)
+  pcall(castLockTick)
   local c = CASTSCENE
   if c and not CASTWALK and S.frames - c.at > 60 then CASTSCENE = nil; log("постановка: %s — сцена окончена", tostring(c.name)) end
   if c and S.frames >= c.untilF then CASTSCENE = nil end

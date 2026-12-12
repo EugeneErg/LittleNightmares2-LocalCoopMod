@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.163"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.164"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -6518,6 +6518,10 @@ function aiwHooks()
         local a1s = argStr(a1)
         if short:find("Action") then local okk, kp = pcall(keyPath, a1); if okk and kp then a1s = "ключ " .. tostring(kp) end end
         aiwLog("ВЫЗОВ %s на %s (%s, %s, %s, %s, %s) [%d]", short, who, a1s, argStr(a2), argStr(a3), argStr(a4), argStr(a5), AIW.calls[k])
+      end, function(ctx, ...)
+        -- v0.9.164: сразу после выдачи приказа (тот же вызов) — приказ-реакция Шестой игрока 2 гасится до старта
+        local args = { ... }
+        pcall(p2OrderPost, short, args)
       end)
     end)
     if ok then n = n + 1 end
@@ -10664,12 +10668,13 @@ end
 P2ORD = P2ORD or { done = {}, pat = nil, patAt = -999, brain = nil }
 P2ORD_CLASSES = { AIScriptedAnimStateOrder = true, AIScriptedAnimOrder = true, AIScriptedMoveOrder = true, AIScriptedLookOrder = true,
   AIScriptedWaitOrder = true, AICannedAnimationOrder = true, AIBlendspaceOrder = true }
-function p2OrderTick()
-  if not (SIX_PLAYER and S.coop and SIXP and SIXP.on and valid(S.six)) then return end
+-- мозг контроллера Шестой игрока 2 и его «выполнять приказы» (nil — Шестая не у игрока 2)
+function p2Brain()
+  if not (SIX_PLAYER and S.coop and SIXP and SIXP.on and valid(S.six)) then return nil end
   local c = nil; pcall(function() c = S.six.Controller end)
-  if not (valid(c) and cname(c):find("PlayerPawnController")) then return end
+  if not (valid(c) and cname(c):find("PlayerPawnController")) then return nil end
   local br = nil; pcall(function() br = c.mBrain end)
-  if not valid(br) then return end
+  if not valid(br) then return nil end
   local ba = addrOf(br)
   if P2ORD.brain ~= ba or not valid(P2ORD.pat) or S.frames - P2ORD.patAt > 150 then
     P2ORD.brain, P2ORD.pat, P2ORD.patAt = ba, nil, S.frames
@@ -10678,28 +10683,33 @@ function p2OrderTick()
         if (valid(o1) and addrOf(o1) == ba) or (valid(o2) and addrOf(o2) == ba) then P2ORD.pat = p end end)
     end
   end
-  local p = P2ORD.pat
-  if not valid(p) then return end
-  local o = nil; pcall(function() local x = p.mOrderBeingProcessed; if valid(x) then o = x end end)
-  if not o then return end
+  return ba, P2ORD.pat
+end
+-- приказ-реакция ли (не сюжет); nil — трогать нельзя
+function p2OrderIsReaction(o)
   local a = addrOf(o)
-  if P2ORD.done[a] then return end
+  if P2ORD.done[a] then return false end
   local cls = cname(o)
-  if not P2ORD_CLASSES[cls] then return end
-  if ORL and ORL.cur and ORL.cur.oa == a then return end
+  if not P2ORD_CLASSES[cls] then return false end
+  if ORL and ORL.cur and ORL.cur.oa == a then return false end
   local full = "?"; pcall(function() full = o:GetFullName() end)
   local needs = false; pcall(function() needs = orderNeedsSix(cls, full) end)
-  if needs then return end
-  for _, w in ipairs(NEED_EXCEPT or {}) do if full:find(w, 1, true) then return end end
-  if full:find("SmartPoint", 1, true) then return end
+  if needs then return false end
+  for _, w in ipairs(NEED_EXCEPT or {}) do if full:find(w, 1, true) then return false end end
+  if full:find("SmartPoint", 1, true) then return false end
+  return true
+end
+-- засчитать приказ (статус 4 — сценарий идёт дальше) и снять действия мозга игрока 2 по нему
+function p2OrderKill(o, ba, pat, how)
+  local a = addrOf(o)
   P2ORD.done[a] = true
+  local cls = cname(o)
   local st0 = orlStatus(o)
   local rs = nil; pcall(function() rs = orlNative(string.format("status %X 4", a)) end)
-  -- действия мозга игрока 2 по этому приказу (бег к месту, анимация) — снять
   local RS, cut = runningStatus(), {}
   for _, q in ipairs(FindAllOf("AIBaseReactivePattern") or {}) do
     pcall(function()
-      if addrOf(q) == addrOf(p) then return end
+      if valid(pat) and addrOf(q) == addrOf(pat) then return end
       local o1 = q:GetOuter(); local o2 = valid(o1) and o1:GetOuter() or nil
       if not ((valid(o1) and addrOf(o1) == ba) or (valid(o2) and addrOf(o2) == ba)) then return end
       if q:GetStatus() ~= RS then return end
@@ -10710,8 +10720,86 @@ function p2OrderTick()
   local tgt = ""
   pcall(function() local t = o.targetActor; if valid(t) then tgt = " → " .. t:GetFName():ToString() end end)
   pcall(function() local t = o.towardsActor; if valid(t) then tgt = " к " .. t:GetFName():ToString() end end)
-  log("приказ Шестой игрока 2: %s%s — реакция для ИИ-напарницы; засчитан (статус %s → 4, %s), мозг контроллера не исполняет (снято: %s)",
-    cls, tgt, tostring(st0), tostring(rs), #cut > 0 and table.concat(cut, ", ") or "ничего")
+  log("приказ Шестой игрока 2 (%s): %s%s — реакция для ИИ-напарницы; засчитан (статус %s → 4, %s), мозг контроллера не исполняет (снято: %s)",
+    how, cls, tgt, tostring(st0), tostring(rs), #cut > 0 and table.concat(cut, ", ") or "ничего")
+end
+-- v0.9.164: сразу после выдачи (пост-перехват AIBlueprintLibrary, тот же вызов) — до того, как мозг начал анимацию.
+-- v0.9.163 ловил приказ на такте мода (до 0.1 с) — уворот успевал начаться, Шестая на миг вставала
+P2ORD_HANDLE = { AIAnimStateOrder = 7, AIMoveOrder = 6, AIMoveOrder_Simple = 6 }
+function p2OrderPost(short, args)
+  local hi = P2ORD_HANDLE[short]
+  if not hi then return end
+  local pw = nil; pcall(function() pw = args[1]:get() end)
+  if not (valid(pw) and valid(S.six) and addrOf(pw) == addrOf(S.six)) then return end
+  local ba, pat = p2Brain()
+  if not ba then return end
+  local o = nil; pcall(function() local h = args[hi]:get(); local x = h.mScriptedOrderShared; if valid(x) then o = x end end)
+  if not o then log("приказ Шестой игрока 2: %s — объект приказа не прочитан, ловлю на такте", short); return end
+  if not p2OrderIsReaction(o) then return end
+  p2OrderKill(o, ba, pat, "при выдаче")
+end
+function p2OrderTick()
+  if not AIW.hooked then pcall(aiwHooks) end
+  local ba, pat = p2Brain()
+  if not (ba and valid(pat)) then return end
+  local o = nil; pcall(function() local x = pat.mOrderBeingProcessed; if valid(x) then o = x end end)
+  if not o or not p2OrderIsReaction(o) then return end
+  p2OrderKill(o, ba, pat, "на такте")
+end
+-- v0.9.164: УДАР ВЕДРОМ ПО ШЕСТОЙ ИГРОКА 2. Ведро (PP_SwingingBucket_Trap, декомпиляция): при ударе берёт GetPawnType и
+-- зовёт свою TryImpactKillControlledPawn (Death_Impact) только для мальчика/хулигана — Шестую пропускает. Вызвать эту
+-- функцию из Lua нельзя (параметр SoftObjectProperty — tik3 уронил игру). Правило v2.33: ведро быстрее
+-- BucketSpeedForDeadly (и относительно Шестой) — урон «удар о» 100 (SendDamageEvent, источник 3), как у Моно.
+-- Касание — по отрезку пути ведра между тактами мода (за 0.1 с ведро проходит 45+ см и «проскакивало» бы)
+BK2 = BK2 or { list = {}, at = -9999, prev = {}, hit = {} }
+function bucketP2Tick()
+  if not (SIX_PLAYER and S.coop and SIXP and SIXP.on and valid(S.six)) then BK2.prev = {}; return end
+  if S.frames - BK2.at > 90 then BK2.list = FindAllOf("PP_SwingingBucket_Trap_C") or {}; BK2.at = S.frames end
+  if #BK2.list == 0 then return end
+  local alive = true; pcall(function() alive = S.six:IsAlive() end)
+  if not alive then return end
+  local p = S.six:K2_GetActorLocation()
+  local hh = 60; pcall(function() hh = S.six.CapsuleComponent:GetScaledCapsuleHalfHeight() end)
+  for _, t in ipairs(BK2.list) do
+    pcall(function()
+      if not t:IsValid() then return end
+      local ta = addrOf(t)
+      local bl = t.SM_MetalBucket:K2_GetComponentLocation()
+      local cur = { X = bl.X, Y = bl.Y, Z = bl.Z }
+      local pr = BK2.prev[ta] or cur
+      BK2.prev[ta] = cur
+      if math.abs(cur.X - p.X) > 400 or math.abs(cur.Y - p.Y) > 400 then BK2.hit[ta] = nil; return end
+      -- ближайшая к Шестой точка отрезка pr→cur (по горизонтали)
+      local dx, dy = cur.X - pr.X, cur.Y - pr.Y
+      local L2 = dx * dx + dy * dy
+      local u = 0
+      if L2 > 1 then u = math.max(0, math.min(1, ((p.X - pr.X) * dx + (p.Y - pr.Y) * dy) / L2)) end
+      local qx, qy, qz = pr.X + dx * u, pr.Y + dy * u, pr.Z + (cur.Z - pr.Z) * u
+      local d = math.sqrt((qx - p.X) ^ 2 + (qy - p.Y) ^ 2)
+      local inZ = qz > p.Z - hh - 20 and qz < p.Z + hh + 30
+      if not (d < 60 and inZ) then
+        if d > 150 then BK2.hit[ta] = nil end
+        return
+      end
+      if BK2.hit[ta] then return end
+      BK2.hit[ta] = true
+      local v = t.BucketVelocity
+      local sp = math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z)
+      local deadly = t.BucketSpeedForDeadly or 0
+      local sv = S.six:GetVelocity()
+      local rx, ry, rz = v.X - sv.X, v.Y - sv.Y, v.Z
+      local rel = math.sqrt(rx * rx + ry * ry + rz * rz)
+      local kill = sp > deadly and rel > deadly
+      log("ловушки: ведро %s задело Шестую игрока 2 — скорость %.0f (относительно неё %.0f), смертельно от %.0f, до пути %.0f см — %s",
+        t:GetFName():ToString(), sp, rel, deadly, d, kill and "удар" or "не смертельно")
+      if kill then
+        local lib = StaticFindObject("/Script/Helios.Default__WorldEventsLibrary")
+        local ok, err = pcall(function() lib:SendDamageEvent(S.six, t, 1, 3, 100, t:K2_GetActorLocation(), { X = v.X, Y = v.Y, Z = 0 }) end)
+        local al = "?"; pcall(function() al = tostring(S.six:IsAlive()) end)
+        log("ловушки: удар ведром — урон Шестой %s, жива %s", ok and "отправлен" or ("ошибка " .. tostring(err)), al)
+      end
+    end)
+  end
 end
 AIORPH = AIORPH or { frozen = {} }
 function aiOrphanTick()
@@ -21697,7 +21785,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(p2OrderTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

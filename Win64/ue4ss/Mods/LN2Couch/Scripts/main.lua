@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.186"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.187"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11013,20 +11013,39 @@ CAST_GATHER_MONO = 1000
 -- Шестую сдвинули — WaitsForPlayer прерван). Снимается, когда постановки нет 5 с, Шестой нет или через 90 с
 function castLock(on)
   if on then
-    if not CASTLOCK then CASTLOCK = { at = S.frames }; log("постановка: оба героя заблокированы до конца сцены") end
+    if not CASTLOCK then
+      CASTLOCK = { at = S.frames }
+      -- v0.9.187: SetIgnoreMoveInput Моно не держит (журнал 02:21: «заблокирован», а Моно ходит) — его тело слушает стик
+      -- само. Блок как в игре: приказ сценария «жди без конца» (AIWaitOrder_Infinite) мозгу его контроллера
+      local ok, e = pcall(function()
+        local lib = StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary")
+        lib:AIWaitOrder_Infinite(S.mono, { CallbackTarget = S.mono, ExecutionFunction = FName("None"), Linkage = -1, UUID = 734100 + (S.frames % 1000) }, {}, {})
+      end)
+      CASTLOCK.wait = ok
+      pcall(function() local m = S.mono:K2_GetActorLocation(); CASTLOCK.mx, CASTLOCK.my = m.X, m.Y end)
+      log("постановка: оба героя заблокированы до конца сцены (Моно — приказ «жди»: %s)", ok and "ok" or tostring(e))
+    end
     CASTLOCK.seen = S.frames
     pcall(function() S.pc1:SetIgnoreMoveInput(true) end)
     if SIXP and SIXP.on then pcall(function() S.pc2:SetIgnoreMoveInput(true) end) end
     return
   end
   if not CASTLOCK then return end
+  local L = CASTLOCK
   CASTLOCK = nil
+  if L.wait then pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(S.mono) end) end
   pcall(function() S.pc1:ResetIgnoreMoveInput() end)
   pcall(function() S.pc2:ResetIgnoreMoveInput() end)
   log("постановка: блок снят — герои снова у игроков")
 end
 function castLockTick()
   if not CASTLOCK then return end
+  pcall(function()
+    local m = S.mono:K2_GetActorLocation(); local dd = math.sqrt((m.X - CASTLOCK.mx)^2 + (m.Y - CASTLOCK.my)^2)
+    local md = 0; pcall(function() md = S.mono.CharacterMovement.MovementMode end)
+    if md == 6 then CASTLOCK.moved = true end   -- шкаф забрал Моно (его режим) — это не уход
+    if dd > 30 and not CASTLOCK.moved then CASTLOCK.moved = true; log("постановка: БЛОК МОНО НЕ ДЕРЖИТ — сдвинулся на %.0f см", dd) end
+  end)
   if CASTWALK then castLock(true) end
   if (not CASTWALK and S.frames - CASTLOCK.seen > 150) or not valid(S.six) or S.frames - CASTLOCK.at > 2700 then castLock(false) end
 end
@@ -11046,18 +11065,45 @@ function castMonoAtProp(c, dm)
   if any then return false, "не у предмета постановки" end
   return dm <= CAST_GATHER_MONO, string.format("%.0f см от точки", dm)
 end
--- у точки: Моно уже стоит в зоне шкафа, а шкаф ловит только вход в зону — вход повторяем (как Шестой: перекл. перекрытий капсулы)
+-- у точки: Моно уже стоит в зоне шкафа, а шкаф ловит только ВХОД в свою зону (BeginOverlap TV_PlayerDetection).
+-- v0.9.186 переключал перекрытия капсулы Моно — шкаф не увидел (журнал 02:28:50: ни одного вопроса шкафа, упал только
+-- когда Моно сам перешагнул в зону, 02:29:55). v0.9.187: выключаем и включаем столкновения зон самого предмета, которые
+-- перекрывают Моно, — движок при включении пересчитывает перекрытия (UpdateOverlaps) и шлёт предмету «вошёл» заново
 function castReoverlap(c)
   if not c.reovAt or S.frames < c.reovAt then return end
-  local cap = nil; pcall(function() cap = S.mono.CapsuleComponent end)
-  if not valid(cap) then c.reovAt = nil; return end
-  if not c.reovOff then pcall(function() cap:SetGenerateOverlapEvents(false) end); c.reovOff = true; c.reovAt = S.frames + 1
-  else pcall(function() cap:SetGenerateOverlapEvents(true) end); c.reovOff = nil; c.reovAt = nil; log("постановка: %s — Моно: вход в зоны повторён (шкаф видит его заново)", c.name) end
+  if not c.reovComps then
+    c.reovComps = {}
+    local lv = nil; pcall(function() lv = c.sp:GetFullName():match("/(LVL_[^%.]+)%.") end)
+    for _, o in ipairs(castActorsNear()) do
+      local inLv = false; pcall(function() inLv = lv and o:GetFullName():find("/" .. lv .. ".", 1, true) ~= nil end)
+      if inLv then
+        pcall(function()
+          local comps = o:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent")) or {}
+          for i = 1, #comps do
+            local pc = comps[i]; pcall(function() if pc.get then pc = pc:get() end end)
+            local ov = false; pcall(function() ov = pc:IsOverlappingActor(S.mono) end)
+            if ov then
+              local ce = 1; pcall(function() ce = pc:GetCollisionEnabled() end)
+              c.reovComps[#c.reovComps + 1] = { pc = pc, ce = ce, name = cname(o) .. "." .. pc:GetFName():ToString() }
+            end
+          end
+        end)
+      end
+    end
+    for _, r in ipairs(c.reovComps) do pcall(function() r.pc:SetCollisionEnabled(0) end) end
+    c.reovAt = S.frames + 2
+    local names = {}; for _, r in ipairs(c.reovComps) do names[#names + 1] = r.name end
+    log("постановка: %s — зоны предмета вокруг Моно выключены на миг: %s", c.name, #names > 0 and table.concat(names, ", ") or "НЕ НАЙДЕНЫ")
+    return
+  end
+  for _, r in ipairs(c.reovComps) do pcall(function() r.pc:SetCollisionEnabled(r.ce) end) end
+  log("постановка: %s — зоны предмета включены снова (вход Моно засчитан заново, %d)", c.name, #c.reovComps)
+  c.reovAt = nil; c.reovComps = nil
 end
 function castWalkEnd(why)
   local c = CASTWALK
   if not c then return end
-  if c.reovOff then pcall(function() S.mono.CapsuleComponent:SetGenerateOverlapEvents(true) end) end
+  if c.reovComps then for _, r in ipairs(c.reovComps) do pcall(function() r.pc:SetCollisionEnabled(r.ce) end) end end
   CASTWALK = nil
   if SIXP.resetting and SIXP.castHold then SIXP.resetting = nil; SIXP.castHold = nil end
   pcall(function() if c.ai and valid(c.ai) then c.ai.mNavigator:Stop(true) end end)

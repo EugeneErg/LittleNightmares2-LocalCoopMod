@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.165"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.166"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10795,7 +10795,27 @@ function bucketP2Tick()
       local qx, qy, qz = pr.X + dx * u, pr.Y + dy * u, pr.Z + (cur.Z - pr.Z) * u
       local d = math.sqrt((qx - p.X) ^ 2 + (qy - p.Y) ^ 2)
       local inZ = qz > p.Z - hh - 20 and qz < p.Z + hh + 30
+      -- v0.9.166: УПРЕЖДЕНИЕ. Запись drec (23:44–23:46): тело Шестой и Моно после удара одинаково — регдолл (профиль Ragdoll,
+      -- режим 6). Но Моно игра убивает в миг касания (событие удара ведра), и ведро дальше физически отшвыривает тело.
+      -- Шестую мод убивал на такте ПОСЛЕ того, как ведро прошло сквозь неё (до пути 24–35 см) — регдолл рождался внутри
+      -- ведра и «прилипал». Теперь — и вперёд: путь ведра за следующий такт (место + скорость × 0.12 с), если ведро
+      -- летит к ней: удар раньше касания (≤ 0.1 с), прилетевшее ведро сбивает уже тело
+      local early = false
       if not (d < 60 and inZ) then
+        pcall(function()
+          local v = t.BucketVelocity
+          local fx, fy, fz = cur.X + v.X * 0.12, cur.Y + v.Y * 0.12, cur.Z + v.Z * 0.12
+          local ex, ey = fx - cur.X, fy - cur.Y
+          local E2 = ex * ex + ey * ey
+          if E2 < 1 then return end
+          if (p.X - cur.X) * v.X + (p.Y - cur.Y) * v.Y <= 0 then return end
+          local w = math.max(0, math.min(1, ((p.X - cur.X) * ex + (p.Y - cur.Y) * ey) / E2))
+          local rx2, ry2, rz2 = cur.X + ex * w, cur.Y + ey * w, cur.Z + (fz - cur.Z) * w
+          local d2 = math.sqrt((rx2 - p.X) ^ 2 + (ry2 - p.Y) ^ 2)
+          if d2 < 60 and rz2 > p.Z - hh - 20 and rz2 < p.Z + hh + 30 then early = true; d = d2 end
+        end)
+      end
+      if not ((d < 60 and inZ) or early) then
         if d > 150 then BK2.hit[ta] = nil end
         return
       end
@@ -10808,8 +10828,8 @@ function bucketP2Tick()
       local rx, ry, rz = v.X - sv.X, v.Y - sv.Y, v.Z
       local rel = math.sqrt(rx * rx + ry * ry + rz * rz)
       local kill = sp > deadly and rel > deadly
-      log("ловушки: ведро %s задело Шестую игрока 2 — скорость %.0f (относительно неё %.0f), смертельно от %.0f, до пути %.0f см — %s",
-        t:GetFName():ToString(), sp, rel, deadly, d, kill and "удар" or "не смертельно")
+      log("ловушки: ведро %s задело Шестую игрока 2 — скорость %.0f (относительно неё %.0f), смертельно от %.0f, до пути %.0f см%s — %s",
+        t:GetFName():ToString(), sp, rel, deadly, d, early and " (упреждение: долетит за такт)" or "", kill and "удар" or "не смертельно")
       if kill then
         local lib = StaticFindObject("/Script/Helios.Default__WorldEventsLibrary")
         local ok, err = pcall(function() lib:SendDamageEvent(S.six, t, 1, 3, 100, t:K2_GetActorLocation(), { X = v.X, Y = v.Y, Z = 0 }) end)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.151"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.152"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -23674,6 +23674,20 @@ function heroSpawnGuard(G, pawn, who)
           end
         end
         log("появление: %s — под местом пола нет (луч), а рядом со вторым героем места нет — отпускаю как есть", who)
+      end
+    end
+    -- v0.9.152: ШЕСТАЯ БЕЗ СТОЛКНОВЕНИЙ — НЕ ОТПУСКАТЬ. Журнал 21:41:38–39 («продолжить» из меню): контрольная точка сарая
+    -- ставит Шестую скрытой и без столкновений (до шага EnterShed); сторож отпустил её — она прошла сквозь пол (−114 см), а
+    -- FixInvisibleSix включил столкновения уже под полом («Шестая бывает где-то под полом»; и он же переставлял её, когда
+    -- игрок уже бежал — «один раз телепортируется назад»). Теперь показать и включить столкновения — до отпускания, пока
+    -- экраны чёрные; не вышло — держать дальше
+    if who == "Шестая" and SIX_PLAYER then
+      local col = true; pcall(function() col = pawn:GetActorEnableCollision() end)
+      if not col then
+        pcall(playerSceneFixSix, "до отпускания при появлении")
+        pcall(function() col = pawn:GetActorEnableCollision() end)
+        if not col and S.frames - G.at < 600 then G.okN = 0; return end
+        pcall(function() pawn:K2_SetActorLocation(G.loc, false, {}, true) end)
       end
     end
     pcall(function() G.cm.GravityScale = G.grav or 1.0; G.cm.Velocity = { X = 0, Y = 0, Z = 0 }; G.cm:SetComponentTickEnabled(true) end)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.176"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.177"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18468,8 +18468,12 @@ function orlTick()
     if inCast and scene then
       -- v0.9.176: не сразу ИИ (v0.9.175: приказ у ИИ оборвался через 1.6 с) — как решено в v7.21 для сюжета: игрок 2
       -- добегает сам, у точки ИИ доигрывает. Здесь только: точка постановки — всегда сюжет, не «декор»
-      r.cast = true
-      log("эстафета приказа: %s — место Шестой в постановке (ролик %s): сюжет — игрок 2 добегает, у точки ИИ", nm, tostring(STAGE.sceneSeq))
+      -- v0.9.177: запись оригинала (brec, 01:01): вся расстановка — 5 с работы ИИ в паре метров от Моно (WaitsForPlayer →
+      -- сразу GetsTaken → анимация). Игроку 2 не видно, куда бежать, и ждать его сценарий не будет — сразу ИИ (как v0.9.175)
+      r.cast = true; r.stage = "ai"; r.aiOnly = true
+      log("эстафета приказа: %s — место Шестой в постановке (ролик %s): Шестую ведёт ИИ, сама займёт позицию", nm, tostring(STAGE.sceneSeq))
+      if SIXP.on then orlHandToAi(r, "постановка") end
+      return
     end
   end
   if r.stage == nil then
@@ -28975,7 +28979,8 @@ local function Tick()
       if AV and (AV.state or valid(AV.pawn)) then pcall(avTeardown, "смена уровня / перезапуск точки") end
       pcall(removeExtraPlayers, "смена уровня")
       if SIXP and SIX_PLAYER then SIXP.reAddFast = true end   -- v8.49: игрок 2 убран на время пересоздания героев — вернуть сразу
-      log("смена уровня или герои пропали — кооператив выключен")
+      log("смена уровня или герои пропали — кооператив выключен (смерть %s, мир не тот %d раз, герой %s, Моно пропал %s, второй игрок %s; герой — %s %s)",
+        tostring(deathTD), S.wnBad or 0, tostring(valid(hero)), tostring(monoGone), tostring(valid(S.pc2)), S.noSix and "Моно" or "Шестая", tostring(wn))
       pcall(forgetLevelRefs, "герои пропали")
       S.coop = false; S.prev = {}; S.driving = false; S.noSix = nil
       S.mono, S.six, S.ai, S.sixHD, S.monoHD = nil, nil, nil, nil, nil   -- v4.11: старые герои удаляются с уровнем

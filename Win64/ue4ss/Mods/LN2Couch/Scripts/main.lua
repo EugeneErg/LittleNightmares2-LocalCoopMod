@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.128"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.129"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24548,7 +24548,9 @@ function shedDoorTick()
     end
     if DLH.h == p and act then latH = name; stickLat(); return end
     -- хватка за щеколду: действие у щеколды со стороны сарая, дверь закрыта — без шага и стика
-    if act and side > -5 and t >= DOORT.CLOSED - 0.05 and not DLH.h and RIFLEP.holder ~= p then
+    -- (дверь, закрытая толчком, встаёт на 2.49–2.61 — журнал v0.9.127; порог 2.55 не пускал: «нажатия действия недостаточно,
+    -- чтоб за щеколду схватиться». Хватка с 2.3 — дверь герой дотягивает сам, ниже)
+    if act and side > -5 and t >= DOORT.CLOSED - 0.3 and not DLH.h and RIFLEP.holder ~= p then
       local dx, dy = l.X - lb.X, l.Y - lb.Y
       if dx * dx + dy * dy < 130 * 130 then latH = latH or name; stickLat(); return end
     end
@@ -24580,9 +24582,11 @@ function shedDoorTick()
   end
   local r, what = 0.0, "стоит"
   local F = DOORT.FAST
-  if latF and t >= DOORT.CLOSED - 0.05 then
+  if latH and not latF and not latB and t < DOORT.CLOSED then
+    what = latH .. " дотягивает дверь"; r = 1.0
+  elseif latF and t >= DOORT.CLOSED - 0.3 then
     what = latF .. " задвигает щеколду"
-    if t < DOORT.L0 - 0.35 then r = F elseif t < DOORT.LEN - 0.1 then r = 1.0 end
+    if t < DOORT.CLOSED then r = 1.0 elseif t < DOORT.L0 - 0.35 then r = F elseif t < DOORT.LEN - 0.1 then r = 1.0 end
   elseif latB and t > DOORT.CLOSED then
     what = latB .. " отодвигает щеколду"
     -- (не ниже CLOSED + 0.05: v0.9.127 уезжал за CLOSED, дверь «приоткрывалась», герой отпускал щеколду)
@@ -24599,7 +24603,7 @@ function shedDoorTick()
   elseif inP and outP then what = "толкают с двух сторон" end
   rate(r)
   if latF then DLH.dir = "F" elseif latB then DLH.dir = "B" end
-  pcall(doorLatchHero, lvl, (t >= DOORT.CLOSED - 0.2) and (latH or latF or latB) or nil, r, t)
+  pcall(doorLatchHero, lvl, (t >= DOORT.CLOSED - 0.45) and (latH or latF or latB) or nil, r, t)
   if what ~= DOORP.what then log("дверь сарая: %s (клип %.2f с)", what, t); DOORP.what = what end
   local latched = lockD >= 40
   -- щеколда прошла половину хода (от 10 до 44 см — с 25) — доезжает сама до конца клипа. Журнал v0.9.118 16:56:20: задвигали

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.107"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.108"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24776,9 +24776,28 @@ function abiHook()
       if not (SIXP and SIXP.on) then return end
       local why = abiAiOnlyCaller(caller)
       if not why then return end
-      local ok, e = pcall(function() fc:RemoveAbilitySetOverride(pData:get(), caller) end)
+      -- v0.9.108: снимать ТЕМ АДРЕСОМ, что игра записала. Apply (exe 0x118CB10) кладёт в запись списка (+0x88) адрес
+      -- исходных данных (переменная сценария по ссылке), Remove (exe 0x11A7090) ищет по нему. RemoveAbilitySetOverride
+      -- из Lua передаёт копию — запрет оставался (журнал 14:21:48: «снимаю», записей так и 3, присед false).
+      -- ln2abi.dll зовёт Remove самой игры с адресом из записи (мост abirm1 14:23: было 1 стало 0, присед true —
+      -- пользователь: «Работает!»). Новая запись — последняя в списке
+      local res = "?"
+      pcall(function()
+        if not ABI.fn then ABI.fn = package.loadlib(DIR .. "native/ln2abi.dll", "ln2_abi") end
+        if not ABI.fn then res = "нет ln2abi.dll"; return end
+        local b = fc:GetAddress()
+        local q = peekRun({ { b + 0x630, 8 }, { b + 0x638, 4 } })
+        local heap = PK_u64(q[1], 0); local n = PK_i32(q[2], 0)
+        if n < 1 then res = "список пуст"; return end
+        local arr = (heap ~= 0) and heap or (b + 0x3F0)
+        local key = PK_u64(peekRun({ { arr + (n - 1) * 0x90 + 0x88, 8 } })[1], 0)
+        local f = io.open(DIR .. "native/abi_req.txt", "w"); f:write(string.format("%X %X %X\n", b, key, caller:GetAddress())); f:close()
+        ABI.fn()
+        local o = io.open(DIR .. "native/abi_out.txt", "r"); res = (o:read("*l") or "?"); o:close()
+      end)
+      local cr = "?"; pcall(function() cr = tostring(fc:IsLocomotionAbilityActive(2)) end)
       ABI.n = ABI.n + 1
-      if ABI.n <= 40 then log("умения Шестой-игрока: %s наложил запрет (%s) — указание ИИ-напарнице, снимаю%s", why, fnName, ok and "" or (": " .. tostring(e):sub(1, 100))) end
+      if ABI.n <= 40 then log("умения Шестой-игрока: %s наложил запрет (%s) — указание ИИ-напарнице, снимаю: %s; присед %s", why, fnName, res, cr) end
     end)
   end
   -- снимать — ПОСЛЕ того, как игра наложила (второй обработчик RegisterHook — «после вызова»)

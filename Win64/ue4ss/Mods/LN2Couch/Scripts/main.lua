@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.136"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.137"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24804,6 +24804,11 @@ function rifleClip(p, n, loop, pos, rate, bin, bout)
   local k = addrOf(p)
   if HCLIP[k] then heroStartBack(HCLIP[k]) end
   local restore = nil
+  -- v0.9.137: при медленной скорости (|скорость| < 0.5, щеколда при стоящей двери — 0) подмена не входит: граф анимации
+  -- входит в неё по своему (масштабированному) времени. Журнал v0.9.136: старт с 2.62 при скорости 0 — не начался ни разу,
+  -- старт при движении — играл. Поэтому начинаем на 0.3 с раньше со скоростью 1 и доходим до нужного места
+  local kickTo = nil
+  if pos and math.abs(rate or 1.0) < 0.5 then kickTo = pos; pos = math.max(0.01, pos - 0.3) end
   if pos and pos > 0 then local ok0, r0 = pcall(heroStartAt, p, pos); if ok0 then restore = r0 end end
   -- плавный вход в клип (и с середины — 0.2 с)
   local ok, err = pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, loop, 0, bin or 0.2, bout or 0.2) end)
@@ -24827,8 +24832,8 @@ function rifleClip(p, n, loop, pos, rate, bin, bout)
   -- v0.9.134: скорость меша 0 на старте — анимация героя не обновляется и подмена не начинается вовсе (щеколда при стоящей
   -- двери: скорость 0 — «Моно посреди комнаты и не в анимации щеколды»: меш сдвинут, а поза обычная). Первые 3 такта —
   -- не меньше 0.05 по модулю
-  h.kick = 3
-  h.rate = h.want; if math.abs(h.rate) < 0.05 then h.rate = 0.05 end
+  h.kickTo = kickTo
+  h.rate = kickTo and 1.0 or h.want
   pcall(function() p.Mesh.GlobalAnimRateScale = h.rate end)
   return true
 end
@@ -24839,7 +24844,7 @@ function heroClipTick(p, now)
   if h.last then h.at = h.at + h.rate * (now - h.last) end
   h.last = now
   if h.restore then h.restoreN = (h.restoreN or 0) + 1; if h.restoreN >= 4 then heroStartBack(h) end end
-  if h.kick then h.kick = h.kick - 1; if h.kick <= 0 then h.kick = nil; if not h.target then h.rate = h.want; pcall(function() p.Mesh.GlobalAnimRateScale = h.want end) end end end
+  if h.kickTo and h.at >= h.kickTo then h.kickTo = nil; if not h.target then h.rate = h.want; pcall(function() p.Mesh.GlobalAnimRateScale = h.want end) end end
   -- (сторож по mAnimationSequenceOverrideData.mIsSet не годится: опыт set1 — поле всегда false, и когда подмена играет)
   -- v0.9.127: перемотка с торможением у цели (скорость = остаток / 0.15 с, от 1.5 до 12). ×12 при такте 0.07–0.09 с
   -- перескакивал до ~1 с (опыт cdr2): при цели 6.95 у клипа 6.97 подмена доходила до конца и сама кончалась —
@@ -24855,7 +24860,7 @@ function heroClipTick(p, now)
   end
 end
 function heroClipPos(p) local h = HCLIP[addrOf(p)]; if not h then return -1 end; return h.at end
-function heroClipRate(p, r) local h = HCLIP[addrOf(p)]; if not h then return end; h.want = r; if not h.target and not (h.kick and math.abs(r) < 0.05) then h.rate = r; pcall(function() p.Mesh.GlobalAnimRateScale = r end) end end
+function heroClipRate(p, r) local h = HCLIP[addrOf(p)]; if not h then return end; h.want = r; if not h.target and not h.kickTo then h.rate = r; pcall(function() p.Mesh.GlobalAnimRateScale = r end) end end
 function heroClipBusy(p) local h = HCLIP[addrOf(p)]; return h and h.target ~= nil end
 function heroClipStop(p)
   if not valid(p) then return end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.122"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.123"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24641,7 +24641,9 @@ function rifleClip(p, n, loop, pos, rate)
   local k = addrOf(p)
   local ok, err = pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, loop, 0, (pos and pos > 0) and 0.0 or 0.15, 0.2) end)
   if not ok then return false, tostring(err) end
-  local h = { n = n, at = 0, rate = 1.0, want = rate or 1.0, last = nil, target = pos, p = p }
+  -- отсчёт времени клипа — с этого мгновения (v0.9.122 начинал со следующего такта: терялся такт перемотки ×12 ≈ 1.2 с клипа —
+  -- тело показывалось почти в конце подъёма, «ружьё поднимается без него, он просто стоит»; опыт rc1/rc2)
+  local h = { n = n, at = 0, rate = 1.0, want = rate or 1.0, last = rifleNow(DOORP.lvl), target = pos, p = p, loop = loop }
   HCLIP[k] = h
   if pos and pos > 0 then
     pcall(function() p.Mesh:SetVisibility(false, true) end)
@@ -24657,6 +24659,7 @@ function heroClipTick(p, now)
   if not h then return end
   if h.last then h.at = h.at + h.rate * (now - h.last) end
   h.last = now
+  -- (сторож по mAnimationSequenceOverrideData.mIsSet не годится: опыт set1 — поле всегда false, и когда подмена играет)
   if h.target and h.at >= h.target then
     h.target = nil; h.rate = h.want
     pcall(function() p.Mesh.GlobalAnimRateScale = h.want end)
@@ -24800,7 +24803,9 @@ function rifleTick()
       RIFLEP.fix = now; local ok = rifleTransition(lvl, h, spL, F, true)
       log("ружьё сарая: %s у места (%.0f см) — доводка: %s", RIFLEP.hname, d, tostring(ok))
     end
-    if RIFLEP.fix and (d < 6 or now - RIFLEP.fix > 1.0) then
+    -- клип — только когда переход игры закончился (журнал v0.9.122 17:27:12: подмена началась сразу после доводки — тело не
+    -- играло, «Моно стоит, а ружьё поднимается без него»); переход доводки — 0.4 с
+    if RIFLEP.fix and ((d < 6 and now - RIFLEP.fix > 0.4) or now - RIFLEP.fix > 1.2) then
       rifleLock(h)
       local ok, err = rifleClip(h, "ANIM_Six_HunterShedPickUpRifle", false, RIFLE_START, 1.0)
       pcall(function() lvl.CurrentSixAction = FName("PickUpRifle") end)
@@ -25496,7 +25501,9 @@ function sixPlayerTick()
     end
   end
   if not valid(six) then return end
-  pcall(trxHook); pcall(mode6DiagTick, six); pcall(shedDiagTick); pcall(crouchDiagTick, six)
+  -- v0.9.123: разбор приседа выключен (присед починен в v0.9.108–109). Пользователь: «когда Шестая садится — игра зависает»:
+  -- crouchDiagTick на каждом нажатии приседа обходил все свойства героев (crouchSnap) и дописывал их в crouch_snaps.txt (8 МБ)
+  pcall(trxHook); pcall(mode6DiagTick, six); pcall(shedDiagTick); if CROUCH_DIAG then pcall(crouchDiagTick, six) end
   pcall(sixSleepWakeTick, six)
   -- v7.12: возраст Шестой считаем с первого кадра, когда мод её видит (журнал v7.11: «только появилась» спустя 10 с —
   -- отсчёт начинался с первого вопроса «готова ли», а до него такт выходил раньше по причинам «занята»)

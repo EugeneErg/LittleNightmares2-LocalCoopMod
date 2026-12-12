@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.152"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.153"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24637,6 +24637,35 @@ function doorLatchHero(lvl, who, r, t)
   if pos >= 0 and pos <= DOORT.CLOSED + 0.03 and rr < 0 then rr = 0 end
   heroClipRate(p, rr)
 end
+DPUSH = DPUSH or {}
+function doorPushAnim(p, nm, pushing, moving)
+  if not valid(p) then return end
+  local k = addrOf(p)
+  local st = DPUSH[k] or {}; DPUSH[k] = st
+  -- занят другим (щеколда, ружьё, клип героя) — не трогаем
+  local busy = DLH.h == p or DLH.go == p or RIFLEP.holder == p or (HCLIP and HCLIP[k] ~= nil)
+  if busy then if st.anim then st.anim = nil end; return end
+  if not pushing then
+    st.off = (st.off or 0) + 1
+    if st.anim and st.off >= 3 then
+      pcall(function() p.mAnimationOverrideComponent:StopAnimationSequenceOverride(false) end)
+      st.anim = nil
+    end
+    return
+  end
+  st.off = 0
+  local want = moving and "ANIM_Player_PushingWithEffortFast" or "ANIM_Player_PushPanelPose"
+  if want ~= st.anim then
+    local path = "/Game/Characters/Player/Animations/" .. want .. "." .. want
+    local a = StaticFindObject(path)
+    if not (a and a:IsValid()) then pcall(function() a = LoadAsset(path) end) end
+    if a and a:IsValid() then
+      local ok = pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, true, 0, 0.2, 0.2) end)
+      if not st.anim then log("дверь сарая: %s упёрся(лась) в дверь — анимация толкания %s: %s", nm, want:gsub("ANIM_Player_", ""), tostring(ok)) end
+      st.anim = want
+    end
+  end
+end
 function shedDoorTick()
   if not S.coop then return end
   local lvl, door = DOORP.lvl, DOORP.door
@@ -24767,6 +24796,19 @@ function shedDoorTick()
   local a2 = false; pcall(function() a2 = p2RtHeld() end)
   pcall(hero, S.mono, "Моно", a1)
   pcall(hero, S.six, "Шестая", a2)
+  -- v0.9.153: анимация толкания у того, кто упёрся в дверь (пользователь: «когда толкает, хорошо бы включалась анимация
+  -- толкания»). Свои анимации Моно (опыт push1: тело у корня, ±25 см): дверь едет — PushingWithEffortFast, не едет
+  -- (заперто / до упора) — PushPanelPose. Отпустил — подмена снимается
+  pcall(function()
+    local lockD0 = lockD
+    for _, x in ipairs({ { S.mono, "Моно" }, { S.six, "Шестая" } }) do
+      local p, nm = x[1], x[2]
+      local pushing, moving = false, false
+      if inP == nm then pushing = true; moving = t < DOORT.CLOSED or isOpenState end
+      if outP == nm then pushing = true; moving = lockD0 < 15 and t > 0.12 and not isOpenState end
+      doorPushAnim(p, nm, pushing, moving)
+    end
+  end)
   if not DOORP.st then
     if inP and isOpenState then
       local act = "?"; pcall(function() act = lvl.CurrentSixAction:ToString() end)

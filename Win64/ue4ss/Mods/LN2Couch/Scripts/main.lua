@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.133"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.134"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24415,7 +24415,7 @@ function doorLatchHeroEnd(why)
     pcall(rifleAbi, h, false)
     log("дверь сарая: %s отпустил щеколду (%s) — тело как было", DLH.n or "?", why)
   end
-  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go = nil, nil, nil, nil, nil, nil
+  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go, DLH.pn = nil, nil, nil, nil, nil, nil, nil
 end
 function doorLatchHero(lvl, who, r, t)
   local p = (who == "Моно" and S.mono) or (who == "Шестая" and S.six) or nil
@@ -24472,6 +24472,8 @@ function doorLatchHero(lvl, who, r, t)
   -- скорость — как у двери; разошлись больше чем на 0.1 с — поправка места
   pcall(heroClipTick, p, rifleNow(lvl))
   pcall(heroHoldYaw, p, DLH.yaw)
+  DLH.pn = (DLH.pn or 0) + 1
+  if DLH.pn == 6 or DLH.pn == 30 then local ok, r0 = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor"); log("дверь сарая: проверка клипа щеколды (такт %d): %s", DLH.pn, tostring(r0)) end
   if heroClipBusy(p) then return end
   -- скорость — как у двери, плюс подтяжка к времени клипа двери (расхождение за ~0.5 с)
   local pos = heroClipPos(p)
@@ -24748,6 +24750,29 @@ function heroStartSweep()
     if h.restore then h.sweepN = (h.sweepN or 0) + 1; if h.sweepN >= 5 then heroStartBack(h) end end
   end
 end
+-- проверка: играет ли подмена с клипом n (узел, где элемент с этим клипом и предыдущее время ≥ 0): время и вес узла
+function heroClipProbe(p, n)
+  local a = rifleAnim(n); local aA = a and addrOf(a)
+  local base, list = heroOvrNodes(p)
+  if not (aA and base) then return "нет данных" end
+  local res = {}
+  for i0 = 1, #list, 60 do
+    local req = {}
+    for i = i0, math.min(#list, i0 + 59) do req[#req + 1] = { base + list[i] + 0x140, 16 } end
+    local o = peekRun(req) or {}
+    for j, h in ipairs(o) do
+      if h ~= "ERR" and PK_i32(h, 8) > 0 and PK_i32(h, 8) < 8 then
+        local e = (peekRun({ { PK_u64(h, 0), 0x60 } }) or {})[1]
+        if e and e ~= "ERR" and PK_u64(e, 0) == aA then
+          local hd = (peekRun({ { base + list[i0 + j - 1] + 0x10, 0x10 } }) or {})[1]
+          res[#res + 1] = string.format("узел +0x%X: время %.2f (пред %.2f), вес %.2f", list[i0 + j - 1], PK_f32(e, 0x54), PK_f32(e, 0x50), hd and hd ~= "ERR" and PK_f32(hd, 0xC) or -1)
+        end
+      end
+    end
+  end
+  local sc = -1; pcall(function() sc = p.Mesh.GlobalAnimRateScale end)
+  return (#res > 0 and table.concat(res, "; ") or "клипа нет ни в одном узле") .. string.format(" | скорость меша %.2f", sc)
+end
 function heroStartBack(h)
   if h and h.restore then pokeRun(h.restore); h.restore = nil end
 end
@@ -24777,7 +24802,12 @@ function rifleClip(p, n, loop, pos, rate, bin, bout)
       return true
     end
   end
-  h.rate = h.want; pcall(function() p.Mesh.GlobalAnimRateScale = h.want end)
+  -- v0.9.134: скорость меша 0 на старте — анимация героя не обновляется и подмена не начинается вовсе (щеколда при стоящей
+  -- двери: скорость 0 — «Моно посреди комнаты и не в анимации щеколды»: меш сдвинут, а поза обычная). Первые 3 такта —
+  -- не меньше 0.05 по модулю
+  h.kick = 3
+  h.rate = h.want; if math.abs(h.rate) < 0.05 then h.rate = 0.05 end
+  pcall(function() p.Mesh.GlobalAnimRateScale = h.rate end)
   return true
 end
 -- раз в такт: время клипа, конец перемотки
@@ -24787,6 +24817,7 @@ function heroClipTick(p, now)
   if h.last then h.at = h.at + h.rate * (now - h.last) end
   h.last = now
   if h.restore then h.restoreN = (h.restoreN or 0) + 1; if h.restoreN >= 4 then heroStartBack(h) end end
+  if h.kick then h.kick = h.kick - 1; if h.kick <= 0 then h.kick = nil; if not h.target then h.rate = h.want; pcall(function() p.Mesh.GlobalAnimRateScale = h.want end) end end end
   -- (сторож по mAnimationSequenceOverrideData.mIsSet не годится: опыт set1 — поле всегда false, и когда подмена играет)
   -- v0.9.127: перемотка с торможением у цели (скорость = остаток / 0.15 с, от 1.5 до 12). ×12 при такте 0.07–0.09 с
   -- перескакивал до ~1 с (опыт cdr2): при цели 6.95 у клипа 6.97 подмена доходила до конца и сама кончалась —
@@ -24802,7 +24833,7 @@ function heroClipTick(p, now)
   end
 end
 function heroClipPos(p) local h = HCLIP[addrOf(p)]; if not h then return -1 end; return h.at end
-function heroClipRate(p, r) local h = HCLIP[addrOf(p)]; if not h then return end; h.want = r; if not h.target then h.rate = r; pcall(function() p.Mesh.GlobalAnimRateScale = r end) end end
+function heroClipRate(p, r) local h = HCLIP[addrOf(p)]; if not h then return end; h.want = r; if not h.target and not (h.kick and math.abs(r) < 0.05) then h.rate = r; pcall(function() p.Mesh.GlobalAnimRateScale = r end) end end
 function heroClipBusy(p) local h = HCLIP[addrOf(p)]; return h and h.target ~= nil end
 function heroClipStop(p)
   if not valid(p) then return end

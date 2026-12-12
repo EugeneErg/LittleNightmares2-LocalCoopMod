@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.161"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.162"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10648,6 +10648,38 @@ end
 -- Умная зона пишет напарнице на доску /AI/Smart Volume Hint (Sneak/Sprint/Slide/MimicPlayer), а образец
 -- ProcessSmartVolumeHintPattern есть и в мозгу контроллера игрока 2 (разбор 2026-12-11): он держит ей AutoSneak / Sprint /
 -- Slide — героиня сама крадётся под лампами, бежит, скользит. Когда ею играет человек — подсказку с её досок убираем
+-- v0.9.162: БРОШЕННЫЙ ИИ-КОНТРОЛЛЕР ШЕСТОЙ ДЕРЖИТ ЕЁ В СВОЁМ «МОЗГУ». Пользователь: «когда что-то падало на Шестую, она
+-- заранее отходила». Опыт brn1/brn2: контроллер Шестой — игрок 2 (BP_PlayerPawnController_C), а отпущенный ИИ-контроллер
+-- BP_PlaypalAIController_C (пешки нет) тикает, и в его мозгу 47 образцов поведения с пешкой = Шестая: AvoidWeaponAttack_C
+-- (отойти от удара/падения), AvoidPlayerPattern, ChangePaceInSmartVolume_C, CrouchInSneakyAreas_C, ProcessSmartVolumeHint…
+-- Это ИИ-напарница, которая по-прежнему ведёт тело героини. Пока Шестой правит игрок 2 — такой контроллер «спит»: такт
+-- контроллера и всех его компонентов выключен; снова кем-то владеет (мод отдал Шестую ИИ) — такт вернуть
+AIORPH = AIORPH or { frozen = {} }
+function aiOrphanTick()
+  if S.frames % 60 ~= 33 then return end
+  local six = S.six
+  local p2 = false; pcall(function() p2 = S.coop and valid(six) and valid(six.Controller) and cname(six.Controller):find("PlayerPawnController") ~= nil end)
+  for _, c in ipairs(FindAllOf("BP_PlaypalAIController_C") or {}) do
+    pcall(function()
+      if not c:IsValid() then return end
+      local a = addrOf(c)
+      local owns = false; pcall(function() owns = valid(c.Pawn) end)
+      local function setTick(on)
+        pcall(function() c:SetActorTickEnabled(on) end)
+        pcall(function()
+          for _, x in ipairs(c:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.ActorComponent")) or {}) do pcall(function() x:get():SetComponentTickEnabled(on) end) end
+        end)
+      end
+      if p2 and not owns and not AIORPH.frozen[a] then
+        setTick(false); AIORPH.frozen[a] = true
+        log("ИИ Шестой: брошенный контроллер %s (без пешки) усыплён — его мозг больше не ведёт Шестую игрока 2", c:GetFName():ToString())
+      elseif AIORPH.frozen[a] and (owns or not p2) then
+        setTick(true); AIORPH.frozen[a] = nil
+        log("ИИ Шестой: контроллер %s снова %s — такт вернул", c:GetFName():ToString(), owns and "ведёт героиню" or "нужен (Шестая у ИИ)")
+      end
+    end)
+  end
+end
 SHINT = SHINT or { n = 0 }
 function sixSmartHintTick()
   if S.frames % 5 ~= 2 then return end
@@ -21606,7 +21638,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.125"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.126"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24415,7 +24415,7 @@ function doorLatchHeroEnd(why)
     pcall(rifleAbi, h, false)
     log("дверь сарая: %s отпустил щеколду (%s) — тело как было", DLH.n or "?", why)
   end
-  DLH.h, DLH.rel, DLH.n, DLH.off = nil, nil, nil, nil
+  DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign = nil, nil, nil, nil, nil
 end
 function doorLatchHero(lvl, who, r, t)
   local p = (who == "Моно" and S.mono) or (who == "Шестая" and S.six) or nil
@@ -24516,7 +24516,7 @@ function shedDoorTick()
     local s = DOORP.sp:K2_GetActorLocation()
     if (s.X - h.X) * mx + (s.Y - h.Y) * my > 0 then mx, my = -mx, -my end
   end
-  local inP, outP, latF, latB = nil, nil, nil, nil
+  local inP, outP, latF, latB, latH = nil, nil, nil, nil, nil
   local function hero(p, name, act)
     if not valid(p) then return end
     local c = p.Controller
@@ -24530,10 +24530,15 @@ function shedDoorTick()
     -- герой двигает щеколду (ходьба запрещена — ввод может обнулиться): пока зажато действие — то же направление
     -- герой двигает щеколду: ходьба запрещена — ввод героя обнуляется, поэтому направление — по стику геймпада (ось X), знак
     -- откалиброван в начале (стик ↔ «к ручке»). Пользователь: «хочется зажать действие и двигать туда-сюда и видеть это»
+    -- v0.9.126: держит щеколду, пока зажато действие, и стоя без стика (v0.9.125 отпускал через 4 такта без стика —
+    -- «схватиться за щеколду не удалось»); стик — только куда двигать. Знак не откалиброван — берём по первому движению:
+    -- оно продолжает то, с чего начали
     if DLH.h == p and act then
+      latH = name
       local lx = 0
       pcall(function() local sl = (p == S.mono) and 0 or pickP2Slot(); lx = PADS.slots[sl].lx end)
-      if DLH.sign and math.abs(lx) > 0.35 then
+      if math.abs(lx) > 0.35 then
+        if not DLH.sign then DLH.sign = ((DLH.dir == "B") == (lx > 0)) and 1 or -1 end
         if lx * DLH.sign > 0 then latB = latB or name else latF = latF or name end
       end
       return
@@ -24593,7 +24598,7 @@ function shedDoorTick()
   elseif inP and outP then what = "толкают с двух сторон" end
   rate(r)
   if latF then DLH.dir = "F" elseif latB then DLH.dir = "B" end
-  pcall(doorLatchHero, lvl, (t >= DOORT.CLOSED - 0.05) and (latF or latB) or nil, r, t)
+  pcall(doorLatchHero, lvl, (t >= DOORT.CLOSED - 0.05) and (latH or latF or latB) or nil, r, t)
   if what ~= DOORP.what then log("дверь сарая: %s (клип %.2f с)", what, t); DOORP.what = what end
   local latched = lockD >= 40
   -- щеколда прошла половину хода (от 10 до 44 см — с 25) — доезжает сама до конца клипа. Журнал v0.9.118 16:56:20: задвигали
@@ -24925,7 +24930,9 @@ function rifleTick()
     local pos = heroClipPos(h)
     -- ружьё назад вместе с телом, когда тело уже идёт назад (после перемотки)
     if RIFLEP.rif and not RIFLEP.rifBack and not heroClipBusy(h) then RIFLEP.rifBack = true; rifleSyncRifle(rifle, h, -1.0) end
-    if (pos >= 0 and pos <= RIFLE_START + 0.05) or now - RIFLEP.t0 > 8 then
+    -- (пока идёт перемотка вперёд к 6.95, время клипа растёт с 0 — это не «уже положил». v0.9.125: перемотка шла от 0,
+    -- проверка увидела 0 ≤ 3.35 и закончила сразу — «Моно отпустил ружьё, а ружьё осталось висеть»)
+    if (not heroClipBusy(h) and pos >= 0 and pos <= RIFLE_START + 0.05) or now - RIFLEP.t0 > 8 then
       rifleBodyBack(h)
       log("ружьё сарая: %s положил ружьё — снова на полу", tostring(RIFLEP.hname))
       RIFLEP.st, RIFLEP.holder, RIFLEP.hname, RIFLEP.allowed = nil, nil, nil, nil

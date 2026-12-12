@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.112"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.113"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16815,6 +16815,23 @@ end
 -- не через перехваченную AISmartPointOrder — эстафета его не видела
 PLAYER_SCENE_POINTS = { "SmartPointActor_SixShed" }
 function playerScenePoint(nm) for _, w in ipairs(PLAYER_SCENE_POINTS) do if nm == w then return true end end return false end
+-- Шестая сцены игроков видима и с столкновениями (то, что делал шаг EnterShed): FixInvisibleSix сценария уровня, запасной — напрямую
+function playerSceneFixSix(why)
+  local six = S.six
+  if not valid(six) then return end
+  local hid = false; pcall(function() hid = six.bHidden end)
+  local col = true; pcall(function() col = six:GetActorEnableCollision() end)
+  if not hid and col then return end
+  local how = "?"
+  pcall(function()
+    local l = FindFirstOf("LVL_GC_570_ToolShed_C")
+    if valid(l) then l:FixInvisibleSix(six); how = "FixInvisibleSix" end
+  end)
+  pcall(function() if six.bHidden then six:SetActorHiddenInGame(false); how = how .. " + напрямую" end end)
+  pcall(function() six:SetActorEnableCollision(true) end)
+  local h2 = "?"; pcall(function() h2 = tostring(six.bHidden) end)
+  log("сарай (игроки): Шестая была скрыта=%s столкн=%s — показал (%s; %s), скрыта теперь %s", tostring(hid), tostring(col), how, why, h2)
+end
 function ordPlayerScene(r)
   if not (r and r.cands) then return false end
   for _, k in ipairs(r.cands) do local n = ""; pcall(function() n = k.obj:GetFullName() end); for _, w in ipairs(PLAYER_SCENE_POINTS) do if n:find(w, 1, true) then return true end end end
@@ -16847,7 +16864,14 @@ function orlAdopt(o, src)
   if SIX_PLAYER and S.coop and playerScenePoint(nm) then
     local rs = nil; pcall(function() rs = orlNative(string.format("status %X 4", addrOf(o))) end)
     pcall(function() spc:SetEnabled(false) end)
-    log("эстафета приказа: %s — сцену в кооперативе ведут игроки: приказ засчитан (%s), точка выключена", nm, tostring(rs))
+    -- v0.9.113: журнал v0.9.112 15:43:44 — после «продолжить» Шестая невидима: спаунер сарая прячет новую Шестую
+    -- (SetActorHiddenInGame TRUE), видимой её делает только шаг точки EnterShed (FixInvisibleSix) — а шагов теперь нет.
+    -- Делаем то же, что шаг: приказы ИИ сняты (иначе «занята приказом» и игроку 2 её не отдать), FixInvisibleSix, столкновения
+    local lib = aiLibG()
+    local okS = pcall(function() lib:StopActiveAIOrders(S.six) end)
+    PSCENE = { six = addrOf(S.six), fixAt = S.frames }
+    log("эстафета приказа: %s — сцену в кооперативе ведут игроки: приказ засчитан (%s), точка выключена, приказы ИИ сняты (%s)", nm, tostring(rs), tostring(okS))
+    pcall(playerSceneFixSix, "приказ засчитан")
     return
   end
   local h = orlHolderOf(o)
@@ -24383,7 +24407,7 @@ function shedDoorTick()
     if S.frames % 30 ~= 11 then return end
     lvl, door = nil, nil
     pcall(function() local l = FindFirstOf("LVL_GC_570_ToolShed_C"); if valid(l) then lvl = l end end)
-    if not lvl then if DOORP.door then DOORP.door = nil; DOORP.lvl = nil; DOORP.st = nil end; return end
+    if not lvl then PSCENE = nil; if DOORP.door then DOORP.door = nil; DOORP.lvl = nil; DOORP.st = nil end; return end
     pcall(function() local d = FindFirstOf("BP_WoodDoorDestruct_C"); if valid(d) then door = d end end)
     if not door then return end
     DOORP.lvl, DOORP.door, DOORP.st, DOORP.sp, DOORP.rate, DOORP.skipped = lvl, door, nil, nil, nil, nil
@@ -24396,6 +24420,7 @@ function shedDoorTick()
     DOORP.ok = math.abs(len - DOORT.LEN) < 0.05
     log("дверь сарая: на месте, точка Шестой %s, клип закрытия %s (длина %.3f)", DOORP.sp and "есть" or "нет", DOORP.ok and "найден" or "НЕ найден — управление выключено", len)
   end
+  if PSCENE and S.frames % 30 == 17 then pcall(playerSceneFixSix, "проверка в такте") end
   if not DOORP.ok then return end
   local m = door.SKM_WoodDoorDestruct
   local ab = door.ANIM_BP

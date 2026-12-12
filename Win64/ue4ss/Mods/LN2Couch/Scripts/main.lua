@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.169"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.170"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10880,6 +10880,39 @@ function corpseTick()
     if alive then CORPSE = nil; log("тело Шестой: игра оживила ту же Шестую") end
   end
 end
+-- v0.9.170: УМНЫЕ ЗОНЫ НЕ ВОДЯТ ШЕСТУЮ ИГРОКА 2. Пользователь: «Шестая сама приседает в некоторых местах». Журнал:
+-- зоны SV_SixSneak_UnderLamp (фильтр 4 — только Шестая) — постановка для ИИ-напарницы «крадётся под лампой». Мозг
+-- контроллера игрока 2 (как у Моно) несёт набор SmartVolumeAILoadout (опыт brn4) и исполняет такие зоны. Пока Шестая у
+-- игрока 2 — образцы этого набора в его мозгу выключены (mActive=false, идущий снят); отдали ИИ / сменился мозг — вернуть
+P2SV = P2SV or { brain = nil, saved = {} }
+function p2SmartVolTick()
+  if S.frames % 15 ~= 4 then return end
+  local ba = p2Brain()
+  if P2SV.brain and P2SV.brain ~= ba then
+    local n = 0
+    for _, e in pairs(P2SV.saved) do if valid(e.o) then pcall(function() e.o.mActive = e.v end); n = n + 1 end end
+    P2SV.saved, P2SV.brain = {}, nil
+    log("умные зоны: Шестая не у игрока 2 — образцы умных зон в мозгу контроллера вернул (%d)", n)
+  end
+  if not ba then return end
+  P2SV.brain = ba
+  local RS, names = runningStatus(), {}
+  for _, q in ipairs(FindAllOf("AIBaseReactivePattern") or {}) do
+    pcall(function()
+      local a = addrOf(q)
+      if P2SV.saved[a] then return end
+      local o1 = q:GetOuter()
+      if not valid(o1) or not cname(o1):find("SmartVolume") then return end
+      local o2 = o1:GetOuter()
+      if not (valid(o2) and addrOf(o2) == ba) then return end
+      P2SV.saved[a] = { o = q, v = q.mActive }
+      q.mActive = false
+      if q:GetStatus() == RS then q:Terminate(false) end
+      names[#names + 1] = cname(q)
+    end)
+  end
+  if #names > 0 then log("умные зоны: в мозгу контроллера Шестой игрока 2 выключено: %s", table.concat(names, ", ")) end
+end
 AIORPH = AIORPH or { frozen = {} }
 function aiOrphanTick()
   if S.frames % 60 ~= 33 then return end
@@ -17959,6 +17992,48 @@ end
 -- край зоны → вход/выход каждые 20–50 мс несколько секунд (та самая «зациклилась»). Клон эти зоны уже обходил
 -- (PTSUB_SKIP, v4.44: Drop/Crank). Теперь и фильтр зоны остаётся только Моно
 PFE_SKIP = { "Drop", "Crank" }
+-- v0.9.170: ЗОНЫ-ПОСТАНОВКИ «ИГРОК ЗДЕСЬ — НАПАРНИЦА ДЕЛАЕТ СВОЁ» (таблица из пака, tools/pak/zonecast.py): обработчик входа
+-- в зону (BndEvt…PawnOverlapEvent, путь по байт-коду со всеми переходами и отложенными продолжениями) зовёт
+-- GetHeliosPlaypalPawn и отдаёт ей приказ (AI…Order / StopAllAIOrders / SkipCurrentAction…). Такую зону включает только
+-- Моно: войди в неё Шестая-игрок — сценарий сделал бы её и «игроком», и «напарницей» (хулиганы: шкаф упал на Шестую,
+-- её же увели). 28 уровней, 35 зон
+PFE_CAST = {
+  ["LVL_1_100_TutorialJumpLong"] = { "PawnTriggerVolume3_2" },
+  ["LVL_1_120_Elevator"] = { "PlayerEnterSecondFloor" },
+  ["LVL_1_540_HuntingBarn"] = { "PawnTriggerVolume3_3" },
+  ["LVL_1_550_Swamp"] = { "PawnTriggerVolume17_2", "PawnTriggerVolume12", "Trigger_SixGoAhead" },
+  ["LVL_1_580_DesolateLake02"] = { "PawnTriggerVolume16_2" },
+  ["LVL_1_600_PaleCityBeach"] = { "PawnTriggerVolume9_2" },
+  ["LVL_2_040_AbandonedStairwell"] = { "PawnTriggerVolume14_2", "PawnTriggerVolume4_ClearStandbyPoint_SixonUpperFloor" },
+  ["LVL_2_055_TeacherHint"] = { "Trigger_ShadowSequence" },
+  ["LVL_2_115_BulliesTakeSix"] = { "PawnTriggerVolume_BulliesGetAway", "PawnTriggerVolume_CloseLocker" },
+  ["LVL_2_201_TeacherBuildup_SixRevenge"] = { "PawnTriggerVolume_1" },
+  ["LVL_2_440_SmallSchoolCourtyard"] = { "PawnTriggerVolume_1" },
+  ["LVL_2_600_BackAlleyWallClimb"] = { "TV_BackAlleyPlayerDropped" },
+  ["LVL_3_025_ElevatorShaft_SixFall"] = { "PawnTriggerVolume_1" },
+  ["LVL_3_070_LobbyHUB"] = { "PawnTriggerVolume_SixTakeFuse", "PawnTriggerVolume3" },
+  ["LVL_3_130_PlayRoom"] = { "PawnTriggerVolume14_2" },
+  ["LVL_3_330_PatientFlickeringLight"] = { "Trigger_EnterPatientWing" },
+  ["LVL_3_355_MorgueHandRoom"] = { "TriggerHand" },
+  ["LVL_3_375_PatientFuseRoom"] = { "PawnTriggerVolume_SixTakeFuse" },
+  ["LVL_3_375_PatientSectionFuseRoom"] = { "TV_SixTurnAround" },
+  ["LVL_3_460_DoctorMorgueRoomCrank"] = { "PawnTriggerVolume_SixGoHide", "PawnTriggerVolume15_2" },
+  ["LVL_3_470_DoctorIncineratorRoom"] = { "Trigger_SixCloseDoor" },
+  ["LVL_4_050_TVPersonFall"] = { "Trigger_TVPersonFall" },
+  ["LVL_4_089_RooftopToClothesline"] = { "PawnTriggerVolume_1" },
+  ["LVL_4_090_Rooftop_Clothesline3"] = { "PawnTriggerVolume31_2" },
+  ["LVL_4_110_ApartmentTVRoom"] = { "PawnTriggerVolume4" },
+  ["LVL_4_110_ApartmentTVRoom_TVEvent"] = { "PawnTriggerVolume_SixGoIntoHiding2", "PawnTriggerVolume4" },
+  ["LVL_4_130_CollapsingHallway"] = { "Trigger_StartFall" },
+  ["LVL_GC_155_Cabin_Attic_02"] = { "Trigger_SixGoStandby" },
+}
+function pfeCast(v)
+  local nm, lv = "", ""
+  pcall(function() nm = v:GetFName():ToString() end)
+  pcall(function() lv = v:GetFullName():match("/(LVL_[^%.]+)%.") or "" end)
+  for _, z in ipairs(PFE_CAST[lv] or {}) do if z == nm then return true end end
+  return false
+end
 function pawnFilterTick()
   local on = SIX_PLAYER and S.coop
   if not on then
@@ -17979,8 +18054,11 @@ function pawnFilterTick()
         local f = nil; pcall(function() f = math.tointeger(v.mPawnFilter.mPawnFilter) end)
         local skip = false
         pcall(function() local nm = v:GetFName():ToString(); for _, pat in ipairs(PFE_SKIP) do if nm:find(pat) then skip = true end end end)
-        if skip then
-          if PFE.orig[a] then pcall(function() v.mPawnFilter.mPawnFilter = PFE.orig[a].v end); PFE.orig[a] = nil; log("зоны: %s — снова только для Моно (сцена падения с рукояткой)", v:GetFName():ToString()) end
+        local cast = false; pcall(function() cast = pfeCast(v) end)
+        if skip or cast then
+          if PFE.orig[a] then pcall(function() v.mPawnFilter.mPawnFilter = PFE.orig[a].v end); PFE.orig[a] = nil; log("зоны: %s — снова только для Моно (%s)", v:GetFName():ToString(), cast and "постановка: вход игрока даёт приказ напарнице" or "сцена падения с рукояткой") end
+          if cast and not PFE.castSaid then PFE.castSaid = {} end
+          if cast and not PFE.castSaid[a] then PFE.castSaid[a] = true; log("зоны: %s — постановка «игрок здесь — напарница делает своё»: включает только Моно", v:GetFName():ToString()) end
         elseif f and (f & 2) ~= 0 and (f & 4) == 0 then
           pcall(function() v.mPawnFilter.mPawnFilter = f | 4 end)
           local now = nil; pcall(function() now = math.tointeger(v.mPawnFilter.mPawnFilter) end)
@@ -21864,7 +21942,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(p2SmartVolTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

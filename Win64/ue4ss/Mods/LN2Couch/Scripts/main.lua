@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.171"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.172"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10928,7 +10928,11 @@ function p2SmartVolTick()
   if #names > 0 then log("умные зоны: в мозгу контроллера Шестой игрока 2 выключено: %s", table.concat(names, ", ")) end
 end
 AIORPH = AIORPH or { frozen = {} }
+-- v0.9.172: ВЫКЛЮЧЕНО. Два фатала (23:57, 00:30, дампы UE4Minidump: exe+0x1139598) — при снятии второго игрока
+-- sixPlayerRelease → SIXP.ai:Possess(Шестая) → OnPossess контроллера (exe+0x113e250) → мозг → образцы → чтение мусора.
+-- Этот контроллер и был «брошенным», которому aiOrphanTick выключал такт (и мозгу). Уворот шёл не от него (опыт brn4)
 function aiOrphanTick()
+  do return end
   if S.frames % 60 ~= 33 then return end
   local six = S.six
   local p2 = false; pcall(function() p2 = S.coop and valid(six) and valid(six.Controller) and cname(six.Controller):find("PlayerPawnController") ~= nil end)
@@ -21985,7 +21989,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(aiOrphanTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(p2SmartVolTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(p2SmartVolTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then

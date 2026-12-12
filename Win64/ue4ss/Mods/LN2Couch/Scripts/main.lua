@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.132"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.133"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24463,7 +24463,9 @@ function doorLatchHero(lvl, who, r, t)
     if not rel then return end
     DLH.h, DLH.n, DLH.rel, DLH.yaw = p, who, rel, yaw
     local okM = pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + lx, Y = rel.Y + ly, Z = rel.Z }, false, {}, true) end)
-    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, t, r)
+    -- (смешивание входа/выхода — 0: тело сдвинуто на ~4 м, а смешивание идёт между позами в осях меша — 0.2 с тело
+    -- пролетало бы от сдвинутого места к своему: «телепортирует в середину комнаты», v0.9.130–132)
+    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, t, r, 0.0, 0.0)
     log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
     return
   end
@@ -24749,7 +24751,7 @@ end
 function heroStartBack(h)
   if h and h.restore then pokeRun(h.restore); h.restore = nil end
 end
-function rifleClip(p, n, loop, pos, rate)
+function rifleClip(p, n, loop, pos, rate, bin, bout)
   local a = rifleAnim(n)
   if not a then return false, "нет анимации " .. n end
   local k = addrOf(p)
@@ -24757,7 +24759,7 @@ function rifleClip(p, n, loop, pos, rate)
   local restore = nil
   if pos and pos > 0 then local ok0, r0 = pcall(heroStartAt, p, pos); if ok0 then restore = r0 end end
   -- плавный вход в клип (и с середины — 0.2 с)
-  local ok, err = pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, loop, 0, 0.2, 0.2) end)
+  local ok, err = pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, loop, 0, bin or 0.2, bout or 0.2) end)
   if not ok then if restore then pokeRun(restore) end; return false, tostring(err) end
   -- отсчёт времени клипа — с этого мгновения (v0.9.122 начинал со следующего такта: терялся такт перемотки ×12 ≈ 1.2 с клипа —
   -- тело показывалось почти в конце подъёма, «ружьё поднимается без него, он просто стоит»; опыт rc1/rc2)

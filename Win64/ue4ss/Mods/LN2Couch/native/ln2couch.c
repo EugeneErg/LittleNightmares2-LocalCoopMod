@@ -93,6 +93,7 @@ enum {
     R_FA_SHOOT,
     R_FA_SHOOTAH,
     R_FA_AIMAT,
+    R_ABI_REMOVE,
     R_SIGS,                                    /* дальше — не по образцам */
     R_GUOBJ_CHUNKS = R_SIGS,                   /* FUObjectArray.Objects = NumElements - 0x14 (движок 4.26) */
     R_KEY_HASTARGET, R_KEY_ACTORTARGET, R_KEY_TARGETDIST, R_KEY_LOCKED,   /* ключи доски — по именам */
@@ -159,6 +160,7 @@ static const SigDef SIGS[R_SIGS] = {
     { "FA_SHOOT", 0, 0, 0, 0x1205230, "48 8b c4 48 89 58 10 48 89 70 18 55 57 41 56 48 8d a8 48 ff ff ff 48 81" },
     { "FA_SHOOTAH", 0, 0, 0, 0x1205630, "4c 8b dc 55 53 49 8d ab 98 fe ff ff 48 81 ec 58 02 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 85 00 01 00 00 49 89 73 18" },
     { "FA_AIMAT", 0, 0, 0, 0x11e1d00, "f2 0f 10 02 8b 42 08 c7 81 20 02 00 00 ff ff ff" },
+    { "ABI_REMOVE", 0, 0, 0, 0x11a7090, "48 89 5c 24 08 57 48 83 ec 20 48 8b fa 48 8b d9 48 8b cf 49 8b d0 e8 ?? ?? ?? ?? 41 b1 01 48 8d 8b 28 01 00 00 45 0f b6 c1 48 8b d7" },
 };
 
 /* Ключи доски. Каждый файл игры держит свою копию ключа «/<раздел>/<имя>» (статическая переменная, собирается из
@@ -2362,6 +2364,45 @@ __declspec(dllexport) int ln2_aimhook(void *L)
         g_aimStub = stub;
         fprintf(out, "%s\n", a ? "OK поставлено" : "ERR не те байты");
     } else fprintf(out, "AimAt %llu, последний из exe+0x%llX\n", g_aimN, g_aimRet ? g_aimRet - (unsigned long long)(uintptr_t)base : 0);
+    fclose(out);
+    return 0;
+}
+
+/* ======================================================================= ln2_abirm */
+/*
+ * v0.9.109: снять переопределение умений героя так, как это делает сама игра.
+ * UFlowControlComponent::ApplyAbilitySetOverride (exe 0x118CB10) кладёт запись 0x90 байт в список (+0x3F0 встроенный /
+ * +0x630 куча, число +0x638) и хранит по +0x88 АДРЕС исходных данных — переменную, которую Blueprint передал по ссылке.
+ * RemoveAbilitySetOverride (ABI_REMOVE, exe 0x11A7090(flow, адрес данных, источник)) ищет запись по этому адресу.
+ * Из Lua UFunction получает копию данных — адрес другой, запрет не снимается (журнал 12.12 14:21:48).
+ * Здесь Remove самой игры зовётся с адресом из записи. Причина: сценарий сарая ставит ИИ-напарнице StopIK (выключает
+ * присед) — у Шестой игрока 2 его надо снимать (мод, abiHook). Поток игры (такт Lua / «после вызова» UFunction).
+ *   запрос native/abi_req.txt "<flow hex> <адрес данных hex> <источник hex>"   ответ native/abi_out.txt
+ *   "OK было N стало M ответ R запись I" | "ERR …"
+ */
+typedef char (*AbiRemoveFn)(void *flow, void *data, void *caller);
+__declspec(dllexport) int ln2_abirm(void *L)
+{
+    (void)L;
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/abi_out.txt", "w"); if (!out) return 0;
+    FILE *rq = fopen("ue4ss/Mods/LN2Couch/native/abi_req.txt", "r"); if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned long long flow = 0, key = 0, caller = 0;
+    int n = fscanf(rq, "%llx %llx %llx", &flow, &key, &caller); fclose(rq);
+    if (n != 3) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+    unsigned char *f = RA(R_ABI_REMOVE);
+    if (!f) { fprintf(out, "ERR не та версия игры (ABI_REMOVE)\n"); fclose(out); return 0; }
+    if (!readable((void *)(uintptr_t)flow, 0x640) || !readable((void *)(uintptr_t)caller, 0x20)) { fprintf(out, "ERR адреса\n"); fclose(out); return 0; }
+    int before = *(int *)(uintptr_t)(flow + 0x638);
+    unsigned long long heap = *(unsigned long long *)(uintptr_t)(flow + 0x630);
+    unsigned long long arr = heap ? heap : flow + 0x3F0;
+    int found = -1;
+    for (int i = 0; i < before && i < 64; i++) {
+        if (!readable((void *)(uintptr_t)(arr + i * 0x90ULL), 0x90)) break;
+        if (*(unsigned long long *)(uintptr_t)(arr + i * 0x90ULL + 0x88) == key) { found = i; break; }
+    }
+    if (found < 0) { fprintf(out, "ERR ключа нет в списке (записей %d)\n", before); fclose(out); return 0; }
+    char r = ((AbiRemoveFn)f)((void *)(uintptr_t)flow, (void *)(uintptr_t)key, (void *)(uintptr_t)caller);
+    fprintf(out, "OK было %d стало %d ответ %d запись %d\n", before, *(int *)(uintptr_t)(flow + 0x638), (int)r, found);
     fclose(out);
     return 0;
 }

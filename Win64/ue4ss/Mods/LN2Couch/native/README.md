@@ -9,7 +9,9 @@ What it does (details in the comments of `ln2couch.c`):
 - split-screen layout (left/right, top/bottom) and the camera of Player 2;
 - sound for both heroes (which sound zone is active, the second listener);
 - answers the game's "who is the player" questions for both heroes (enemies, level scripts);
-- safe memory reads/writes the Lua side needs (checked memory only).
+- safe memory reads/writes the Lua side needs (checked memory only);
+- removes an AI-partner ability override from Six when Player 2 controls her, with the game's own Remove function
+  (`ln2_abirm`; the game finds the override by the address of the original data, which Lua cannot pass).
 
 It patches a few call sites of `Little_Nightmares_II_Enhanced-Win64-Shipping.exe`. It does not use fixed addresses:
 on first use it scans the game's code section once for byte patterns (`SIGS[]` in `ln2couch.c`, `??` = bytes that differ

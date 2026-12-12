@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.108"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.109"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24779,12 +24779,13 @@ function abiHook()
       -- v0.9.108: снимать ТЕМ АДРЕСОМ, что игра записала. Apply (exe 0x118CB10) кладёт в запись списка (+0x88) адрес
       -- исходных данных (переменная сценария по ссылке), Remove (exe 0x11A7090) ищет по нему. RemoveAbilitySetOverride
       -- из Lua передаёт копию — запрет оставался (журнал 14:21:48: «снимаю», записей так и 3, присед false).
-      -- ln2abi.dll зовёт Remove самой игры с адресом из записи (мост abirm1 14:23: было 1 стало 0, присед true —
+      -- ln2couch.dll (ln2_abirm) зовёт Remove самой игры с адресом из записи (мост abirm1 14:23: было 1 стало 0, присед true —
       -- пользователь: «Работает!»). Новая запись — последняя в списке
       local res = "?"
       pcall(function()
-        if not ABI.fn then ABI.fn = package.loadlib(DIR .. "native/ln2abi.dll", "ln2_abi") end
-        if not ABI.fn then res = "нет ln2abi.dll"; return end
+        -- v0.9.109: функция в основной ln2couch.dll (ln2_abirm, адрес по образцу ABI_REMOVE с проверкой сборки)
+        if not ABI.fn then ABI.fn = package.loadlib(NATIVE_DLL, "ln2_abirm") end
+        if not ABI.fn then res = "нет ln2_abirm в ln2couch.dll"; return end
         local b = fc:GetAddress()
         local q = peekRun({ { b + 0x630, 8 }, { b + 0x638, 4 } })
         local heap = PK_u64(q[1], 0); local n = PK_i32(q[2], 0)

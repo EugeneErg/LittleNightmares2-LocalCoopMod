@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.141"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.142"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24504,8 +24504,11 @@ function doorLatchHero(lvl, who, r, t)
       if DLH.pl then mv = math.sqrt((hl0.X - DLH.pl.X) ^ 2 + (hl0.Y - DLH.pl.Y) ^ 2); yv = math.abs(((hy - DLH.py) + 180) % 360 - 180) end
       DLH.pl, DLH.py = { X = hl0.X, Y = hl0.Y }, hy
       if mv < 1.5 and yv < 1.5 then DLH.stab = (DLH.stab or 0) + 1 else DLH.stab = 0 end
-      local ready = now - DLH.goAt >= 0.35 and dT <= 12 and dy <= 12 and DLH.stab >= 2
+      local inT = heroInTransition(p)
+      local ready
+      if inT ~= nil then ready = not inT else ready = now - DLH.goAt >= 0.35 and dT <= 12 and dy <= 12 and DLH.stab >= 2 end
       if not ready and now - DLH.goAt < 2.5 then return end
+      log("дверь сарая: переход к щеколде кончился через %.2f с (%s)", now - DLH.goAt, inT == nil and "по неподвижности" or (inT and "не дождался" or "сигнал игры"))
     end
     pcall(function() p.mFlowControlComponent:ReleaseGrab() end)
     pcall(rifleRepulsion, p, false); pcall(rifleAbi, p, true)
@@ -25015,6 +25018,18 @@ function rifleReset(why)
   if RIFLEP.st then log("ружьё сарая: сброс (%s)", why) end
   RIFLEP.st, RIFLEP.holder, RIFLEP.hname, RIFLEP.t0, RIFLEP.rif, RIFLEP.pinUntil, RIFLEP.shooter, RIFLEP.fired, RIFLEP.allowed = nil, nil, nil, nil, nil, nil, nil, nil, nil
 end
+-- v0.9.142: ИДЁТ ЛИ ПЕРЕХОД ИГРЫ У ГЕРОЯ. Опыт flow4: CharacterTransitionManager (FlowControlComponent.mTransitionManager)
+-- +0x40 (int, похоже Num очереди переходов): 1 с мига QueueTransition, 0 — в тот такт, когда герой встал на место и
+-- повернулся (0.40 с при шаге 60 см и повороте 90°), +0x60/+0x68 — тоже меняются. Подмену начинать, когда здесь 0:
+-- переход, доиграв, снимает подмену, начатую поверх него (журнал v0.9.140). nil — прочитать не вышло
+function heroInTransition(p)
+  local tm = nil; pcall(function() tm = p.mFlowControlComponent.mTransitionManager end)
+  local a = tm and addrOf(tm)
+  if not a then return nil end
+  local h = (peekRun({ { a + 0x40, 4 } }) or {})[1]
+  if not h or h == "ERR" then return nil end
+  return PK_i32(h, 0) ~= 0
+end
 function rifleTransition(lvl, p, L, F, fast)
   local ts = nil; pcall(function() ts = lvl.RifleTransition end)
   if not ts then return false, "нет RifleTransition" end
@@ -25124,7 +25139,9 @@ function rifleTick()
     end
     -- клип — только когда переход игры закончился (журнал v0.9.122 17:27:12: подмена началась сразу после доводки — тело не
     -- играло, «Моно стоит, а ружьё поднимается без него»); переход доводки — 0.4 с
-    if RIFLEP.fix and ((d < 6 and now - RIFLEP.fix > 0.4) or now - RIFLEP.fix > 1.2) then
+    local inT = RIFLEP.fix and heroInTransition(h)
+    local done = (inT == false and now - RIFLEP.fix > 0.05) or (inT == nil and d < 6 and now - RIFLEP.fix > 0.4)
+    if RIFLEP.fix and (done or now - RIFLEP.fix > 1.5) then
       rifleLock(h)
       local ok, err = rifleClip(h, "ANIM_Six_HunterShedPickUpRifle", false, RIFLE_START, 1.0)
       pcall(function() lvl.CurrentSixAction = FName("PickUpRifle") end)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.140"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.141"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24459,6 +24459,7 @@ function doorLatchHeroEnd(why)
     DLH.yawMax = nil
   end
   DLH.h, DLH.rel, DLH.n, DLH.off, DLH.sign, DLH.go, DLH.pn, DLH.S, DLH.node, DLH.stickLogged = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+  DLH.pl, DLH.py, DLH.stab, DLH.wMax, DLH.re = nil, nil, nil, nil, nil
 end
 function doorLatchHero(lvl, who, r, t)
   local p = (who == "Моно" and S.mono) or (who == "Шестая" and S.six) or nil
@@ -24468,7 +24469,7 @@ function doorLatchHero(lvl, who, r, t)
     return
   end
   DLH.off = 0
-  if not p then if DLH.go and not DLH.h then DLH.go = nil end; return end
+  if not p then if DLH.go and not DLH.h then DLH.go, DLH.pl, DLH.stab = nil, nil, nil end; return end
   local a = rifleAnim and rifleAnim("ANIM_Six_HunterShedCloseDoor")
   if not a then return end
   if not DLH.h then
@@ -24495,8 +24496,16 @@ function doorLatchHero(lvl, who, r, t)
       log("дверь сарая: %s подходит к щеколде (%.0f см, поворот %.0f°): %s", who, dT, dy, tostring(okT))
       pcall(function() local nr = SHEDNEAR[addrOf(p)]; if nr then log("дверь сарая: до ручки щеколды %.0f см, до ружья %.0f см", nr.dl, nr.dr) end end)
       return
-    elseif now - DLH.goAt < 0.35 or ((dT > 12 or dy > 12) and now - DLH.goAt < 1.5) then
-      return
+    else
+      -- v0.9.141: ждать, пока переход действительно кончился — герой 2 такта подряд не двигается и не поворачивается.
+      -- Журнал v0.9.140 19:27:33: клип начат через 0.55 с после перехода с поворотом 111° — подмена вошла (вес 0.5), а к
+      -- такту 30 вес 0: переход, доиграв, снял её. Тело то в краю комнаты, то «спиной к щеколде»
+      local mv, yv = 99, 99
+      if DLH.pl then mv = math.sqrt((hl0.X - DLH.pl.X) ^ 2 + (hl0.Y - DLH.pl.Y) ^ 2); yv = math.abs(((hy - DLH.py) + 180) % 360 - 180) end
+      DLH.pl, DLH.py = { X = hl0.X, Y = hl0.Y }, hy
+      if mv < 1.5 and yv < 1.5 then DLH.stab = (DLH.stab or 0) + 1 else DLH.stab = 0 end
+      local ready = now - DLH.goAt >= 0.35 and dT <= 12 and dy <= 12 and DLH.stab >= 2
+      if not ready and now - DLH.goAt < 2.5 then return end
     end
     pcall(function() p.mFlowControlComponent:ReleaseGrab() end)
     pcall(rifleRepulsion, p, false); pcall(rifleAbi, p, true)
@@ -24530,7 +24539,19 @@ function doorLatchHero(lvl, who, r, t)
     local okN, _, offN = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor")
     if okN and offN then DLH.node = offN; log("дверь сарая: подмена щеколды играет (узел +0x%X, такт %d)", offN, DLH.pn) end
   end
-  if DLH.node and DLH.S then local w = latchNodeW(p, DLH.node); if w then latchShift(p, DLH.rel, DLH.S, w) end end
+  if DLH.node and DLH.S then
+    local w = latchNodeW(p, DLH.node)
+    if w then
+      latchShift(p, DLH.rel, DLH.S, w)
+      if w > (DLH.wMax or 0) then DLH.wMax = w end
+      -- подмену сняли (вес был > 0.5, стал < 0.05) — запускаем заново, не больше 3 раз
+      if DLH.wMax > 0.5 and w < 0.05 and (DLH.re or 0) < 3 then
+        DLH.re = (DLH.re or 0) + 1; DLH.wMax = 0
+        local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
+        log("дверь сарая: подмену щеколды сняли (вес %.2f) — запускаю заново (%d): %s", w, DLH.re, tostring(okA))
+      end
+    end
+  end
   if DLH.pn == 4 or DLH.pn == 30 then
     local ok, r0, act = pcall(heroClipProbe, p, "ANIM_Six_HunterShedCloseDoor")
     log("дверь сарая: проверка клипа щеколды (такт %d): %s", DLH.pn, tostring(r0))

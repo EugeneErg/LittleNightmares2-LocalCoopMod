@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.131"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.132"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24446,6 +24446,7 @@ function doorLatchHero(lvl, who, r, t)
       if dT > 15 then
         local okT = rifleTransition(lvl, p, T, { X = math.cos(math.rad(yaw)), Y = math.sin(math.rad(yaw)) }, false)
         log("дверь сарая: %s подходит к щеколде (%.0f см): %s", who, dT, tostring(okT))
+        pcall(function() local nr = SHEDNEAR[addrOf(p)]; if nr then log("дверь сарая: до ручки щеколды %.0f см, до ружья %.0f см", nr.dl, nr.dr) end end)
         return
       end
     elseif dT > 12 and now - DLH.goAt < 1.5 then
@@ -24524,6 +24525,19 @@ function shedDoorTick()
   -- v0.9.115: щеколда — по её косточке (опыт door19/21: от основания 10 см — отодвинута, 44 — задвинута). Время клипа для
   -- «заперта» не годится: пользователь задвинул, клип встал на 4.87 при пороге 4.9 — мод не засчитал
   local lp = m:GetSocketLocation(FName("lock_pull_jt"))
+  -- v0.9.132: КТО БЛИЖЕ — ЩЕКОЛДА ИЛИ РУЖЬЁ. Место у щеколды и место подъёма ружья почти совпадают (журнал v0.9.131: после
+  -- щеколды Моно в 15 см от места ружья), радиусы перекрываются — действие запускало оба. Пользователь: «влиять должно то,
+  -- что ближе, и только одно». Сравниваем расстояние от героя до ручки щеколды и до самого ружья на полу
+  SHEDNEAR = {}
+  local rl = nil; pcall(function() if valid(RIFLEP.rifle) then rl = RIFLEP.rifle.SkeletalMeshComponent:K2_GetComponentLocation() end end)
+  for _, hp in ipairs({ S.mono, S.six }) do
+    if valid(hp) then
+      local l = hp:K2_GetActorLocation()
+      local dl = math.sqrt((l.X - lp.X) ^ 2 + (l.Y - lp.Y) ^ 2)
+      local dr = rl and math.sqrt((l.X - rl.X) ^ 2 + (l.Y - rl.Y) ^ 2) or 1e9
+      SHEDNEAR[addrOf(hp)] = { w = (dl <= dr) and "latch" or "rifle", dl = dl, dr = dr }
+    end
+  end
   local lockD = math.sqrt((lp.X - lb.X) ^ 2 + (lp.Y - lb.Y) ^ 2)
   local ux, uy, w = doorV2n(e.X - h.X, e.Y - h.Y)
   if w < 50 then return end
@@ -24567,7 +24581,8 @@ function shedDoorTick()
     -- хватка за щеколду: действие у щеколды со стороны сарая, дверь закрыта — без шага и стика
     -- (дверь, закрытая толчком, встаёт на 2.49–2.61 — журнал v0.9.127; порог 2.55 не пускал: «нажатия действия недостаточно,
     -- чтоб за щеколду схватиться». Хватка с 2.3 — дверь герой дотягивает сам, ниже)
-    if act and side > -5 and t >= DOORT.CLOSED - 0.3 and not DLH.h and RIFLEP.holder ~= p then
+    local near = SHEDNEAR[addrOf(p)]
+    if act and side > -5 and t >= DOORT.CLOSED - 0.3 and not DLH.h and RIFLEP.holder ~= p and not RIFLEP.st and not (near and near.w == "rifle") then
       local dx, dy = l.X - lb.X, l.Y - lb.Y
       if dx * dx + dy * dy < 130 * 130 then latH = latH or name; stickLat(); return end
     end
@@ -24936,13 +24951,15 @@ function rifleTick()
     for _, x in ipairs(heroes) do
       -- (не тот, кто держит щеколду: v0.9.130 — Моно у щеколды в 176 см от места ружья, «щеколда и ружьё стали подниматься
       -- одновременно», героя таскало то к ружью, то к двери)
-      if x.a and riflePlayerHero(x.p) and dist2(x.p, spL) <= RIFLE_PICK_R and DLH.h ~= x.p and DLH.go ~= x.p then
+      if x.a and riflePlayerHero(x.p) and dist2(x.p, spL) <= RIFLE_PICK_R and DLH.h ~= x.p and DLH.go ~= x.p
+        and not (SHEDNEAR and SHEDNEAR[addrOf(x.p)] and SHEDNEAR[addrOf(x.p)].w == "latch" and DOORP.st) then
         local c0 = "?"; pcall(function() c0 = tostring(rifle.SkeletalMeshComponent:GetCollisionEnabled()) end)
         pcall(function() rifle.SkeletalMeshComponent:SetCollisionEnabled(0) end)
         pcall(function() x.p.mFlowControlComponent:ReleaseGrab() end)
         local okQ, eQ = rifleTransition(lvl, x.p, spL, F, false)
         RIFLEP.st, RIFLEP.holder, RIFLEP.hname, RIFLEP.goAt, RIFLEP.fix = "go", x.p, x.n, now, nil
         log("ружьё сарая: %s идёт поднимать (%.0f см) — столкновения ружья были %s, выключил; переход: %s%s", x.n, dist2(x.p, spL), c0, tostring(okQ), okQ and "" or (" " .. tostring(eQ)))
+        pcall(function() local nr = SHEDNEAR[addrOf(x.p)]; if nr then log("ружьё сарая: до ручки щеколды %.0f см, до ружья %.0f см", nr.dl, nr.dr) end end)
         break
       end
     end

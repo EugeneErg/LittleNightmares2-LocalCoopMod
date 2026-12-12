@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.144"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.145"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24460,6 +24460,42 @@ function latchBlendZero(p, off)
   log("дверь сарая: смешивание узла подмены было %.2f/%.2f с — на время щеколды 0", PK_f32(h, 0), PK_f32(h, 4))
   return old
 end
+-- v0.9.145: ПОКАДРОВО — вход позы щеколды. Поза меняется в кадре анимации, а такт мода ~0.1 с: меш прятался 2–3 такта
+-- («Моно так же пропадал в начале»). Хук на BlueprintUpdateAnimation класса анимации героя (зовётся каждый кадр): пока меш
+-- спрятан, читаем вес узла и в том же кадре ставим полный сдвиг и показываем меш
+LFRAME = LFRAME or { hooked = {}, on = false }
+function latchFrameHook(p)
+  local ai = p.mAnimationOverrideComponent.mCharacterAnimInstance
+  local c = ai:GetClass(); local depth = 0
+  while c and c:IsValid() and depth < 4 do
+    local path = nil
+    pcall(function() c:ForEachFunction(function(fn) if fn:GetFName():ToString() == "BlueprintUpdateAnimation" then path = fn:GetFullName():gsub("^Function ", "") end end) end)
+    if path then
+      if LFRAME.hooked[path] == nil then
+        local ok, e = pcall(function() RegisterHook(path, function(ctx) if LFRAME.on then pcall(latchFrame, ctx) end end) end)
+        LFRAME.hooked[path] = ok
+        log("дверь сарая: покадровый вход позы через %s — %s", path, ok and "есть" or tostring(e))
+      end
+      return LFRAME.hooked[path]
+    end
+    local ok, sup = pcall(function() return c:GetSuperStruct() end); c = ok and sup or nil; depth = depth + 1
+  end
+  return false
+end
+function latchFrame(ctx)
+  local p = DLH.h
+  if not (DLH.hidden and valid(p) and DLH.node and DLH.S) then LFRAME.on = false; return end
+  local ai = ctx:get()
+  if addrOf(ai) ~= LFRAME.ai then return end
+  local w = latchNodeW(p, DLH.node)
+  LFRAME.n = (LFRAME.n or 0) + 1
+  if w and w >= 0.99 then
+    latchShift(p, DLH.rel, DLH.S, 1.0)
+    pcall(function() p.Mesh:SetVisibility(true, true) end)
+    DLH.hidden = nil; LFRAME.on = false
+    log("дверь сарая: поза щеколды вошла (кадр %d после запуска) — меш виден", LFRAME.n)
+  end
+end
 function latchShift(p, rel, S, w)
   pcall(function() p.Mesh:K2_SetRelativeLocation({ X = rel.X + S.X * w, Y = rel.Y + S.Y * w, Z = rel.Z }, false, {}, true) end)
 end
@@ -24569,10 +24605,13 @@ function doorLatchHero(lvl, who, r, t)
     -- (смешивание входа/выхода — 0: тело сдвинуто на ~4 м, а смешивание идёт между позами в осях меша — 0.2 с тело
     -- пролетало бы от сдвинутого места к своему: «телепортирует в середину комнаты», v0.9.130–132)
     pcall(function() local _, _, key = heroOvrNodes(p); if key and HNODEACT[key] then DLH.node = HNODEACT[key]; DLH.blendOld = latchBlendZero(p, DLH.node) or false end end)
-    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
+    local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.min(4.6, math.max(t, DOORT.CLOSED + 0.02)), r, 0.0, 0.0)
     -- v0.9.144: от запуска до такта, когда поза клипа вошла (вес узла ≥ 0.99) и сдвиг поставлен, меш спрятан: поза меняется в
     -- кадре анимации, а сдвиг — в такте мода; иначе между ними тело клипа без сдвига (в 4 м) — «исчезает на полсекунды»
     pcall(function() p.Mesh:SetVisibility(false, true) end); DLH.hidden = true
+    pcall(function()
+      if latchFrameHook(p) then LFRAME.ai = addrOf(p.mAnimationOverrideComponent.mCharacterAnimInstance); LFRAME.n = 0; LFRAME.on = true end
+    end)
     log("дверь сарая: %s двигает щеколду своей рукой — клип Шестой с %.2f с (тело сдвинуто на %.0f/%.0f см: %s, клип %s)", who, t, lx, ly, tostring(okM), tostring(okA))
     return
   end
@@ -24602,7 +24641,7 @@ function doorLatchHero(lvl, who, r, t)
       -- подмену сняли (вес был > 0.5, стал < 0.05) — запускаем заново, не больше 3 раз
       if DLH.wMax > 0.5 and w < 0.05 and (DLH.re or 0) < 3 then
         DLH.re = (DLH.re or 0) + 1; DLH.wMax = 0
-        local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
+        local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.min(4.6, math.max(t, DOORT.CLOSED + 0.02)), r, 0.0, 0.0)
         log("дверь сарая: подмену щеколды сняли (вес %.2f) — запускаю заново (%d): %s", w, DLH.re, tostring(okA))
       end
     end
@@ -24612,7 +24651,7 @@ function doorLatchHero(lvl, who, r, t)
     log("дверь сарая: проверка клипа щеколды (такт %d): %s", DLH.pn, tostring(r0))
     -- подмена не началась — запускаем заново (одна попытка на такте 4)
     if ok and not act and DLH.pn == 4 then
-      local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.max(t, DOORT.CLOSED + 0.02), r, 0.0, 0.0)
+      local okA = rifleClip(p, "ANIM_Six_HunterShedCloseDoor", false, math.min(4.6, math.max(t, DOORT.CLOSED + 0.02)), r, 0.0, 0.0)
       log("дверь сарая: клип щеколды не начался — запускаю заново с %.2f с: %s", t, tostring(okA))
     end
   end
@@ -24622,9 +24661,13 @@ function doorLatchHero(lvl, who, r, t)
   -- отодвигании туда-сюда клип героя уезжал ниже 2.6, «буквально двигал щеколду и телепортировался в середину комнаты»
   local pos = heroClipPos(p)
   if realT then local hc = HCLIP[addrOf(p)]; if hc then hc.at = realT end; pos = realT end
-  local adj = 0; if pos >= 0 then adj = math.max(-2, math.min(2, (math.max(t, DOORT.CLOSED + 0.02) - pos) * 2)) end
+  -- (и не дальше 4.95: щеколда задвинута к 4.85, а к концу клипа 5.67 подмена гаснет — журнал v0.9.144: вес 0.79 на 5.04,
+  -- тело со сдвигом уезжало «сквозь дверь»)
+  local HMAX = 4.95
+  local adj = 0; if pos >= 0 then adj = math.max(-2, math.min(2, (math.min(HMAX, math.max(t, DOORT.CLOSED + 0.02)) - pos) * 2)) end
   local rr = r + adj
   if pos >= 0 and pos <= DOORT.CLOSED + 0.03 and rr < 0 then rr = 0 end
+  if pos >= HMAX and rr > 0 then rr = 0 end
   heroClipRate(p, rr)
 end
 function shedDoorTick()

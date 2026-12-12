@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.115"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.116"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21503,7 +21503,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -24538,6 +24538,167 @@ function shedDoorTick()
     DOORP.latched = latched
   end
 end
+-- v0.9.116: РУЖЬЁ САРАЯ — ПОДНИМАЕТ И ДЕРЖИТ ЛЮБОЙ ГЕРОЙ, КУРОК ЖМЁТ ДРУГОЙ. Пользователь: «поднимает его только Шестая,
+-- а нажимает только Моно. Мы это исправим»; «действие у лежащего ружья заставит любого подойти в нужную точку и взять — да».
+-- В игре: ИИ-Шестая шагами точки SixShed (PickUpRifle → HoldGun → Shoot), Моно — курок (ружьё слушает только его). Скелет
+-- общий — анимации Шестой играются на ком угодно (опыты pick3–5). Подъём: столкновения ружья выключить (иначе толкает героя и
+-- не пускает к точке), переход героя в точку подъёма (QueueTransition, данные RifleTransition пешком), подмена
+-- ANIM_Six_HunterShedPickUpRifle, через 3.8 с (Delay сценария) ружьё PlayPickupAnimation, через 6.9 с — петля HoldRifleAlone;
+-- сценарию CurrentSixAction = HoldGun (без этого он выстрел не примет). Курок: стреляет Моно — как в игре (ружьё ловит его
+-- хват); стреляет Шестая — мод зовёт обработчик сценария PlayerIsTryingToGrabRifle, а на время выстрела сценарий и ружьё
+-- считают «игроком» Шестую (привязка кто-игрок, флаг 1). Держащему — его половина выстрела (ShootCombined) и ролик ящика
+-- по выстрелу ружья (Fire) — то, что делал шаг Shoot ИИ.
+RIFLEP = RIFLEP or {}
+RIFLE_PICK_R, RIFLE_SHOOT_R, RIFLE_RIF_DELAY, RIFLE_PICK_LEN = 180, 220, 3.8, 6.9
+function riflePlayerHero(p)
+  if not valid(p) then return false end
+  local c = p.Controller
+  return valid(c) and cname(c):find("PlayerPawnController") ~= nil
+end
+function rifleAnim(n)
+  RIFLEP.anims = RIFLEP.anims or {}
+  local a = RIFLEP.anims[n]
+  if not valid(a) then a = StaticFindObject("/Game/Characters/Six/Animations/" .. n .. "." .. n); RIFLEP.anims[n] = a end
+  return valid(a) and a or nil
+end
+function rifleNow(lvl) local t = 0; pcall(function() RIFLEP.gs = RIFLEP.gs or StaticFindObject("/Script/Engine.Default__GameplayStatics"); t = RIFLEP.gs:GetTimeSeconds(lvl) end); return t end
+function rifleOverride(p, n, loop)
+  local a = rifleAnim(n)
+  if not a then return false, "нет анимации " .. n end
+  return pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, loop, 0, 0.15, 0.2) end)
+end
+function rifleStopOverride(p) if valid(p) then pcall(function() p.mAnimationOverrideComponent:StopAnimationSequenceOverride(false) end) end end
+function rifleReset(why)
+  if RIFLEP.holder and valid(RIFLEP.holder) then rifleStopOverride(RIFLEP.holder) end
+  if RIFLEP.st then log("ружьё сарая: сброс (%s)", why) end
+  RIFLEP.st, RIFLEP.holder, RIFLEP.hname, RIFLEP.t0, RIFLEP.rif, RIFLEP.pinUntil, RIFLEP.shooter, RIFLEP.fired = nil, nil, nil, nil, nil, nil, nil, nil
+end
+function rifleFireHook()
+  if RIFLEP.hooked then return end
+  RIFLEP.hooked = true
+  local ok, err = pcall(function()
+    RegisterHook("/Game/Characters/Hunter/Temp/BP_RifleToolShed.BP_RifleToolShed_C:Fire", function() end, function()
+      if not (RIFLEP.st == "hold" or RIFLEP.st == "shoot") or RIFLEP.fired then return end
+      RIFLEP.fired = true
+      local h = RIFLEP.holder
+      local okA = valid(h) and rifleOverride(h, "ANIM_Six_HunterShedShootCombined", false)
+      local okS = false
+      pcall(function()
+        for _, a in ipairs(FindAllOf("LevelSequenceActor") or {}) do
+          if valid(a) and a:GetFName():ToString():find("CrateAnimation") then a:GetSequencePlayer():Play(); okS = true end
+        end
+      end)
+      for _, p in ipairs({ S.mono, S.six }) do pcall(function() local rc = p:GetComponentByClass(StaticFindObject("/Script/Helios.CharacterRepulsionComponent")); if valid(rc) then rc:SetEnabled(false) end end) end
+      RIFLEP.st, RIFLEP.t0 = "shot", nil
+      log("ружьё сарая: выстрел — держащему (%s) половина выстрела ShootCombined: %s, ролик ящика: %s", tostring(RIFLEP.hname), tostring(okA), tostring(okS))
+    end)
+  end)
+  log("ружьё сарая: перехват выстрела ружья (Fire) — %s", ok and "есть" or tostring(err))
+end
+function rifleTick()
+  if not S.coop then return end
+  local lvl, door = DOORP.lvl, DOORP.door
+  if not valid(lvl) then if RIFLEP.st then rifleReset("уровень ушёл") end; return end
+  local rifle = RIFLEP.rifle
+  if not valid(rifle) then
+    if S.frames % 30 ~= 13 then return end
+    pcall(function() local r = FindFirstOf("BP_RifleToolShed_C"); if valid(r) then rifle = r end end)
+    if not rifle then return end
+    RIFLEP.rifle = rifle
+    pcall(rifleFireHook)
+  end
+  local sp = DOORP.sp
+  if not valid(sp) then return end
+  local ready, killed = false, false
+  pcall(function() ready = lvl.GunReadyForSix == true end)
+  pcall(function() killed = lvl.hunterHasBeenKilled == true end)
+  if killed then if RIFLEP.st and RIFLEP.st ~= "shot" then rifleReset("охотник убит") end end
+  if RIFLEP.st and RIFLEP.holder and not valid(RIFLEP.holder) then rifleReset("держащего больше нет"); return end
+  if RIFLEP.st and not ready and RIFLEP.st ~= "shot" then rifleReset("ружьё снова на стене (перезапуск)"); return end
+  local now = rifleNow(lvl)
+  local a1 = (PADS.slots and PADS.slots[0] and PADS.slots[0].rt > 0.5) or isDown(S.pc1, "Gamepad_RightTrigger")
+  local a2 = false; pcall(function() a2 = p2RtHeld() end)
+  local heroes = { { p = S.mono, n = "Моно", a = a1 }, { p = S.six, n = "Шестая", a = a2 } }
+  local spL = nil; pcall(function() spL = sp.mSmartPointComponent:GetMoveToLocation() end)
+  if not spL then return end
+  local function dist2(p, L) local l = p:K2_GetActorLocation(); return math.sqrt((l.X - L.X) ^ 2 + (l.Y - L.Y) ^ 2) end
+  -- 1) подъём: ружьё упало, герой-игрок жмёт действие у места подъёма
+  if not RIFLEP.st and ready and not killed then
+    for _, h in ipairs(heroes) do
+      if h.a and riflePlayerHero(h.p) and dist2(h.p, spL) <= RIFLE_PICK_R then
+        local c0 = "?"; pcall(function() c0 = tostring(rifle.SkeletalMeshComponent:GetCollisionEnabled()) end)
+        pcall(function() rifle.SkeletalMeshComponent:SetCollisionEnabled(0) end)
+        local F = { X = 0, Y = 1 }; pcall(function() local f = sp:GetActorForwardVector(); F = { X = f.X, Y = f.Y } end)
+        local ts = nil; pcall(function() ts = lvl.RifleTransition end)
+        local okQ, eQ = false, "нет RifleTransition"
+        if ts then
+          local d0, a0, m0
+          pcall(function() d0 = ts.mTransitionDuration; ts.mTransitionDuration = 0 end)
+          pcall(function() a0 = ts.mUseAtlasTransition; ts.mUseAtlasTransition = true end)
+          pcall(function() m0 = ts.mTransitionMask; ts.mTransitionMask = 0 end)
+          local hl = h.p:K2_GetActorLocation()
+          okQ, eQ = pcall(function() h.p.mFlowControlComponent:QueueTransition(ts, { X = spL.X, Y = spL.Y, Z = hl.Z }, { X = F.X, Y = F.Y, Z = 0 }, nil) end)
+          pcall(function() ts.mTransitionDuration = d0; ts.mUseAtlasTransition = a0; ts.mTransitionMask = m0 end)
+        end
+        pcall(function() h.p.mFlowControlComponent:ReleaseGrab() end)
+        RIFLEP.st, RIFLEP.holder, RIFLEP.hname, RIFLEP.t0, RIFLEP.goAt = "go", h.p, h.n, nil, now
+        log("ружьё сарая: %s поднимает — столкновения ружья были %s, выключил; переход к месту подъёма: %s%s", h.n, c0, tostring(okQ), okQ and "" or (" " .. tostring(eQ)))
+        break
+      end
+    end
+    return
+  end
+  local h = RIFLEP.holder
+  if RIFLEP.st == "go" then
+    local d = dist2(h, spL)
+    if d < 10 or now - (RIFLEP.goAt or now) > 3 then
+      local ok, err = rifleOverride(h, "ANIM_Six_HunterShedPickUpRifle", false)
+      pcall(function() lvl.CurrentSixAction = FName("PickUpRifle") end)
+      RIFLEP.st, RIFLEP.t0 = "pick", now
+      log("ружьё сарая: %s у места подъёма (%.0f см) — поднимает: %s%s", RIFLEP.hname, d, tostring(ok), ok and "" or (" " .. tostring(err)))
+    end
+  elseif RIFLEP.st == "pick" then
+    if not RIFLEP.rif and now - RIFLEP.t0 >= RIFLE_RIF_DELAY then
+      RIFLEP.rif = true
+      local ok, err = pcall(function() rifle:PlayPickupAnimation() end)
+      log("ружьё сарая: ружьё в руки (PlayPickupAnimation): %s%s", tostring(ok), ok and "" or (" " .. tostring(err)))
+    end
+    if now - RIFLEP.t0 >= RIFLE_PICK_LEN then
+      local ok = rifleOverride(h, "ANIM_Six_HunterShedHoldRifleAlone", true)
+      local okA = pcall(function() lvl.CurrentSixAction = FName("HoldGun") end)
+      -- держит Моно — его собственный хват не должен «стрелять» им же: ввод ружья у контроллера 1 выключен
+      if h == S.mono then pcall(function() rifle:DisableInput(S.pc1) end) end
+      RIFLEP.st = "hold"
+      log("ружьё сарая: %s держит ружьё (петля %s), сценарию «держит» (%s) — второй жмёт действие у ружья", RIFLEP.hname, tostring(ok), tostring(okA))
+    end
+  elseif RIFLEP.st == "hold" then
+    -- курок: второй герой-игрок жмёт действие рядом с держащим. Моно — ружьё поймает само (как в игре), Шестая — зовём сценарий
+    for _, x in ipairs(heroes) do
+      if x.p ~= h and x.a and riflePlayerHero(x.p) and dist2(x.p, h:K2_GetActorLocation()) <= RIFLE_SHOOT_R then
+        if x.p == S.mono then
+          if not RIFLEP.monoSaid then RIFLEP.monoSaid = true; log("ружьё сарая: Моно жмёт курок — выстрел ведёт игра (ружьё ловит хват Моно)") end
+        else
+          pcall(function() x.p.mFlowControlComponent:ReleaseGrab() end)
+          RIFLEP.st, RIFLEP.shooter, RIFLEP.pinUntil = "shoot", x.p, S.frames + 30 * 20
+          pcall(pinTick, true)
+          local ok, err = pcall(function() lvl:BndEvt__BP_RifleToolShed_K2Node_ActorBoundEvent_57_PlayerIsTryingToGrabRifle__DelegateSignature() end)
+          log("ружьё сарая: Шестая жмёт курок — сценарию «игрок пытается взять ружьё», игрок для сценария и ружья — Шестая: %s%s", tostring(ok), ok and "" or (" " .. tostring(err)))
+        end
+        break
+      end
+    end
+  elseif RIFLEP.st == "shoot" then
+    if S.frames > (RIFLEP.pinUntil or 0) then log("ружьё сарая: выстрела за 20 с не было — снова «держит»"); RIFLEP.st = "hold"; RIFLEP.pinUntil = nil end
+  elseif RIFLEP.st == "shot" then
+    RIFLEP.t0 = RIFLEP.t0 or now
+    if now - RIFLEP.t0 > 4 then
+      rifleStopOverride(h)
+      RIFLEP.pinUntil = nil
+      log("ружьё сарая: выстрел сыгран — %s снова у игрока", tostring(RIFLEP.hname))
+      RIFLEP.st = "done"
+    end
+  end
+end
 function duoGateTick()
   if S.frames % 10 ~= 1 then return end
   local on = SIX_PLAYER and S.coop and valid(S.mono) and valid(S.six)
@@ -26132,6 +26293,7 @@ function pinTick(force)
   local function add(o, f, why) local a = valid(o) and addrOf(o) or nil; if a then local k = string.format("%x", a); want[k] = (want[k] or 0) | f; PINS.why = PINS.why or {}; PINS.why[k] = why .. " " .. cname(o) end end
   pcall(function() local m = duoMode(); if m and valid(DUO.obj) then add(DUO.obj, m == "duo" and 6 or 3, m == "duo" and "люк вдвоём" or "люк, клон один") end end)
   pcall(function() if PSWAP.on and valid(PSWAP.obj) then add(PSWAP.obj, 1, "клон тянет") end end)
+  pcall(function() if RIFLEP and RIFLEP.pinUntil and S.frames < RIFLEP.pinUntil then add(DOORP.lvl, 1, "сарай: стреляет Шестая"); add(RIFLEP.rifle, 1, "сарай: стреляет Шестая") end end)
   pcall(function() if PULLSEQ.on and PULL_AS_PLAYER and valid(PULLSEQ.obj) then add(PULLSEQ.obj, 1, "клон тянет один") end end)
   pcall(function() for ck, untilF in pairs(PSWAP.sticky or {}) do if S.frames < untilF and ck ~= 0 then want[string.format("%x", ck)] = (want[string.format("%x", ck)] or 0) | 1 end end end)
   -- v5.77: сценарии, чья зона сработала из-за клона (Моно ни в одной их зоне в последние 0,5 с)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.154"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.155"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24637,6 +24637,27 @@ function doorLatchHero(lvl, who, r, t)
   if pos >= 0 and pos <= DOORT.CLOSED + 0.03 and rr < 0 then rr = 0 end
   heroClipRate(p, rr)
 end
+-- v0.9.155: СТЕНА САРАЯ — ПО ОБОИМ ГЕРОЯМ. Пользователь: «Моно вышел из дома, и появилась стена к Шестой — лишняя».
+-- Сценарий уровня: SetShedWallHidden(visible) — фасад (актёры с тегом 95_HuntersToolshedHutFacade) виден/скрыт и чёрная
+-- рамка BP_BlackBorderPlane3_2 наоборот; зовёт его зона снаружи (PawnTriggerVolume3_2 «showShed») на вход игрока — Моно.
+-- В кооперативе, пока внутри (Trigger_PlayerInShed) хоть один герой, фасад скрыт; оба снаружи — виден
+SHEDWALL = SHEDWALL or {}
+function shedWallTick(lvl)
+  if not (S.coop and valid(lvl)) then return end
+  local trg = nil; pcall(function() trg = lvl.Trigger_PlayerInShed end)
+  if not valid(trg) then return end
+  local inM, inS = false, false
+  pcall(function() if valid(S.mono) then inM = trg:IsOverlappingActor(S.mono) end end)
+  pcall(function() if valid(S.six) then inS = trg:IsOverlappingActor(S.six) end end)
+  local any = inM or inS
+  local now = S.frames
+  -- смена «кто-то внутри» — или раз в секунду, пока внутри только Шестая (сценарий мог показать фасад по Моно)
+  if any ~= SHEDWALL.any or (any and not inM and now - (SHEDWALL.at or 0) >= 30) then
+    local ok = pcall(function() lvl:SetShedWallHidden(not any) end)
+    if any ~= SHEDWALL.any then log("сарай: внутри %s — фасад %s (%s)", any and ((inM and inS) and "оба" or (inM and "Моно" or "Шестая")) or "никого", any and "скрыт" or "виден", tostring(ok)) end
+    SHEDWALL.any, SHEDWALL.at = any, now
+  end
+end
 DPUSH = DPUSH or {}
 function doorPushAnim(p, nm, pushing, moving)
   if not valid(p) then return end
@@ -24701,6 +24722,7 @@ function shedDoorTick()
     log("дверь сарая: на месте, точка Шестой %s, клип закрытия %s (длина %.3f)", DOORP.sp and "есть" or "нет", DOORP.ok and "найден" or "НЕ найден — управление выключено", len)
   end
   if PSCENE and S.frames % 30 == 17 then pcall(playerSceneFixSix, "проверка в такте") end
+  if S.frames % 15 == 7 then pcall(shedWallTick, lvl) end
   if not DOORP.ok then return end
   local m = door.SKM_WoodDoorDestruct
   local ab = door.ANIM_BP

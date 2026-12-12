@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.174"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.175"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18432,6 +18432,28 @@ function orlTick()
   local nm = r.name
   if r.kind == "move" and r.stage == nil then r.stage = "run"; r.best = d; r.bestAt = S.frames; log("эстафета: «иди в место» %s — до цели %.1f м — бежит игрок 2", nm, d / 100) end
   for _, w in ipairs(ordAiList()) do if nm:find(w, 1, true) then r.stage = "ai"; r.aiOnly = true; log("эстафета приказа: %s — в списке «только ИИ»", nm); return end end
+  -- v0.9.175: ПОСТАНОВКА РАССТАВЛЯЕТ ГЕРОЕВ. Пользователь: оба добегают до точки, Шестая занимает свою позицию, Моно
+  -- свою, тогда сцена. Точка в уровне постановки (PFE_CAST / PFE_CASTACT) и в её подуровне есть несыгранный ролик
+  -- (sceneAtPoint) — это место Шестой в сцене (хулиганы: SP_SixWaitsForPlayer, потом SP_SixGetsTaken). Эстафета
+  -- считала её «декором» и сразу засчитывала — Шестая на место не вставала. Теперь — сразу ИИ: сама добегает до точки и
+  -- доигрывает сцену (до неё её не допустит шлюз «оба рядом», v0.9.174 — без пересоздания спаунером)
+  if r.stage == nil and not r.castChecked then
+    r.castChecked = true
+    local spl = orlLiveSp(r)
+    local inCast, scene = false, false
+    pcall(function()
+      local lv = spl:GetFullName():match("/(LVL_[^%.]+)%.")
+      if lv and PFE_CAST[lv] then inCast = true end
+      if lv and not inCast then for _, pth in ipairs(PFE_CASTACT) do if pth:find("/" .. lv .. ".", 1, true) then inCast = true; break end end end
+    end)
+    if inCast then pcall(function() scene = sceneAtPoint(spl) end) end
+    if inCast and scene then
+      r.stage = "ai"; r.aiOnly = true; r.cast = true
+      log("эстафета приказа: %s — место Шестой в постановке (ролик %s): Шестую ведёт ИИ, сама займёт позицию", nm, tostring(STAGE.sceneSeq))
+      if SIXP.on then orlHandToAi(r, "постановка") end
+      return
+    end
+  end
   if r.stage == nil then
     -- v7.21: категория точки
     local spl = orlLiveSp(r)

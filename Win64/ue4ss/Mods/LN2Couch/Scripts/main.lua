@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.178"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.179"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10948,7 +10948,7 @@ end
 function castGateTick()
   -- v0.9.176: и пока Шестая у ИИ ради постановки (эстафета, точка постановки) — иначе при передаче ИИ все придержанные
   -- зоны включались разом (BulliesGetAway при входе зовёт StopAllAIOrders напарнице)
-  local inScene = ORL and ORL.cur and ORL.cur.cast
+  local inScene = CASTSCENE and S.frames < CASTSCENE.untilF
   local on = SIX_PLAYER and ((S.coop and SIXP and SIXP.on) or inScene) and valid(S.mono) and valid(S.six)
   if not on then
     for a, e in pairs(CGATE.gated) do if valid(e.v) then pcall(function() e.v:SetActorEnableCollision(true) end) end; log("зоны-постановки: %s снова включена (Шестая не у игрока 2)", e.n) end
@@ -10992,6 +10992,23 @@ function castGateTick()
         log("зоны-постановки: %s — оба рядом (Моно %.0f, Шестая %.0f см) — включена%s", z.n, dm, dx, rep)
       end
     end)
+  end
+end
+-- v0.9.179: сцена-постановка идёт — ввод движения игрока 2 выключен, пока мозг его контроллера ведёт Шестую по приказам
+-- сценария (иначе стик спорит с приказом); конец — приказа постановки больше нет у Шестой (2 с подряд) или 30 с
+function castSceneTick()
+  local c = CASTSCENE
+  if not c then return end
+  local pc = SIXP and SIXP.pc
+  local busy = false
+  pcall(function() if ORDR and ORDR.cur and ORDR.cur.o and CASTPC[addrOf(ORDR.cur.o)] then busy = true end end)
+  if busy then c.idleAt = nil else c.idleAt = c.idleAt or S.frames end
+  local over = S.frames >= c.untilF or (c.idleAt and S.frames - c.idleAt > 60 and S.frames - c.at > 60)
+  if not over and not c.ign and valid(pc) then pcall(function() pc:SetIgnoreMoveInput(true) end); c.ign = true; log("постановка: %s — ввод движения игрока 2 выключен, Шестую ведут приказы сценария", tostring(c.name)) end
+  if over then
+    if c.ign and valid(pc) then pcall(function() pc:ResetIgnoreMoveInput() end) end
+    log("постановка: %s — конец (%s), ввод игрока 2 вернул", tostring(c.name), S.frames >= c.untilF and "30 с" or "приказов постановки больше нет")
+    CASTSCENE = nil
   end
 end
 AIORPH = AIORPH or { frozen = {} }
@@ -18473,9 +18490,14 @@ function orlTick()
       -- добегает сам, у точки ИИ доигрывает. Здесь только: точка постановки — всегда сюжет, не «декор»
       -- v0.9.177: запись оригинала (brec, 01:01): вся расстановка — 5 с работы ИИ в паре метров от Моно (WaitsForPlayer →
       -- сразу GetsTaken → анимация). Игроку 2 не видно, куда бежать, и ждать его сценарий не будет — сразу ИИ (как v0.9.175)
-      r.cast = true; r.stage = "ai"; r.aiOnly = true
-      log("эстафета приказа: %s — место Шестой в постановке (ролик %s): Шестую ведёт ИИ, сама займёт позицию", nm, tostring(STAGE.sceneSeq))
-      if SIXP.on then orlHandToAi(r, "постановка") end
+      -- v0.9.179: передача ИИ-контроллеру в этой сцене не работает (журнал 01:25: приказ у ИИ «в работе», ИИ ничего не
+      -- делает, через 1.5 с прерван — дважды). А мозг контроллера игрока 2 сам исполняет приказы сценария (как у Моно в
+      -- роликах; так он водил Шестую от вёдер). Постановка: приказ не трогаем — его исполняет мозг контроллера игрока 2,
+      -- ввод движения игрока 2 на время сцены выключен (castSceneTick)
+      CASTPC = CASTPC or {}
+      if orlOAlive(r) then CASTPC[r.oa] = true end
+      CASTSCENE = { untilF = S.frames + 900, at = S.frames, name = nm }
+      orlEnd(r, "место Шестой в постановке (ролик %s): приказ исполняет мозг контроллера игрока 2 — Шестая сама займёт позицию", tostring(STAGE.sceneSeq))
       return
     end
   end
@@ -22172,7 +22194,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(p2SmartVolTick); pcall(castGateTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(latchFadeTick); pcall(stairwellKickTick); pcall(sixHangParityTick); pcall(sixSmartHintTick); pcall(p2OrderTick); pcall(bucketP2Tick); pcall(corpseTick); pcall(p2SmartVolTick); pcall(castGateTick); pcall(castSceneTick); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -26841,7 +26863,7 @@ function sixPlayerTick()
   end
   -- «иди к точке» в режиме Шестой-игрока выполняет только она сама: не бежит игрок — значит ИИ (у цели / сдались /
   -- в списке), даже если старое правило клона считало «справятся игроки»
-  if not runs and not need and ORDR and ORDR.cur and ORDR.cur.cls == "AIScriptedSmartPointOrder" and not (S.coop and ordPlayerScene(ORDR.cur)) then need = "приказ у точки — доигрывает ИИ" end
+  if not runs and not need and ORDR and ORDR.cur and ORDR.cur.cls == "AIScriptedSmartPointOrder" and not (S.coop and ordPlayerScene(ORDR.cur)) and not (CASTPC and ORDR.cur.o and CASTPC[addrOf(ORDR.cur.o)]) then need = "приказ у точки — доигрывает ИИ" end
   if SIXP.on and SIXP.ovResync and S.frames >= SIXP.ovResync then
     local cap = nil; pcall(function() cap = six.CapsuleComponent end)
     if valid(cap) then
@@ -27721,7 +27743,7 @@ function pinTick(force)
   end)
   -- v0.9.173: предметы-постановки (PFE_CASTACT) — «игрок» для них Моно (флаг 4), пока Шестая у игрока 2
   pcall(function()
-    if not (SIX_PLAYER and ((SIXP and SIXP.on) or (ORL and ORL.cur and ORL.cur.cast))) then return end
+    if not (SIX_PLAYER and ((SIXP and SIXP.on) or (CASTSCENE and S.frames < CASTSCENE.untilF))) then return end
     -- v0.9.174: «игрок» для предмета-постановки — ДАЛЬНИЙ из героев: предмет (шкаф хулиганов) срабатывает, только когда
     -- рядом оба. Пользователь: «шкаф и на Моно не должен упасть, пока оба героя не прибегут» (ИИ-Шестая в игре всегда рядом)
     for _, o in ipairs(castActorsNear()) do
@@ -27731,7 +27753,7 @@ function pinTick(force)
         -- v0.9.178: сцена началась (Шестая у ИИ ради постановки) — «игрок» только Моно: шкаф запирает Моно, пока Шестая
         -- идёт на точку. До начала — дальний герой (не сработать раньше). v0.9.177: «дальний» и во время сцены — шкаф ждал
         -- Шестую под собой и упал на обоих, она застряла
-        local scene = ORL and ORL.cur and ORL.cur.cast
+        local scene = CASTSCENE and S.frames < CASTSCENE.untilF
         if not scene then pcall(function()
           local l = o:K2_GetActorLocation(); local m, x = S.mono:K2_GetActorLocation(), S.six:K2_GetActorLocation()
           local dm = math.sqrt((m.X - l.X)^2 + (m.Y - l.Y)^2 + (m.Z - l.Z)^2); local dx = math.sqrt((x.X - l.X)^2 + (x.Y - l.Y)^2 + (x.Z - l.Z)^2)

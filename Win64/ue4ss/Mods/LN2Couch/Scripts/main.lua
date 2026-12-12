@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.129"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.130"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -21503,7 +21503,7 @@ function avTeardown(reason)
   log("опыт: клон убран (%s)", reason)
 end
 function avatarTick()
-  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(leaveVolTick); pcall(onceFixTick); return end
+  if SIX_PLAYER then pcall(spawnAdoptTick); pcall(sixPlayerTick); pcall(landDiagTick); pcall(duoGateTick); pcall(shedDoorTick); pcall(rifleTick); pcall(heroStartSweep); pcall(leaveVolTick); pcall(onceFixTick); return end
   if not (AVATAR_TEST and S.coop and MODE == "drive" and valid(S.mono) and (valid(S.six) or S.noSix) and valid(S.pc1)) then return end
   if AV.state == "fail" then return end
   if AV.state == "on" then
@@ -24669,22 +24669,81 @@ function heroHoldYaw(p, yaw)
   local d = ((cur - yaw + 540) % 360) - 180
   if math.abs(d) > 1 then pcall(function() p:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, false) end) end
 end
+-- v0.9.130: НАЧАЛО ПОДМЕНЫ С ЛЮБОГО МЕСТА КЛИПА — без перемотки и без пряток. Опыты seek1–5: подмену играет узел
+-- AnimNode_HeliosOverride в классе анимации героя (их десятки, смещения — по описанию класса); новый элемент mPlayData
+-- берёт начало из mStartPosition узла (@+0x138). Ставим его всем узлам подмены до запуска (ln2_poke), через 4 такта
+-- возвращаем прежние значения. Запись времени в уже играющий элемент не годится: через 0.2 с подмену сводит в ноль (seek2/4)
+HNODES = HNODES or {}
+function heroOvrNodes(p)
+  local ai = p.mAnimationOverrideComponent.mCharacterAnimInstance
+  local cls = ai:GetClass()
+  local key = cls:GetFName():ToString()
+  if not HNODES[key] then
+    local list = {}
+    cls:ForEachProperty(function(q)
+      if q:GetClass():GetFName():ToString() == "StructProperty" then
+        local sn = ""; pcall(function() sn = q:GetStruct():GetFName():ToString() end)
+        if sn == "AnimNode_HeliosOverride" then list[#list + 1] = q:GetOffset_Internal() end
+      end
+    end)
+    HNODES[key] = list
+    log("анимация героя: в %s узлов подмены %d", key, #list)
+  end
+  return addrOf(ai), HNODES[key]
+end
+function heroStartAt(p, pos)
+  local base, list = heroOvrNodes(p)
+  if not (base and list and #list > 0) then return nil end
+  local old, put = {}, {}
+  for i0 = 1, #list, 60 do
+    local req = {}
+    for i = i0, math.min(#list, i0 + 59) do req[#req + 1] = { base + list[i] + 0x138, 4 } end
+    local o = peekRun(req) or {}
+    for j, h in ipairs(o) do
+      if h ~= "ERR" then old[#old + 1] = { base + list[i0 + j - 1] + 0x138, PK_i32(h, 0) } end
+    end
+  end
+  local b = string.unpack("<i4", string.pack("<f", pos))
+  for _, x in ipairs(old) do put[#put + 1] = { x[1], b } end
+  pokeRun(put)
+  return old
+end
+-- (возврат начала узлов — по тактам, даже если клип героя никто не ведёт: иначе и чужие подмены пошли бы с середины)
+function heroStartSweep()
+  for _, h in pairs(HCLIP) do
+    if h.restore then h.sweepN = (h.sweepN or 0) + 1; if h.sweepN >= 5 then heroStartBack(h) end end
+  end
+end
+function heroStartBack(h)
+  if h and h.restore then pokeRun(h.restore); h.restore = nil end
+end
 function rifleClip(p, n, loop, pos, rate)
   local a = rifleAnim(n)
   if not a then return false, "нет анимации " .. n end
   local k = addrOf(p)
-  local ok, err = pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, loop, 0, (pos and pos > 0) and 0.0 or 0.15, 0.2) end)
-  if not ok then return false, tostring(err) end
+  if HCLIP[k] then heroStartBack(HCLIP[k]) end
+  local restore = nil
+  if pos and pos > 0 then local ok0, r0 = pcall(heroStartAt, p, pos); if ok0 then restore = r0 end end
+  -- плавный вход в клип (и с середины — 0.2 с)
+  local ok, err = pcall(function() p.mAnimationOverrideComponent:PlayAnimationSequenceOverride2(a, 0, loop, 0, 0.2, 0.2) end)
+  if not ok then if restore then pokeRun(restore) end; return false, tostring(err) end
   -- отсчёт времени клипа — с этого мгновения (v0.9.122 начинал со следующего такта: терялся такт перемотки ×12 ≈ 1.2 с клипа —
   -- тело показывалось почти в конце подъёма, «ружьё поднимается без него, он просто стоит»; опыт rc1/rc2)
-  local h = { n = n, at = 0, rate = 1.0, want = rate or 1.0, last = rifleNow(DOORP.lvl), target = pos, p = p, loop = loop }
+  local h = { n = n, at = 0, rate = 1.0, want = rate or 1.0, last = rifleNow(DOORP.lvl), target = nil, p = p, loop = loop }
   HCLIP[k] = h
   if pos and pos > 0 then
-    pcall(function() p.Mesh:SetVisibility(false, true) end)
-    h.rate = 12; pcall(function() p.Mesh.GlobalAnimRateScale = 12 end)
-  else
-    h.rate = h.want; pcall(function() p.Mesh.GlobalAnimRateScale = h.want end)
+    if restore then
+      h.at, h.restore, h.restoreN = pos, restore, 0
+    else
+      -- запасной путь (узлы не нашлись): старое — спрятать и перемотать
+      h.target = pos
+      pcall(function() p.Mesh:SetVisibility(false, true) end)
+      h.rate = 12; pcall(function() p.Mesh.GlobalAnimRateScale = 12 end)
+      log("анимация героя: начало с %.2f с не задано — перемотка", pos)
+      return true
+    end
   end
+  h.rate = h.want; pcall(function() p.Mesh.GlobalAnimRateScale = h.want end)
   return true
 end
 -- раз в такт: время клипа, конец перемотки
@@ -24693,6 +24752,7 @@ function heroClipTick(p, now)
   if not h then return end
   if h.last then h.at = h.at + h.rate * (now - h.last) end
   h.last = now
+  if h.restore then h.restoreN = (h.restoreN or 0) + 1; if h.restoreN >= 4 then heroStartBack(h) end end
   -- (сторож по mAnimationSequenceOverrideData.mIsSet не годится: опыт set1 — поле всегда false, и когда подмена играет)
   -- v0.9.127: перемотка с торможением у цели (скорость = остаток / 0.15 с, от 1.5 до 12). ×12 при такте 0.07–0.09 с
   -- перескакивал до ~1 с (опыт cdr2): при цели 6.95 у клипа 6.97 подмена доходила до конца и сама кончалась —
@@ -24712,6 +24772,7 @@ function heroClipRate(p, r) local h = HCLIP[addrOf(p)]; if not h then return end
 function heroClipBusy(p) local h = HCLIP[addrOf(p)]; return h and h.target ~= nil end
 function heroClipStop(p)
   if not valid(p) then return end
+  heroStartBack(HCLIP[addrOf(p)])
   pcall(function() p.mAnimationOverrideComponent:StopAnimationSequenceOverride(false) end)
   pcall(function() p.Mesh.GlobalAnimRateScale = 1.0 end)
   pcall(function() p.Mesh:SetVisibility(true, true) end)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.175"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.176"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -6506,6 +6506,7 @@ function aiwHooks()
     "/Script/Helios.AIBlueprintLibrary:AIControlOrder", "/Script/Helios.AIBlueprintLibrary:AIMoveOrder", "/Script/Helios.AIBlueprintLibrary:AIMoveOrder_Simple",
     "/Script/Helios.AIBlueprintLibrary:AILocomotionModeOrder", "/Script/Helios.AIBlueprintLibrary:AIPuzzleOrder", "/Script/Helios.AIBlueprintLibrary:AISmartPointOrder",
     "/Script/Helios.AIBlueprintLibrary:AIItemOrder", "/Script/Helios.AIBlueprintLibrary:AIAnimStateOrder",
+    "/Script/Helios.AIBlueprintLibrary:StopAllAIOrders", "/Script/Helios.AIBlueprintLibrary:StopActiveAIOrders",
     "/Script/Helios.AIAnimator:BlueprintStartAction", "/Script/Helios.AIAnimator:BlueprintHoldAction", "/Script/Helios.AIAnimator:BlueprintStopAction",
     "/Script/Helios.AIAnimator:PlayActionAnimation", "/Script/Helios.AIAnimator:PlayAnimationState", "/Script/Helios.AIAnimator:BlueprintPlayCustomAnimation",
   }
@@ -10752,6 +10753,14 @@ end
 -- v0.9.163 ловил приказ на такте мода (до 0.1 с) — уворот успевал начаться, Шестая на миг вставала
 P2ORD_HANDLE = { AIAnimStateOrder = 7, AIMoveOrder = 6, AIMoveOrder_Simple = 6 }
 function p2OrderPost(short, args)
+  -- v0.9.176: разбор — кто останавливает приказы Шестой (сценарий зовёт StopAllAIOrders / StopActiveAIOrders)
+  if short == "StopAllAIOrders" or short == "StopActiveAIOrders" then
+    local pw = nil; pcall(function() pw = args[1]:get() end)
+    if valid(pw) and valid(S.six) and addrOf(pw) == addrOf(S.six) then
+      log("приказы Шестой: %s (сценарий) — у Шестой %s, эстафета %s", short, SIXP and SIXP.on and "игрок 2" or "ИИ", ORL and ORL.cur and (tostring(ORL.cur.name) .. " этап " .. tostring(ORL.cur.stage)) or "-")
+    end
+    return
+  end
   local hi = P2ORD_HANDLE[short]
   if not hi then return end
   local pw = nil; pcall(function() pw = args[1]:get() end)
@@ -10936,7 +10945,10 @@ function cgDist(b, p)
   return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 function castGateTick()
-  local on = SIX_PLAYER and S.coop and SIXP and SIXP.on and valid(S.mono) and valid(S.six)
+  -- v0.9.176: и пока Шестая у ИИ ради постановки (эстафета, точка постановки) — иначе при передаче ИИ все придержанные
+  -- зоны включались разом (BulliesGetAway при входе зовёт StopAllAIOrders напарнице)
+  local inScene = ORL and ORL.cur and ORL.cur.cast
+  local on = SIX_PLAYER and ((S.coop and SIXP and SIXP.on) or inScene) and valid(S.mono) and valid(S.six)
   if not on then
     for a, e in pairs(CGATE.gated) do if valid(e.v) then pcall(function() e.v:SetActorEnableCollision(true) end) end; log("зоны-постановки: %s снова включена (Шестая не у игрока 2)", e.n) end
     CGATE.gated = {}
@@ -18400,6 +18412,12 @@ function orlTick()
   end
   local st = oLive and orlStatus(r.o) or nil
   if r.stage == "ai" then
+    -- v0.9.176: разбор — статус приказа у ИИ при каждой смене (почему обрывается)
+    if r.lastSt ~= st then
+      local act = "?"; pcall(function() act = tostring(sixAIBusy()) end)
+      log("эстафета приказа: %s — у ИИ статус %s → %s (%.1f с после передачи; ИИ делает %s)", r.name, tostring(r.lastSt), tostring(st), (S.frames - (r.aiAt or r.at)) / 30, act)
+      r.lastSt = st
+    end
     if st == 4 or st == 5 then orlEnd(r, "итог %s через %.1f с", st == 4 and "выполнен" or "прерван", (S.frames - r.at) / 30); return end
     -- v7.18: ИИ у точки сделал своё и уводит Шестую от неё — забрать игроку 2 (точка — место действия, не путь)
     if ORL_LEAVE_ON and not SIXP.on and st == 3 and not r.aiOnly then
@@ -18448,10 +18466,10 @@ function orlTick()
     end)
     if inCast then pcall(function() scene = sceneAtPoint(spl) end) end
     if inCast and scene then
-      r.stage = "ai"; r.aiOnly = true; r.cast = true
-      log("эстафета приказа: %s — место Шестой в постановке (ролик %s): Шестую ведёт ИИ, сама займёт позицию", nm, tostring(STAGE.sceneSeq))
-      if SIXP.on then orlHandToAi(r, "постановка") end
-      return
+      -- v0.9.176: не сразу ИИ (v0.9.175: приказ у ИИ оборвался через 1.6 с) — как решено в v7.21 для сюжета: игрок 2
+      -- добегает сам, у точки ИИ доигрывает. Здесь только: точка постановки — всегда сюжет, не «декор»
+      r.cast = true
+      log("эстафета приказа: %s — место Шестой в постановке (ролик %s): сюжет — игрок 2 добегает, у точки ИИ", nm, tostring(STAGE.sceneSeq))
     end
   end
   if r.stage == nil then
@@ -18460,7 +18478,7 @@ function orlTick()
     local c, why, k = "сюжет", "?", nil
     if spl then c, why, k = spCat(spl) end
     r.cat = c
-    if spFree(c) then
+    if spFree(c) and not r.cast then
       r.stage = "free"; r.key = k
       log("эстафета приказа: %s — точка «%s» (%s): Шестая у игрока 2, приказ засчитаю", nm, c, tostring(why))
     else

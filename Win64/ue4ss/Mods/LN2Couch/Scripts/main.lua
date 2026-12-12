@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.114"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.115"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24445,6 +24445,10 @@ function shedDoorTick()
   local h = m:GetSocketLocation(FName("door_root_jt"))
   local e = m:GetSocketLocation(FName("door_handle_jt"))
   local lb = m:GetSocketLocation(FName("lock_base_jt"))
+  -- v0.9.115: щеколда — по её косточке (опыт door19/21: от основания 10 см — отодвинута, 44 — задвинута). Время клипа для
+  -- «заперта» не годится: пользователь задвинул, клип встал на 4.87 при пороге 4.9 — мод не засчитал
+  local lp = m:GetSocketLocation(FName("lock_pull_jt"))
+  local lockD = math.sqrt((lp.X - lb.X) ^ 2 + (lp.Y - lb.Y) ^ 2)
   local ux, uy, w = doorV2n(e.X - h.X, e.Y - h.Y)
   if w < 50 then return end
   -- направление закрытия: поперёк двери, ОТ стороны сарая (там точка SixShed)
@@ -24508,14 +24512,16 @@ function shedDoorTick()
     what = inP .. " закрывает"
     if t < DOORT.CLOSED then r = 1.0 end
   elseif outP and not inP then
-    if t < DOORT.L0 then
+    if lockD < 15 and t < DOORT.L1 then
       what = outP .. " открывает"
       if t > DOORT.CLOSED + 0.35 then r = -F elseif t > 0.12 then r = -1.0 end
     else what = outP .. " толкает — заперто" end
   elseif inP and outP then what = "толкают с двух сторон" end
   rate(r)
   if what ~= DOORP.what then log("дверь сарая: %s (клип %.2f с)", what, t); DOORP.what = what end
-  local latched = t >= DOORT.L1
+  local latched = lockD >= 40
+  -- задвинута — клип доигрываем до конца сами (стоп кнопки на середине не оставляет щеколду «почти»)
+  if latched and r <= 0 and t < DOORT.LEN - 0.1 and not latB then r = 1.0; rate(r) end
   if latched and not DOORP.lvlCalled then
     DOORP.lvlCalled = true
     local ok, err = pcall(function() lvl:StartClosingDoor() end)
@@ -24525,7 +24531,7 @@ function shedDoorTick()
   -- проверка: повторное Start Closing Door двери (его зовёт сценарий) не начало ли клип заново (не проверено вживую)
   if DOORP.chkAt and S.frames >= DOORP.chkAt then
     DOORP.chkAt = nil
-    log("дверь сарая: через 1 с после сценария клип %.2f с (%s)", t, t >= DOORT.L1 and "заперта, как надо" or "КЛИП ПОШЁЛ ЗАНОВО")
+    log("дверь сарая: через 1 с после сценария клип %.2f с, щеколда %.0f см (%s)", t, lockD, lockD >= 40 and "заперта, как надо" or "КЛИП ПОШЁЛ ЗАНОВО")
   end
   if latched ~= DOORP.latched then
     if DOORP.latched ~= nil then log("дверь сарая: щеколда %s", latched and "задвинута" or "отодвинута") end

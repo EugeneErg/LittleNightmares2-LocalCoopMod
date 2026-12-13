@@ -3680,6 +3680,9 @@ function ventSixTick()
   local wasVis = VENTSIX.vis
   VENTSIX.vis = vis
   if not (wasVis == true and vis == false) then return end
+  -- куклу прячет и сброс сцены при гибели (ResetVent) — тогда не создаём
+  local alive = true; pcall(function() alive = S.mono:IsAlive() ~= false end)
+  if not alive or (S.killAt and S.frames - S.killAt < 300) then log("труба: кукла спрятана при гибели — Шестую не создаю"); return end
   local sp = nil
   pcall(function() for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do if valid(a) and a:GetFName():ToString() == VENTSIX_SPAWNER then sp = a end end end)
   if not valid(sp) then log("труба: спаунера %s нет — Шестую создаст игра в конце погони", VENTSIX_SPAWNER); VENTSIX.done = S.frames + 600; return end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.241"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.242"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2726,6 +2726,7 @@ function streamKeepTick(fromHook)
 end
 -- v6.44: ссылки на объекты уровня — забыть при смене уровня (IsValid по освобождённой памяти роняет UE4SS)
 function forgetLevelRefs(why)
+  -- v0.9.242: «только зритель» новому контроллеру игрока 2 ставит перехват HandleStartingNewPlayer; старый контроллер не трогаем (прежний мир)
   if NOSIXP then NOSIXP.pc = nil end   -- v0.9.235: место Шестой из записи — для каждой загрузки своё
   -- v0.9.24: СПИСКИ ОБЪЕКТОВ УРОВНЯ, собранные FindAllOf и хранимые 30–900 тактов, — тоже забыть. Фатал 23:38:59
   -- (UE4SS.dll+0x223AAD, steps.txt: последний шаг «ct2: streamKeepTick»): hvwCloneNeeds брал зоны подгрузки из HVW.need.vols,
@@ -3885,6 +3886,7 @@ function curtainTick()
   pcall(sixWakeTick)
   SPT("ct: p2TraitTick"); pcall(p2TraitTick)
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
+  pcall(p2SpecTick)   -- v0.9.242
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
   SPT("ct: chalkSixTick"); pcall(chalkSixTick)
   SPT("ct: enemyPlayerHook"); pcall(enemyPlayerHook)
@@ -7146,6 +7148,28 @@ function p2Possess(c, pawn)
     log("второй игрок «только зритель»: признак снят на время Possess(%s) — взял: %s", cname(pawn), tostring(got))
   end
   return ok, e
+end
+-- v0.9.242: «ТОЛЬКО ЗРИТЕЛЬ» — ТОЛЬКО ПОКА У ИГРОКА 2 НЕТ ГЕРОЯ. Пользователь: «в 0.8.x Шестая хорошо вращала камеру стиком, потом
+-- слабо». Поиск по версиям (14.12): v0.9.18 (признак выключен) — хорошо, v0.9.19 (признак всё время, кроме мига Possess) — плохо;
+-- скрипт v0.8.95 с нынешней библиотекой — хорошо. Признак урезает зрителю поворот обзора. Нужен он только когда игра решает,
+-- давать ли игроку 2 героя-Моно (HandleStartingNewPlayer / RestartPlayer) — у игрока 2 тогда героя нет. Пока он держит Шестую —
+-- признак снят; вернуть — при отдаче ИИ, смерти, перезапуске, смене мира и каждый такт, если героя у него нет
+function p2SpecSet(spec, why)
+  local c = SIXP and SIXP.pc
+  if not valid(c) then return end
+  local ps = nil; pcall(function() ps = c.PlayerState end)
+  if not valid(ps) then return end
+  local cur = nil; pcall(function() cur = ps.bOnlySpectator end)
+  if cur == spec then return end
+  pcall(function() ps.bOnlySpectator = spec end)
+  log("второй игрок: «только зритель» %s (%s)", spec and "снова поставлен" or "снят — у него герой, обзор полный", tostring(why))
+end
+function p2SpecTick()
+  if not (P2SPEC.on and SIX_PLAYER and SIXP) or S.frames % 5 ~= 2 then return end
+  local c = SIXP.pc; if not valid(c) then return end
+  local has = false
+  pcall(function() has = SIXP.on and valid(S.six) and valid(c.Pawn) and addrOf(c.Pawn) == addrOf(S.six) end)
+  p2SpecSet(not has, has and "держит Шестую" or "героя нет")
 end
 function p2SpecHook()
   if P2SPEC.hooked then return end
@@ -17130,6 +17154,7 @@ function deathHooksInit()
   pcall(function()
     RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
+      pcall(p2SpecSet, true, "возрождение")   -- v0.9.242
       pcall(sixWakeArm, "перезапуск с точки")
       pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, t = os.clock() } end)
       pcall(gapFadeArm)
@@ -17160,6 +17185,7 @@ function deathHooksInit()
       pcall(function()
         local p = pawn:get()
         S.killAt = S.frames
+        pcall(p2SpecSet, true, "смерть героя")   -- v0.9.242: игра пересоздаст героев
         pcall(sixWakeArm, "смерть героя")
         pcall(function() if S.coop then RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, t = os.clock() } end end)
         -- v8.13: герой второго игрока (Шестая) равен Моно: её смерть — тот же путь
@@ -25898,6 +25924,7 @@ function sixPlayerRelease(why)
       -- (mBodyAnimator) сохраняет последний ввод: пока она у ИИ, контроллер её не ведёт, и «стик отпущен» до тела не
       -- доходит; при возврате тело едет с прежним вводом. Сбрасываем при отдаче ИИ и при возврате
       pcall(function() if valid(SIXP.pc) then SIXP.pc.mBodyAnimator:ClearMoveInput() end end)
+      pcall(p2SpecSet, true, "отдаю Шестую ИИ")   -- v0.9.242
       pcall(function() if valid(SIXP.pc) then SIXP.pc:UnPossess() end end)
       pcall(function() if valid(SIXP.ai) then SIXP.ai:Possess(six) end end)
     else

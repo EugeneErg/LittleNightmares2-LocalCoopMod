@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.225"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.226"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3666,6 +3666,21 @@ VENTSIX = VENTSIX or {}
 function ventSixTick()
   -- не во время загрузки: Моно есть и появился больше 3 с назад (занавес CURT.at). Кооператив в трубе выключен (Шестую удалили)
   if not (SIX_PLAYER and COOPCFG and COOPCFG.coop and valid(S.mono) and CURT and CURT.at and S.frames - CURT.at > 30) then return end
+  local h = VENTSIX.hold
+  if h then
+    if S.frames > h.untilF or not refAlive(h.r) then
+      local q = "?"; pcall(function() local v = h.r.o:K2_GetActorLocation(); q = string.format("(%.0f,%.0f,%.0f), от места куклы %.0f см", v.X, v.Y, v.Z, math.sqrt((v.X - h.l.X)^2 + (v.Y - h.l.Y)^2 + (v.Z - h.l.Z)^2)) end)
+      log("труба: место появления Шестой держали %d раз; она сейчас %s", h.n, q)
+      VENTSIX.hold = nil
+    else
+      pcall(function()
+        local v = h.r.o:K2_GetActorLocation()
+        if math.sqrt((v.X - h.l.X)^2 + (v.Y - h.l.Y)^2 + (v.Z - h.l.Z)^2) > 100 then
+          h.r.o:K2_SetActorLocationAndRotation(h.l, h.rot, false, {}, true); h.n = h.n + 1
+        end
+      end)
+    end
+  end
   if S.frames % 3 ~= 2 then return end
   if VENTSIX.done and S.frames < VENTSIX.done then return end
   if valid(S.six) and SIXP and SIXP.on then VENTSIX.pushAt = nil; return end   -- Шестая и так у игрока 2
@@ -3709,7 +3724,11 @@ function ventSixTick()
   local np, where = nil, "?"
   pcall(function() np = sp.mPawnReference end)
   if valid(np) then
-    pcall(function() np:K2_TeleportTo(l, r) end)
+    -- v0.9.226: K2_TeleportTo не сработал (журнал 19:23:53: Шестая осталась в 22 м — телепорт отказывает, если место занято
+    -- геометрией трубы). Ставим принудительно (без проверки столкновений) и держим место первые такты — спаунер/её
+    -- стартовая точка могут переставить её после создания
+    pcall(function() np:K2_SetActorLocationAndRotation(l, r, false, {}, true) end)
+    VENTSIX.hold = { r = refOf(np), l = { X = l.X, Y = l.Y, Z = l.Z }, rot = r, untilF = S.frames + 30, n = 0 }
     pcall(function() local q = np:K2_GetActorLocation(); local m = S.mono:K2_GetActorLocation()
       where = string.format("кукла (%.0f,%.0f,%.0f), Шестая (%.0f,%.0f,%.0f), до Моно %.0f см", l.X, l.Y, l.Z, q.X, q.Y, q.Z, math.sqrt((q.X - m.X)^2 + (q.Y - m.Y)^2 + (q.Z - m.Z)^2)) end)
   end

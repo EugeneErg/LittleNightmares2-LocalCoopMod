@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.199"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.200"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8835,7 +8835,9 @@ function monoSupportTick()
   local p1edge = p1 and not MS.p1prev; MS.p1prev = p1
   if MS.state == nil then
     if not p1edge then return end
-    if P2P_HOIST then return end   -- v0.9.45: стойку Моно ведёт p2pHoistTick (место игры)
+    -- v0.9.45: стойку Моно ведёт p2pHoistTick (место игры) — но только когда Шестая у игрока 2. v0.9.200 (пользователь):
+    -- «Моно должен уметь вставать в поддержку, даже если Шестая — ИИ в режиме кооператива»: тогда — прежняя стойка мода
+    if P2P_HOIST and SIXP and SIXP.on then return end
     if S.hoisting then return end
     -- v7.67: Шестая (игрок 2) уже в стойке подсадки (sixPlayerSupportTick) — хват Моно это его часть (запрыгнуть),
     -- а не вторая стойка; у люка подсадку ведёт hatchPlayersTick
@@ -19857,7 +19859,7 @@ function heroReleaseTransition(p, why)
   log("переход игры у %s не кончился (%s) — снимаю коротким переходом на месте: %s", cname(p), why, ok and "ok" or tostring(e))
   return ok
 end
-PH_START_DIST = 45
+PH_START_DIST = 150   -- v0.9.200: как раньше подходил — с ~1,5 м (пользователь: «приходится вплотную»)
 function phEnd(h, st, why)
   if st.mws then local v = st.mws; st.mws = nil; pcall(function() h.p.CharacterMovement.MaxWalkSpeed = v end) end
   if st.over then msStop(h.p); st.over = false end
@@ -19914,7 +19916,9 @@ function p2pHoistTick()
             -- у застрявшего Моно в очереди переходов (менеджер +0x30 массив, +0x38 число) 17 штук, первый висит; повисает,
             -- когда переход дан герою, уже стоящему у места (журнал 14:36:45/48: 14 и 10 см) — дальше каждая попытка
             -- только копила очередь. Близко или переход уже идёт — подход модом (короткие шаги), без перехода
-            local useQT = false   -- v0.9.198: переход игры не используем (не отменяется, копит очередь)
+            -- v0.9.200: шагом игры (переход) — если не ближе 35 см (ближе он виснет) и у героя нет перехода в работе;
+            -- ближе — доводит мод. Начатый переход не прервать, но с ≤1,5 м он короткий
+            local useQT = d > 35 and heroInTransition(h.p) ~= true
             if not useQT then log("подсадка игроками: %s у места (%.0f см) или переход ещё идёт — без перехода игры", h.who, d) end
             local okQ, eQ = pcall(function()
               if not useQT then error("без перехода") end
@@ -29303,6 +29307,9 @@ local function Tick()
     elseif S.p2ai then
       -- Шестой управляет её ИИ — экран общий
       if SPL.pcAddr or SPL.camAddr then pcall(SPL.safeOff, "Шестая под ИИ") end
+      -- v0.9.200: стойка Моно для ИИ-Шестой и в кооперативе (раньше в этой ветке не шла вовсе)
+      if S.frames % 10 == 0 then local p = false; pcall(function() p = UEHelpers.GetGameplayStatics():IsGamePaused(S.pc1) end); S.paused = p end
+      if not S.paused then local okm, em = pcall(monoSupportTick); if not okm and not S.msErr then S.msErr = true; log("Моно в поддержке: ошибка %s", tostring(em)) end end
       if DRAGM.on then DRAGM.on = false; pcall(dragCoopApply, false) end
     if GRABR.copied then pcall(copyGrabParams, false) end
     elseif MODE == "drive" then

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.205"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.206"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4568,6 +4568,9 @@ function monoCamTrace()
     log("камера Моно (%s): угол %.1f, до Моно %.0f см (вбок %.0f, вверх %.0f), наклон %.1f, вид %s", st, cm:GetFOVAngle(), math.sqrt(dx*dx+dy*dy+dz*dz), math.sqrt(dx*dx+dy*dy), dz, cr.Pitch, vt)
   end)
 end
+-- v0.9.206: часы для покадрового цикла — os.clock (чистый Lua, без вызова движка: в миг перезагрузки мира вызывать
+-- функции движка на старом герое опасно; на Windows clock() — время с запуска процесса)
+function rtNow() return os.clock() end
 -- v0.9.205: покадровый подход героя к месту подсадки (см. p2pHoistTick, st.walk)
 PHF = PHF or { last = nil }
 PH_WALK_SPEED = 200   -- см/с, как шаг
@@ -4575,15 +4578,15 @@ function phFrame(dtFixed)
   if not (PH and PH.h) then return end
   local dt = dtFixed
   if not dt then
-    local now = nil; pcall(function() now = UEHelpers.GetGameplayStatics():GetRealTimeSeconds(S.mono) end)
-    if type(now) ~= "number" then return end
+    local now = rtNow()
     dt = PHF.last and (now - PHF.last) or 0
     PHF.last = now
     if dt <= 0 then return end
     if dt > 0.1 then dt = 0.1 end
   end
+  local nowR = rtNow()
   for k, st in pairs(PH.h) do
-    if st.walk and st.state == "approach" and st.loc then
+    if st.walk and st.state == "approach" and st.loc and nowR and st.walkT and nowR - st.walkT <= 0.3 and nowR >= st.walkT then
       local p = (k == "mono") and S.mono or S.six
       if valid(p) then
         local ml = p:K2_GetActorLocation()
@@ -4608,12 +4611,14 @@ P2CAM = P2CAM or { loop = false, last = nil }
 function p2CamFrame(dtFixed)
   local t, sm = SPL.tgt, SPL.sm
   if not (t and sm and valid(SPL.cam)) then return end
-  if S.frames - (SPL.tgtF or -99) > 6 then return end   -- такт мода камеру больше не ведёт (экран общий, загрузка)
   if FPV and FPV.active then return end
   local dt = dtFixed
+  -- v0.9.206: свежесть цели — по РЕАЛЬНОМУ времени. Фатал 15:47:31 (дважды, exe+0x2EB1980 из вызова UE4SS): при перезапуске
+  -- с точки такт мода стоит, S.frames не растёт — проверка «≤ 6 тактов» оставалась верной, и цикл двигал камеру
+  -- уходящего мира. Цель старше 0,3 с — не двигаем
+  local now = rtNow()
+  if not now or not SPL.tgtT or now - SPL.tgtT > 0.3 or now < SPL.tgtT then return end
   if not dt then
-    local now = nil; pcall(function() now = UEHelpers.GetGameplayStatics():GetRealTimeSeconds(S.mono) end)
-    if type(now) ~= "number" then return end
     dt = P2CAM.last and (now - P2CAM.last) or 0
     P2CAM.last = now
     if dt <= 0 then return end
@@ -4747,6 +4752,7 @@ function splitTick()
     -- 1/30 с); догон и сдвиг за героем — p2CamFrame на каждом кадре игры (LoopInGameThreadWithDelay 1 мс)
     SPL.tgt = { o = o, p = cr.Pitch, y = cr.Yaw, f = fov, k = k }
     SPL.tgtF = S.frames
+    SPL.tgtT = rtNow()
     if not P2CAM.loop then p2CamFrame(1 / 30) end   -- покадрового цикла нет — как раньше, из такта
   end)
   -- v1.96: вид игрока 2 должен смотреть в нашу камеру. Когда половины экрана
@@ -20059,6 +20065,7 @@ function p2pHoistTick()
         -- v1.50) и плавный довод по времени кадра. v0.9.204 двигал по 9 см в такте мода (у пользователя ~10 тактов/с) —
         -- «не идут, а дребезжат»
         st.walk = going and not st.qt or nil
+        st.walkT = rtNow()
         if not P2CAM.loop and st.walk then phFrame(1 / 30) end
         if going then
           -- ждём

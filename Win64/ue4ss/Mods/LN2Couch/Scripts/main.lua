@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.238"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.239"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -25767,6 +25767,70 @@ function sixPlayerTakeCore(c, six)
   SIXP.ovResync = S.frames + 3
   -- v0.9.238: p2RootMotionSet снят (см. ниже)
 end
+-- v0.9.239: ДОВОРОТ УДАРА НА ЦЕЛЬ ДЛЯ ШЕСТОЙ ИГРОКА 2. Пользователь: «Шестая не может дубинкой попасть по руке, отворачивается; Моно
+-- попадает». Замеры 13.12: Моно при ударе встаёт ровно на руку (36/36) и держит её весь удар — родной доворот на цель (TargetComponent
+-- врага); у Шестой доворота нет, анимация удара разворачивает её куда попало (−37 → −120 и без руки рядом). Проверено и отброшено:
+-- стик/оси (в покое нули), взгляд контроллера, RootMotionMode (v0.9.237–238), её мишень, mEnemyCurrentlyAttacking. Родной выбор цели
+-- — в нативном коде, не найден. Равенство: на метках удара оружия (OnWeaponAnimNotify, много за удар) Шестая игрока 2 поворачивается
+-- к цели — ближайшая включённая TargetComponent врага (категория 1, не свои герои) до 3 м и в секторе ±100° от взгляда в начале удара.
+-- Только поворот. Нет цели — как было
+P2AIM = P2AIM or { at = -999 }
+P2AIM_RANGE, P2AIM_ANGLE = 300, 100
+function p2AimPick(six)
+  local sl = six:K2_GetActorLocation(); local fy = six:K2_GetActorRotation().Yaw
+  local best, bs = nil, nil
+  for _, t in ipairs(FindAllOf("TargetComponent") or {}) do
+    pcall(function()
+      if not (valid(t) and t.mEnabled) then return end
+      local cat = t.mCategories; if cat ~= 1 then return end
+      local own = t:GetOwner(); if not valid(own) then return end
+      local oa = addrOf(own); if oa == addrOf(six) or (valid(S.mono) and oa == addrOf(S.mono)) then return end
+      local l = t:K2_GetComponentLocation()
+      local dx, dy = l.X - sl.X, l.Y - sl.Y
+      local d = math.sqrt(dx * dx + dy * dy); if d > P2AIM_RANGE or d < 5 then return end
+      local by = math.deg(math.atan(dy, dx))
+      local da = math.abs(((by - fy + 540) % 360) - 180); if da > P2AIM_ANGLE then return end
+      local sc = d + da * 2
+      if not bs or sc < bs then best, bs = { t = t, own = own, d = d, da = da }, sc end
+    end)
+  end
+  return best
+end
+function p2AimNotify(w)
+  if not (SIXP and SIXP.on and valid(S.six)) then return end
+  local six = S.six
+  local wo = nil; pcall(function() wo = w:GetOwner() end); if not valid(wo) then return end
+  local ok = false
+  pcall(function()
+    local a, b = wo:K2_GetActorLocation(), six:K2_GetActorLocation()
+    local d6 = math.sqrt((a.X - b.X)^2 + (a.Y - b.Y)^2)
+    local dm = 1e9; if valid(S.mono) then local m = S.mono:K2_GetActorLocation(); dm = math.sqrt((a.X - m.X)^2 + (a.Y - m.Y)^2) end
+    ok = d6 < 160 and d6 < dm
+  end)
+  if not ok then return end
+  local now = os.clock()
+  if now - P2AIM.at > 1.2 then
+    P2AIM.tgt = nil
+    local b = nil; pcall(function() b = p2AimPick(six) end)
+    if b then
+      P2AIM.tgt = b.t
+      log("удар Шестой: доворот на %s (%.0f см, %.0f° от взгляда)", b.own:GetFName():ToString(), b.d, b.da)
+    end
+  end
+  P2AIM.at = now
+  local t = P2AIM.tgt
+  if not valid(t) then return end
+  pcall(function()
+    local l = t:K2_GetComponentLocation(); local sl = six:K2_GetActorLocation()
+    local yaw = math.deg(math.atan(l.Y - sl.Y, l.X - sl.X))
+    six:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, true)
+  end)
+end
+pcall(function()
+  RegisterHook("/Script/Helios.WeaponComponentCode:OnWeaponAnimNotify", function(ctx)
+    pcall(function() p2AimNotify(ctx:get()) end)
+  end)
+end)
 -- v0.9.238: ВЫКЛЮЧЕНО — не помогло: игра сама возвращает Шестой режим 2 каждые ~3 с (журнал 23:12:24–47), удар крутит её так же.
 -- Функции оставлены для справки, не вызываются.
 -- v0.9.237: КОРНЕВОЕ ДВИЖЕНИЕ КАК У МОНО. Пользователь: «Шестая не может дубинкой попасть по руке, отворачивается; Моно попадает».

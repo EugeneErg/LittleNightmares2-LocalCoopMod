@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.223"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.224"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3690,9 +3690,19 @@ function ventSixTick()
   pcall(function() sp:K2_SetActorLocationAndRotation(l, r, false, {}, false) end)
   pcall(function() sp.WakeUpImmediately = true end)
   local ok, e = pcall(function() sp:SpawnAI() end)
+  -- v0.9.224: спаунер ставит новую пешку в свою стартовую умную точку (mStartingPoint), а не туда, где стоит сам: журнал
+  -- v0.9.223 19:13:36–40 — Шестая появилась в 17 м от Моно («появилась уже далеко»). Новую пешку в тот же миг ставим
+  -- на место куклы (это место её появления, а не перенос героя)
+  local np, where = nil, "?"
+  pcall(function() np = sp.mPawnReference end)
+  if valid(np) then
+    pcall(function() np:K2_TeleportTo(l, r) end)
+    pcall(function() local q = np:K2_GetActorLocation(); local m = S.mono:K2_GetActorLocation()
+      where = string.format("кукла (%.0f,%.0f,%.0f), Шестая (%.0f,%.0f,%.0f), до Моно %.0f см", l.X, l.Y, l.Z, q.X, q.Y, q.Z, math.sqrt((q.X - m.X)^2 + (q.Y - m.Y)^2 + (q.Z - m.Z)^2)) end)
+  end
   pcall(function() pup:SetActorHiddenInGame(true) end)
   VENTSIX.done = S.frames + 600
-  log("труба: толчок решётки доигран — Шестая создана на месте куклы (%s), кукла спрятана; игрок 2 возьмёт её", ok and "ok" or tostring(e))
+  log("труба: толчок решётки доигран — Шестая создана на месте куклы (%s; %s), кукла спрятана; игрок 2 возьмёт её", ok and "ok" or tostring(e), where)
 end
 function curtainTick()
   pcall(enemyVanishTick)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.216"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.217"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18499,6 +18499,7 @@ function zoneReplayAI()
 end
 -- v7.39 (разбор «дверь открылась только для Моно»): кто из героев вошёл/вышел из зоны сценария и с каким фильтром
 ZLOG = ZLOG or { hooked = false, n = 0 }
+SCN_LAST_HERO = { ["LVL_2_206_TeacherVentEvent_C"] = "PP_PullOpenVentCo-op_2" }   -- v0.9.217: сценарий → якорь входа (погоня за отставшим)
 P2_SCN_MONO_NEAR = 600   -- v0.9.214: Моно ближе 6 м к Шестой — её вход в зону сценарию «игроком» не делает
 function zoneLogHook()
   if ZLOG.hooked then return end
@@ -28361,6 +28362,34 @@ function pinTick(force)
           if dx > dm + 50 then far = 1 end
         end) end
         add(o, far, far == 16 and "постановка: сцена ждёт Шестую на месте (игрока нет)" or (far == 1 and "постановка: ждёт Шестую (игрок — дальний герой)" or "постановка: игрок — Моно"))
+      end
+    end
+  end)
+  -- v0.9.217: ПОГОНЯ ЗА ОТСТАВШИМ. Сценарий трубы учительницы (LVL_2_206_TeacherVentEvent): голова выезжает, когда «игрок»
+  -- входит в TriggerBox_1 (OtherActor == GetHeliosPlayerPawn). Пользователь: «голова должна двигаться относительно того,
+  -- кто ближе». Для такого сценария «игрок» — отставший герой: ближний к входу в трубу (якорь). Погоня начинается, когда в
+  -- трубу дошёл отставший, и идёт за ним; ушедший вперёд её не запускает. Привязка к сценарию — поверх «Шестая в зоне»
+  pcall(function()
+    if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.mono) and valid(S.six)) then return end
+    for cls, anchorName in pairs(SCN_LAST_HERO) do
+      local lsa = nil; pcall(function() lsa = FindFirstOf(cls) end)
+      if valid(lsa) then
+        SCN_LH = SCN_LH or {}
+        local an = SCN_LH[anchorName]
+        if not (an and valid(an)) and S.frames >= (SCN_LH[anchorName .. "#t"] or 0) then
+          SCN_LH[anchorName .. "#t"] = S.frames + 150
+          an = nil
+          pcall(function() for _, a in ipairs(FindAllOf("PuzzlePieceActor") or {}) do if valid(a) and a:GetFName():ToString() == anchorName then an = a end end end)
+          SCN_LH[anchorName] = an
+        end
+        if valid(an) then
+          local l = an:K2_GetActorLocation()
+          local function d(h) local q = h:K2_GetActorLocation(); return math.sqrt((q.X - l.X)^2 + (q.Y - l.Y)^2 + (q.Z - l.Z)^2) end
+          local k = string.format("%x", addrOf(lsa))
+          local sixLast = d(S.six) < d(S.mono)
+          want[k] = sixLast and 1 or 4
+          PINS.why = PINS.why or {}; PINS.why[k] = (sixLast and "погоня за отставшим: Шестая " or "погоня за отставшим: Моно ") .. cls
+        end
       end
     end
   end)

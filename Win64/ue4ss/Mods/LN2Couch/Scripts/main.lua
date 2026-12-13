@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.198"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.199"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11057,6 +11057,7 @@ end
 -- рамке (GetActorBounds: место, куда он падает), а не в его зоне срабатывания (журнал 02:33: Моно 20 с стоял под шкафом
 -- (-1533,1421), а зона TV_PlayerDetection — только в углу, сбор не засчитывался). Шестая «недалеко» — ≤ CAST_NEAR_PROP от рамки
 CAST_NEAR_PROP = 600
+CAST_SCENE_NEAR = 1500
 function castProps(c)
   local lv = nil; pcall(function() lv = c.sp:GetFullName():match("/(LVL_[^%.]+)%.") end)
   local out = {}
@@ -18763,6 +18764,14 @@ function orlTick()
       if lv and not inCast then for _, pth in ipairs(PFE_CASTACT) do if pth:find("/" .. lv .. ".", 1, true) then inCast = true; break end end end
     end)
     if inCast then pcall(function() scene = sceneAtPoint(spl) end) end
+    -- v0.9.199: постановка (сбор/ведение) — только для сцены рядом с Моно. В школе (14:43) приказ SmartPointActor_4 (точка
+    -- за 490 м, ролик 11_2) попал в постановку: сбор ждал «Шестая ≤6 м» вечно, мозг игрока 2 без приказов сценария
+    local dm = 1e9
+    if inCast and scene then pcall(function() local t = spl:K2_GetComponentLocation(); local m = S.mono:K2_GetActorLocation(); dm = math.sqrt((t.X - m.X)^2 + (t.Y - m.Y)^2) end) end
+    if inCast and scene and dm > CAST_SCENE_NEAR then
+      log("эстафета приказа: %s — точка постановки в %.0f м от Моно (> %d м) — не постановка, как обычно", nm, dm / 100, CAST_SCENE_NEAR // 100)
+      scene = false
+    end
     if inCast and scene then
       -- v0.9.176: не сразу ИИ (v0.9.175: приказ у ИИ оборвался через 1.6 с) — как решено в v7.21 для сюжета: игрок 2
       -- добегает сам, у точки ИИ доигрывает. Здесь только: точка постановки — всегда сюжет, не «декор»

@@ -16997,6 +16997,12 @@ function rstpBlocks(m)
   end
   if os.clock() - RSTP.t > 15 then RSTP = nil; return false end
   if not RSTP.said then RSTP.said = true; log("кооператив: идёт перезапуск — жду, пока игра пересоздаст героев") end
+  -- v0.9.245 (разбор): раз в ~1 с — кого видим Моно и с кем сравниваем
+  if not RSTP.diagT or os.clock() - RSTP.diagT > 1 then
+    RSTP.diagT = os.clock()
+    log("кооператив (разбор ожидания): Моно сейчас %s (%s), ждал смены с %s (%s), прошло %.1f с",
+      tostring(nm), tostring(addrOf(m)), tostring(RSTP.monoName), tostring(RSTP.mono), os.clock() - RSTP.t)
+  end
   return true
 end
 function sixWakeArm(why)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.233"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.234"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -868,7 +868,8 @@ local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по ум�
 -- v5.26: одна библиотека на всё (ln2_who, ln2_bind, ln2_lock, ln2_split)
 -- v0.9.171: ловушки, которые убивают по типу пешки (пак: GetPawnType + Kill/Damage в одном блюпринте, tools/pak ptscan)
 PT_KILL_TRAPS = { "PP_SwingingBucket_Trap_C", "PP_SwingingLightBeam_Trap_C", "BP_FallingShelf_C", "BP_DeepMudVolume_C", "BP_DeepWaterVolume_C", "BP_RoomLoop_C", "BP_TowerPulseHypnotizeTV_C",
-  "MeleeAttackComponent_C" }   -- v0.9.207: удар хулигана (Check For Pawn In Trigger → MatchesPawnTypeMask)
+  "MeleeAttackComponent_C",   -- v0.9.207: удар хулигана (Check For Pawn In Trigger → MatchesPawnTypeMask)
+  "BP_PatientHandPawn_C" }   -- v0.9.234: рука в больнице — сфера Sphere: GetPawnType(вошедший) == 1 («мальчик») → захват (байт-код 897–1090)
 NATIVE_DLL = DIR .. "native/ln2couch.dll"   -- v0.9.2: одно имя на все версии (раньше номер рос: ln2couch42…45.dll)
 WHO = WHO or { ok = false }
 -- v0.9.0: адреса в exe игры библиотека ищет сама по образцам байтов (любая сборка Enhanced). Сразу при загрузке

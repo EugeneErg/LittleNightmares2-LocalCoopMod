@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.214"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.215"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -27454,6 +27454,21 @@ function sixPlayerTick()
     busy = nil
     pcall(function() if HT.sp then HT.sp:SetEnabled(false) end end)
   end
+  -- v0.9.215: ПОСЛЕ ПЕРЕЗАПУСКА С ТОЧКИ ИИ «ЗАБРАЛ» ШЕСТУЮ. Журнал 18:07:30–41: проснувшись, ИИ сам выбрал умную точку
+  -- (GoUseBestSmartPointPattern — своё поведение, не приказ сценария) и встал в её позу (Custom State, 5 с); мод ждал конца
+  -- анимации — ИИ успел сам поймать Моно в прыжке (LongJumpPlayerInteractionB2). Своя точка ИИ — не сюжет: на земле,
+  -- без монтажа, без приказа — через 1 с берём
+  if busy and busy:find("^анимация") and not need then
+    local own = SPCAT and SPCAT.patSig and (SPCAT.patSig == "GoUseBestSmartPointPattern" or SPCAT.patSig == "")
+    local onGround = false; pcall(function() onGround = six.CharacterMovement.MovementMode == 1 end)
+    if own and onGround and not (ORDR and ORDR.cur) then
+      SIXP.ownSpWait = SIXP.ownSpWait or S.frames
+      if S.frames - SIXP.ownSpWait >= 10 then
+        log("Шестая — второй игрок: ИИ стоит у своей умной точки (%s, без приказа) — беру", busy)
+        busy = nil
+      end
+    else SIXP.ownSpWait = nil end
+  else SIXP.ownSpWait = nil end
   local ready, notReady = sixPlayerReady(six)
   local why = need or busy or (not ready and notReady) or nil
   -- v0.9.77: КАМЕРА ИГРОКА 1 УЛЕТАЕТ ПРИ ВЗЯТИИ. Журналы v0.9.75/76 (23:27:20, 23:30:39): игрок 2 движка до взятия — у начальной

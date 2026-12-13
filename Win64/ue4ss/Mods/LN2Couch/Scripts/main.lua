@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.203"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.204"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19956,7 +19956,10 @@ function p2pHoistTick()
             -- только копила очередь. Близко или переход уже идёт — подход модом (короткие шаги), без перехода
             -- v0.9.200: шагом игры (переход) — если не ближе 35 см (ближе он виснет) и у героя нет перехода в работе;
             -- ближе — доводит мод. Начатый переход не прервать, но с ≤1,5 м он короткий
-            local useQT = d > 35 and heroInTransition(h.p) ~= true
+            -- v0.9.204: переход игры больше не используем совсем. Журнал 15:21:18–27: отпустил на полпути, мод держал блок
+            -- и ждал 9 с — переход так и не кончился (Моно застрял). Переход доходит до конца, только если дальше стойка;
+            -- иначе виснет, а отменить его нечем. Подход — шагами мода (как стойка Моно годами, msStep), отпустил — стоп
+            local useQT = false
             if not useQT then log("подсадка игроками: %s у места (%.0f см) или переход ещё идёт — без перехода игры", h.who, d) end
             local okQ, eQ = pcall(function()
               if not useQT then error("без перехода") end
@@ -20017,7 +20020,8 @@ function p2pHoistTick()
         if going and not st.qt then
           local ux, uy = dx / dist, dy / dist
           local stp = math.min(dist, 9)
-          pcall(function() h.p:K2_SetActorLocation({ X = ml.X + ux * stp, Y = ml.Y + uy * stp, Z = ml.Z }, true, {}, false) end)
+          -- v0.9.204: лицом по ходу (не боком/спиной), со столкновениями (sweep)
+          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = ml.X + ux * stp, Y = ml.Y + uy * stp, Z = ml.Z }, { Pitch = 0, Yaw = math.deg(math.atan(uy, ux)), Roll = 0 }, true, {}, false) end)
         end
         if going then
           -- ждём

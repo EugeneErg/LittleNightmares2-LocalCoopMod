@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.231"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.232"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3780,6 +3780,7 @@ function elevatorTick()
   end
 end
 function curtainTick()
+  pcall(p2StuckInputTick)
   pcall(enemyVanishTick)
   pcall(elevatorTick)
   pcall(ventSixTick)
@@ -18041,6 +18042,8 @@ function orlUnrootAll(r)
 end
 function orlEnd(r, fmt, ...)
   orlUnrootAll(r)
+  -- v0.9.232: приказ закрыт, а навигатор контроллера игрока 2 (его мозг — у Шестой) может продолжать вести её к точке
+  pcall(p2NavStop, "эстафета: приказ закрыт")
   if ORL.cur == r then ORL.cur = nil end
   log("эстафета приказа: %s — " .. fmt, r.name, ...)
 end
@@ -25693,6 +25696,29 @@ function sixPlayerBindP1(now)
     pcall(avNativeBind, SIXP.pc, true)
     pcall(function() if SIXP.pc:IsMoveInputIgnored() then SIXP.pc:ResetIgnoreMoveInput() end end)
   end
+end
+-- v0.9.232: «ШЕСТУЮ МОЖНО ДВИГАТЬ ПО ЛИФТУ ТОЛЬКО В ПРЫЖКЕ, СТОИТ — САМА БЕЖИТ НАПРАВО». Журнал 20:46:36–47:16: «тело»
+-- (mBodyAnimator контроллера игрока 2) держит ввод (−0.20, 0.98) при любом стике — ввод от навигатора: эстафета засчитала
+-- приказ лифта «к точке» (статус 4), а движение к точке не остановили. Стоп навигатора и сброс ввода — при закрытии приказа
+-- и сторожем: стик отпущен, а тело идёт с вводом > 0.5 — 8 тактов подряд
+function p2NavStop(why)
+  if not (SIXP and SIXP.on and valid(SIXP.pc)) then return end
+  local v = nil; pcall(function() v = SIXP.pc.mBodyAnimator:GetMoveInput() end)
+  local had = v and (math.abs(v.X) + math.abs(v.Y) > 0.3)
+  pcall(function() SIXP.pc.mNavigator:Stop(true) end)
+  pcall(function() SIXP.pc.mBodyAnimator:ClearMoveInput() end)
+  if had then log("Шестая — второй игрок: навигатор остановлен, ввод тела (%.2f,%.2f) сброшен (%s)", v.X, v.Y, why) end
+end
+function p2StuckInputTick()
+  if not (SIXP and SIXP.on and valid(SIXP.pc) and valid(S.six)) then SIXP.stuckN = nil; return end
+  local st = PADS and PADS.slots and PADS.slots[pickP2Slot() or 1]
+  if not st then return end
+  local idle = math.abs(st.lx or 0) < 0.15 and math.abs(st.ly or 0) < 0.15
+  local v = nil; pcall(function() v = SIXP.pc.mBodyAnimator:GetMoveInput() end)
+  local m = v and math.sqrt(v.X * v.X + v.Y * v.Y) or 0
+  local orderOn = ORL and ORL.cur ~= nil
+  if idle and m > 0.5 and not orderOn then SIXP.stuckN = (SIXP.stuckN or 0) + 1 else SIXP.stuckN = 0 end
+  if SIXP.stuckN >= 8 then SIXP.stuckN = 0; p2NavStop("стик отпущен, а тело шло само") end
 end
 -- v6.96 (разбор): «Шестая неуправляема» (журнал v6.95) — пока второй игрок жмёт стик, раз в 2 с: что видит движок
 function sixPlayerDiag()

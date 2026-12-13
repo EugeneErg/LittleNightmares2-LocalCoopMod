@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.200"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.201"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4568,6 +4568,42 @@ function monoCamTrace()
     log("камера Моно (%s): угол %.1f, до Моно %.0f см (вбок %.0f, вверх %.0f), наклон %.1f, вид %s", st, cm:GetFOVAngle(), math.sqrt(dx*dx+dy*dy+dz*dz), math.sqrt(dx*dx+dy*dy), dz, cr.Pitch, vt)
   end)
 end
+-- v0.9.201: покадровый сдвиг камеры игрока 2 (см. splitTick)
+P2CAM = P2CAM or { loop = false, last = nil }
+function p2CamFrame(dtFixed)
+  local t, sm = SPL.tgt, SPL.sm
+  if not (t and sm and valid(SPL.cam)) then return end
+  if S.frames - (SPL.tgtF or -99) > 6 then return end   -- такт мода камеру больше не ведёт (экран общий, загрузка)
+  if FPV and FPV.active then return end
+  local dt = dtFixed
+  if not dt then
+    local now = nil; pcall(function() now = UEHelpers.GetGameplayStatics():GetRealTimeSeconds(S.mono) end)
+    if type(now) ~= "number" then return end
+    dt = P2CAM.last and (now - P2CAM.last) or 0
+    P2CAM.last = now
+    if dt <= 0 then return end
+    if dt > 0.1 then dt = 0.1 end
+  end
+  local x = P2H():K2_GetActorLocation()
+  local o = t.o
+  local k = 1 - (1 - t.k) ^ (dt * 30)
+  local function la(a, b) local d = ((b - a + 180) % 360) - 180; return a + d * k end
+  -- новая комната далеко — ставим сразу, без проезда через полкарты
+  if math.abs(o.X - sm.ox) + math.abs(o.Y - sm.oy) + math.abs(o.Z - sm.oz) > 2500 then sm.ox, sm.oy, sm.oz, sm.p, sm.y = o.X, o.Y, o.Z, t.p, t.y end
+  sm.ox, sm.oy, sm.oz = sm.ox + (o.X - sm.ox) * k, sm.oy + (o.Y - sm.oy) * k, sm.oz + (o.Z - sm.oz) * k
+  sm.p, sm.y = la(sm.p, t.p), la(sm.y, t.y)
+  if t.f and t.f > 1 then sm.f = sm.f + (t.f - sm.f) * k end
+  -- TeleportTo: без выходного параметра «результат столкновения» (его заполнение — главный подозреваемый в падении v0.81)
+  SPL.cam:K2_TeleportTo({ X = x.X + sm.ox, Y = x.Y + sm.oy, Z = x.Z + sm.oz }, { Pitch = sm.p, Yaw = sm.y, Roll = 0 })
+  if not SPL.lastFov or math.abs(SPL.lastFov - sm.f) > 0.05 then
+    local cc = SPL.cam.CameraComponent
+    if valid(cc) then cc:SetFieldOfView(sm.f); SPL.lastFov = sm.f end
+  end
+end
+if LoopInGameThreadWithDelay and not P2CAM.loop then
+  P2CAM.loop = true
+  LoopInGameThreadWithDelay(1, function() local ok, e = pcall(p2CamFrame); if not ok and not P2CAM.err then P2CAM.err = true; log("камера игрока 2 (покадрово): ошибка %s", tostring(e)) end end)
+end
 function splitTick()
   if S.coop then pcall(monoCamTrace) end
   if S.frames % 3 == 1 then local okW, eW = pcall(SPL.wideTick); if not okW and not SPL.wideErr then SPL.wideErr = true; log("экран: шире сверху/снизу — ошибка %s", tostring(eW)) end end
@@ -4667,21 +4703,13 @@ function splitTick()
       end
       k = math.max(0.05, math.min(1, k))
     end
-    local function la(a, b) local d = ((b - a + 180) % 360) - 180; return a + d * k end
-    -- новая комната далеко — ставим сразу, без проезда через полкарты
-    if math.abs(o.X - sm.ox) + math.abs(o.Y - sm.oy) + math.abs(o.Z - sm.oz) > 2500 then sm.ox, sm.oy, sm.oz, sm.p, sm.y = o.X, o.Y, o.Z, cr.Pitch, cr.Yaw end
-    sm.ox, sm.oy, sm.oz = sm.ox + (o.X - sm.ox) * k, sm.oy + (o.Y - sm.oy) * k, sm.oz + (o.Z - sm.oz) * k
-    sm.p, sm.y = la(sm.p, cr.Pitch), la(sm.y, cr.Yaw)
-    if fov and fov > 1 then sm.f = sm.f + (fov - sm.f) * k end
-    -- TeleportTo: без выходного параметра «результат столкновения» (его
-    -- заполнение — главный подозреваемый в падении v0.81)
-    SPT("кадр: двигаю камеру")
-    SPL.cam:K2_TeleportTo({ X = x.X + sm.ox, Y = x.Y + sm.oy, Z = x.Z + sm.oz }, { Pitch = sm.p, Yaw = sm.y, Roll = 0 })
-    if not SPL.lastFov or math.abs(SPL.lastFov - sm.f) > 0.05 then
-      SPT("кадр: угол обзора")
-      local cc = SPL.cam.CameraComponent
-      if valid(cc) then cc:SetFieldOfView(sm.f); SPL.lastFov = sm.f end
-    end
+    -- v0.9.201: ДВИЖЕНИЕ КАМЕРЫ ИГРОКА 2 — КАЖДЫЙ КАДР. Отзыв игрока: «когда экран разделяется, у второго игрока
+    -- дёргается изображение, как при 20 FPS». Причина: камеру двигал этот такт мода (≤30 раз в секунду, под нагрузкой
+    -- реже), а Шестая движется каждый кадр. Здесь теперь только цель (смещение, поворот, угол, скорость догона k на такт
+    -- 1/30 с); догон и сдвиг за героем — p2CamFrame на каждом кадре игры (LoopInGameThreadWithDelay 1 мс)
+    SPL.tgt = { o = o, p = cr.Pitch, y = cr.Yaw, f = fov, k = k }
+    SPL.tgtF = S.frames
+    if not P2CAM.loop then p2CamFrame(1 / 30) end   -- покадрового цикла нет — как раньше, из такта
   end)
   -- v1.96: вид игрока 2 должен смотреть в нашу камеру. Когда половины экрана
   -- поменяны местами, наш вид стоит в списке игроков первым, и игра, ставя свою

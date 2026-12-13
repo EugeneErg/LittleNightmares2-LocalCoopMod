@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.221"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.222"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3643,8 +3643,55 @@ function enemyVanishTick()
     if not ok then EVAN.list[a] = nil elseif l then e.l = l end
   end
 end
+-- v0.9.222: ШЕСТАЯ ВОЗВРАЩАЕТСЯ ИГРОКУ 2 ПОСЛЕ СОВМЕСТНОГО ТОЛЧКА РЕШЁТКИ В ТРУБЕ. Пользователь: «сначала люк, потом Шестая
+-- оказывается у решётки внутри трубы, Моно должен успеть до неё доползти и вместе толкнуть, и после этого вернуть Шестую
+-- игроку». В игре у решётки — кукла (SkeletalMeshActor ANIM_Six_TeacherVent_PressHatchIdle_8): Моно в TriggerBox_1 →
+-- ролик и кукле ANIM_Six_TeacherVent_PressHatchPush, затем 5 с (байт-код LVL_2_206, 13918–14034). Настоящую Шестую игра
+-- создаёт только в конце погони (CE_SetPOI_Attached(false) → BP_PlaypalSixSpawner_MusicRoom2:SpawnAI, 17330). Здесь: кукла
+-- доиграла толчок — спаунер ставим на место куклы, создаём Шестую (её берёт игрок 2), куклу прячем. Позднее создание
+-- игрой в конце погони — по правилу v7.34 (не создавать вторую / забрать новую)
+VENTSIX_PUPPET = "ANIM_Six_TeacherVent_PressHatchIdle_8"
+VENTSIX_SPAWNER = "BP_PlaypalSixSpawner_MusicRoom2"
+VENTSIX = VENTSIX or {}
+function ventSixTick()
+  if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then return end
+  if S.frames % 3 ~= 2 then return end
+  if VENTSIX.done and S.frames < VENTSIX.done then return end
+  if valid(S.six) and SIXP and SIXP.on then VENTSIX.pushAt = nil; return end   -- Шестая и так у игрока 2
+  local pup = VENTSIX.pup
+  if not valid(pup) then
+    if S.frames < (VENTSIX.scanAt or 0) then return end
+    VENTSIX.scanAt = S.frames + 90; pup = nil
+    pcall(function() for _, a in ipairs(FindAllOf("SkeletalMeshActor") or {}) do if valid(a) and a:GetFName():ToString() == VENTSIX_PUPPET then pup = a end end end)
+    VENTSIX.pup = pup
+    if not valid(pup) then return end
+  end
+  local mc = nil; pcall(function() mc = pup.SkeletalMeshComponent end)
+  if not valid(mc) then return end
+  local anim, playing, vis = "?", nil, nil
+  pcall(function() anim = mc.AnimationData.AnimToPlay:GetFName():ToString() end)
+  pcall(function() playing = mc:IsPlaying() end)
+  pcall(function() vis = mc:IsVisible() end)
+  local sig = anim .. "|" .. tostring(playing) .. "|" .. tostring(vis)
+  if sig ~= VENTSIX.sig then VENTSIX.sig = sig; log("труба: кукла Шестой — анимация %s, играет %s, видна %s", anim, tostring(playing), tostring(vis)) end
+  if not anim:find("PressHatchPush") then VENTSIX.pushAt = nil; return end
+  VENTSIX.pushAt = VENTSIX.pushAt or os.clock()
+  -- толчок доигран: анимация остановилась, или прошло столько, сколько ждёт сам сценарий (5 с)
+  if playing ~= false and os.clock() - VENTSIX.pushAt < 5.0 then return end
+  local sp = nil
+  pcall(function() for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do if valid(a) and a:GetFName():ToString() == VENTSIX_SPAWNER then sp = a end end end)
+  if not valid(sp) then log("труба: спаунера %s нет — Шестую создаст игра в конце погони", VENTSIX_SPAWNER); VENTSIX.done = S.frames + 600; return end
+  local l, r = pup:K2_GetActorLocation(), pup:K2_GetActorRotation()
+  pcall(function() sp:K2_SetActorLocationAndRotation(l, r, false, {}, false) end)
+  pcall(function() sp.WakeUpImmediately = true end)
+  local ok, e = pcall(function() sp:SpawnAI() end)
+  pcall(function() pup:SetActorHiddenInGame(true) end)
+  VENTSIX.done = S.frames + 600
+  log("труба: толчок решётки доигран — Шестая создана на месте куклы (%s), кукла спрятана; игрок 2 возьмёт её", ok and "ok" or tostring(e))
+end
 function curtainTick()
   pcall(enemyVanishTick)
+  pcall(ventSixTick)
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)
   SPT("ct: p2DeathTick"); pcall(p2DeathTick)
   pcall(gapFadeTick)
@@ -18513,7 +18560,10 @@ ZLOG = ZLOG or { hooked = false, n = 0 }
 -- ДАЛЬНИЙ от выхода. Журнал v0.9.219 18:49:39: якорь «вход» (люк) — Шестая, стоя в самом входе после перехода, оказалась
 -- ближе к нему, чем Моно у карниза, стала «игроком», её вход в трубу запустил погоню (след: Kill Моно — BP_DeathVolume2_2,
 -- её включает начало погони) — Моно вошёл и погиб
-SCN_LAST_HERO = { ["LVL_2_206_TeacherVentEvent_C"] = "ANIM_Six_TeacherVent_PressHatchIdle_8" }
+-- v0.9.222: правило «отставшего» выключено (Шестая в трубе теперь появляется только после совместного толчка решётки, а
+-- погоню сценарий ведёт за Моно — как в игре); сценарию трубы «игрок» всегда Моно (SCN_MONO_ONLY)
+SCN_LAST_HERO = {}
+SCN_MONO_ONLY = { ["LVL_2_206_TeacherVentEvent_C"] = true }
 P2_SCN_MONO_NEAR = 600   -- v0.9.214: Моно ближе 6 м к Шестой — её вход в зону сценарию «игроком» не делает
 function zoneLogHook()
   if ZLOG.hooked then return end
@@ -28409,6 +28459,17 @@ function pinTick(force)
     end
   end)
   if not okLH and not SCN_LHERR then SCN_LHERR = true; log("погоня за отставшим: ошибка %s", tostring(eLH)) end
+  pcall(function()
+    if not (SIX_PLAYER and S.coop and valid(S.mono)) then return end
+    for cls in pairs(SCN_MONO_ONLY) do
+      for _, a in ipairs(FindAllOf(cls) or {}) do
+        if valid(a) and not a:GetFName():ToString():find("^Default__") then
+          local k = string.format("%x", addrOf(a)); want[k] = 4
+          PINS.why = PINS.why or {}; PINS.why[k] = "сценарий только за Моно " .. cls
+        end
+      end
+    end
+  end)
   -- v0.9.213: ВЕЩИ НА ДВОИХ — «игрок» для них Моно (флаг 4), пока Шестая у игрока 2. Журнал 17:40:18: люк учительницы
   -- (PP_PullOpenVentCo-op) открыт вдвоём, его код спросил «игрока», чтобы отпустить и отбросить его (ReleaseGrab +
   -- PawnFallBackAnims), — библиотека ответила «ближний» = Шестая (149 см против 151). Моно остался у люка, в зоне

@@ -405,6 +405,9 @@ static int g_monoIdx = -1, g_cloneIdx = -1;
 static unsigned char *g_uoa = 0; static int g_uoaOk = 0;   /* GUObjectArray (moved up: heroOk uses it) */   /* index in GUObjectArray, taken while the hero is alive */
 static void *cActor = 0, *cComp = 0, *cScene = 0;
 static void *cExcl[16]; static int nExcl = 0;
+/* v0.9.236: an AI controller asks "who is the player" (SpawnAction of the hospital hand: GetHeliosPlayerPawn, distance to it
+   ≤ radius ends the spawn loop) — its place is its pawn's place. Player controllers stay excluded (as in the game: Mono) */
+static void *g_ctlCls = 0, *g_pcCls = 0; static int g_ctlPawnOff = -1; static long long st_ctl = 0;
 static int offRoot = -1, offRel = -1, offOwner = -1, offAttach = -1;
 static double g_radius = 3000.0;
 static long long st_calls = 0, st_mono = 0, st_clone = 0, st_keep = 0, st_noloc = 0, st_excl = 0, st_far = 0, st_own = 0, st_noactor = 0;
@@ -614,6 +617,10 @@ static void decide(int fn, unsigned char *stack, void *result)
         caller = rdp(stack, FRAME_OBJECT); spy(fn, R_OFF, cur, caller, 0, -1, -1); return;
     }
     caller = findCaller(stack, &actor);
+    if (actor && g_ctlCls && g_ctlPawnOff > 0 && isA(actor, g_ctlCls) && !(g_pcCls && isA(actor, g_pcCls))) {
+        void *pw = rdp(actor, g_ctlPawnOff);
+        if (pw && readable(pw, 0x30)) { actor = pw; st_ctl++; }
+    }
     if (g_npin && actor) {
         int pf = pinFlags(actor);
         if (pf & 16) { *(void **)result = 0; spy(fn, R_PIN, 0, caller, actor, -1, -1); return; }   /* v0.9.183: player = nobody (a scene thing waits) */
@@ -804,6 +811,7 @@ static void writeWhoOut(const char *msg)
     fprintf(f, "pawntype: hook=%d on=%d boy=%d traps=%d asked=%lld asBoy=%lld\n", g_slotPT != 0, g_ptOn, g_ptBoy, g_nPtSub, st_pt, st_ptKill);
     fprintf(f, "pawnmask: hook=%d asked=%lld asBoy=%lld\n", g_slotMT != 0, st_mt, st_mtKill);
     fprintf(f, "keepsix: hook=%d on=%d destroy=%lld skipped=%lld\n", g_slotDA != 0, g_keepSix, st_da, st_daSkip);
+    fprintf(f, "aictl: cls=%p pc=%p pawnoff=%d mapped=%lld\n", g_ctlCls, g_pcCls, g_ctlPawnOff, st_ctl);
     fclose(f);
 }
 
@@ -870,6 +878,9 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "comp")) cComp = hexp(v);
         else if (!strcmp(k, "scene")) cScene = hexp(v);
         else if (!strcmp(k, "exclclear")) nExcl = 0;
+        else if (!strcmp(k, "ctlcls")) g_ctlCls = hexp(v);
+        else if (!strcmp(k, "pccls")) g_pcCls = hexp(v);
+        else if (!strcmp(k, "ctlpawn")) g_ctlPawnOff = atoi(v);
         else if (!strcmp(k, "duoclear")) { g_nduo = 0; g_duoPos = 0; }
         else if (!strcmp(k, "lsacls")) g_lsaCls = hexp(v);
         else if (!strcmp(k, "lvlenemy")) { void *e = hexp(v); if (e != g_lvlEnemy) g_lvlLast = 0; g_lvlEnemy = e; g_lvlEnemyIdx = e && readable((char *)e + 0xC, 4) ? *(int *)((char *)e + 0xC) : -1; }

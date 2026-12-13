@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.235"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.236"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -968,6 +968,16 @@ function whoInstall()
   for _, c in ipairs({ "/Script/Engine.LevelScriptActor", "/Script/Engine.Controller", "/Script/Engine.PlayerCameraManager", "/Script/Engine.Info", "/Script/Engine.HUD" }) do
     local a = addr(c); if a then req[#req + 1] = "excl=" .. a end
   end
+  -- v0.9.236: контроллер ИИ спрашивает «кто игрок» — место его пешки (рука в больнице: SpawnAction, GetHeliosPlayerPawn
+  -- в пределах радиуса кончает цикл появления; получала Моно в 42 м — падала с потолка и уходила без конца)
+  pcall(function()
+    local off = -1
+    StaticFindObject("/Script/Engine.Controller"):ForEachProperty(function(pr)
+      if pr:GetFName():ToString() == "Pawn" then pcall(function() off = pr:GetOffset_Internal() end) end
+    end)
+    local cc, pc = addr("/Script/Engine.Controller"), addr("/Script/Engine.PlayerController")
+    if cc and pc and off > 0 then req[#req + 1] = "ctlcls=" .. cc; req[#req + 1] = "pccls=" .. pc; req[#req + 1] = "ctlpawn=" .. off end
+  end)
   local out = whoCall(req) or "?"
   if uoa then WHO.uoaAddr = tonumber(uoa, 16) end
   if uoa then local o2 = whoCall({ "uobjarr=" .. uoa }) or ""; WHO.uoaOk = o2:find("проверен") ~= nil; log("кто игрок (библиотека): %s", (o2:match("^[^\n]*") or "?")) end

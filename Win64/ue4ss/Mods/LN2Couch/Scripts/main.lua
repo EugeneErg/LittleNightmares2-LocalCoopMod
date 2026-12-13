@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.201"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.202"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19977,7 +19977,13 @@ function p2pHoistTick()
     elseif not valid(st.o) then
       phEnd(h, st, "место выгружено")
     elseif st.state == "approach" then
-      if not held then phEnd(h, st, "отпустил до стойки") else
+      -- v0.9.202 (пользователь): «отпустил действие до позы — опять застревает». phEnd сразу снимал блок ввода
+      -- (msLock), а переход игры ещё вёл героя: ввод стика ломал переход, он не кончался — ход и прыжок выключены навсегда.
+      -- Теперь при отпускании ждём конца перехода (≤ 3 с), блок держим, позу не ставим — потом конец
+      local transOn = st.qt and heroInTransition(h.p) == true
+      if not held and transOn and S.frames - st.at < 90 then
+        if not st.relSaid then st.relSaid = true; log("подсадка игроками: %s отпустил до стойки — даю переходу игры доиграть", h.who) end
+      elseif not held then phEnd(h, st, st.relSaid and "отпустил до стойки, переход доигран" or "отпустил до стойки") else
         local ml = h.p:K2_GetActorLocation()
         local dx, dy = st.loc.X - ml.X, st.loc.Y - ml.Y
         local dist = math.sqrt(dx * dx + dy * dy)

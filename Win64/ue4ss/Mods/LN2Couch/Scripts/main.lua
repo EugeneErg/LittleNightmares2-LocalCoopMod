@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.191"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.192"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11047,6 +11047,10 @@ function castLockTick()
     if dd > 30 and not CASTLOCK.moved then CASTLOCK.moved = true; log("постановка: БЛОК МОНО НЕ ДЕРЖИТ — сдвинулся на %.0f см", dd) end
   end)
   if CASTWALK then castLock(true) end
+  if CASTLOCK.native then
+    local st = nil; pcall(function() st = valid(CASTLOCK.native) and orlStatus(CASTLOCK.native) or nil end)
+    if st and st < 4 then CASTLOCK.seen = S.frames elseif not CASTLOCK.nativeDone then CASTLOCK.nativeDone = true; log("постановка: приказ сцены у ИИ закончен (статус %s)", tostring(st)) end
+  end
   if (not CASTWALK and S.frames - CASTLOCK.seen > 150) or not valid(S.six) or S.frames - CASTLOCK.at > 2700 then castLock(false) end
 end
 -- v0.9.188 (пользователь): условия сцены — 1) оба героя недалеко от шкафа, 2) Моно под нужным шкафом. «Под шкафом» — в его
@@ -11187,7 +11191,7 @@ function castWalkTick()
       -- v0.9.191: Шестая остаётся у ИИ до конца сцены (как в игре): действие точки и последние сантиметры до неё играет
       -- мозг её ИИ. У игрока 2 с выключенным стиком мозг не делал шагов (журнал 02:49:40–48: 20 см до точки — 7 с, анимация
       -- опоздала к роликe детей). Игроку 2 Шестая вернётся, когда блок снимется (конец сцены)
-      c.st = "play"
+      c.st = "play"; c.arrived = true
       CASTARRIVED = S.frames + 900
       c.reovAt = S.frames + 10
       log("постановка: %s — %s (%.0f см, %s), Шестая остаётся у ИИ — действие точки играет её ИИ", c.name, d <= 120 and "дошла" or "10 с не дошла", d, c.mode or "?")
@@ -17576,6 +17580,16 @@ function orlAdopt(o, src)
   ORL.seen = ORL.seen or {}; ORL.seen[addrOf(o)] = true
   local cls = cname(o)
   if cls ~= "AIScriptedSmartPointOrder" then return end
+  -- v0.9.192: в сцене постановки Шестая у ИИ (блок) — следующий приказ сценария (SixGetsTaken) исполняет её ИИ сам, как в
+  -- игре: дойти и сыграть действие в такт ролику. Эстафета его держала 10 с и вела сама (журнал 02:55:32–45: Шестая осталась
+  -- у первой точки, её забрали не там)
+  if CASTLOCK and SIXP and SIXP.castHold and not SIXP.on then
+    CASTLOCK.native = o; CASTLOCK.seen = S.frames
+    local nm2 = "?"; pcall(function() nm2 = o.mSmartPoint:GetOuter():GetFName():ToString() end)
+    if CASTWALK then pcall(castWalkEnd, "следующий приказ сцены — его исполняет ИИ") end
+    log("постановка: приказ %s исполняет ИИ Шестой (как в игре), мод не вмешивается", nm2)
+    return
+  end
   local spc = nil; pcall(function() spc = o.mSmartPoint end)
   if not valid(spc) then log("эстафета приказа: приказ без точки (%s) — делает ИИ", src); return end
   local nm = "?"; pcall(function() nm = spc:GetOuter():GetFName():ToString() end)
@@ -27986,7 +28000,7 @@ function pinTick(force)
         -- v0.9.182: «игрок» — Моно, только когда Шестая дошла до своего места в постановке (CASTARRIVED)
         -- v0.9.183: до этого предмет в уровне с несыгранной сценой Шестой — «игрока нет» (флаг 16): шкаф не сработает,
         -- пока она не на месте (журнал 01:50: оба в углу — «дальний» тоже рядом, шкаф закрылся раньше её приказа)
-        local scene = CASTARRIVED and S.frames < CASTARRIVED and CASTWALK ~= nil   -- v0.9.189: только в идущей постановке (журнал 02:42:47: после перезапуска с точки старый CASTARRIVED отдал шкаф Моно, Шестая в 25 м)
+        local scene = (CASTWALK ~= nil and CASTWALK.arrived == true) or (CASTLOCK ~= nil and CASTLOCK.native ~= nil)   -- v0.9.192: «на месте» — у этой постановки (журнал 02:56:15: после возврата к точке старый CASTARRIVED + новая постановка в сборе — шкаф упал, Шестая в 25 м)   -- v0.9.189: только в идущей постановке (журнал 02:42:47: после перезапуска с точки старый CASTARRIVED отдал шкаф Моно, Шестая в 25 м)
         local waitScene = (not scene) and castSceneLevel(o)
         if waitScene then far = 16 end
         if not scene and not waitScene then pcall(function()

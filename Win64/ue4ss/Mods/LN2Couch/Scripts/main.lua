@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.246"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.247"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4615,6 +4615,21 @@ function splitShow(on)
 end
 -- где Шестая на экране Моно (0..1), nil — не удалось посчитать
 local VIS_LIB2 = nil
+-- v0.9.247: где герой (любой) на экране игрока 1
+function heroOnScreen(hero)
+  local ok, r = pcall(function()
+    if not valid(VIS_LIB2) then VIS_LIB2 = StaticFindObject("/Script/UMG.Default__WidgetLayoutLibrary") end
+    local vs = VIS_LIB2:GetViewportSize(S.pc1)
+    local W, H = vs.X, vs.Y
+    if SPL.on then if SPL.layout == 0 then H = H / 2 else W = W / 2 end end
+    local l = hero:K2_GetActorLocation()
+    local out = {}
+    local on = S.pc1:ProjectWorldLocationToScreen({ X = l.X, Y = l.Y, Z = l.Z }, out, true)
+    if not on or not out.X then return { front = false } end
+    return { front = true, x = out.X / W, y = out.Y / H }
+  end)
+  return ok and r or nil
+end
 local function sixOnScreen()
   local ok, r = pcall(function()
     if not valid(VIS_LIB2) then VIS_LIB2 = StaticFindObject("/Script/UMG.Default__WidgetLayoutLibrary") end
@@ -5194,12 +5209,19 @@ function splitTick()
     if inside and S.frames % 5 == 0 then SPL.losHidden = (sixVisible() == false) end
     if inside and SPL.losHidden then inside = false end
     if p == nil then spLog("proj", "экран: положение Шестой на экране не считается — делю по расстоянию"); inside = d < 900 end
+    -- v0.9.247: РАВЕНСТВО — и Моно может уйти из кадра. Пользователь: «убежал Моно — Шестая посреди экрана, Моно не видно».
+    -- Точка интереса Шестой (вес 1.0) держит камеру и у неё; правило «делим, когда Шестая вне кадра» Моно не проверяло
+    local monoOut = false
+    if inside and valid(S.mono) then
+      local pm = heroOnScreen(S.mono)
+      if pm and not (pm.front and pm.x > 0.04 and pm.x < 0.96 and pm.y > 0.04 and pm.y < 0.96) then inside = false; monoOut = true end
+    end
     -- рядом стоят — не делим, даже если камера смотрит в сторону (ролик)
     if d < 300 and dz < 150 then inside = true end
     if inside then SPL.outFor = 0 else SPL.outFor = SPL.outFor + 1 end
     if SPL.outFor >= 5 then
       SPL.outFor = 0
-      log("экран: Шестая вне кадра (%s, до неё %.0f см) — делю", p and p.front and string.format("%.2f, %.2f", p.x, p.y) or "за камерой", d)
+      log("экран: %s вне кадра (%s, до неё %.0f см) — делю", monoOut and "Моно" or "Шестая", p and p.front and string.format("%.2f, %.2f", p.x, p.y) or "за камерой", d)
       splitShow(true)
     end
   end
@@ -7107,10 +7129,10 @@ end
 local CAM = { orig = nil }
 -- настройки (можно менять): радиусы в сантиметрах игры, вес 0..1
 -- v0.9.243: вес 1.0 (было 0.5). Пользователь: «на общем экране точка интереса Шестой не равнозначна Моно, а слабее — нужно 1»
--- v0.9.246: ОТКАТ на 0.5. Пользователь: «убежал Моно — Шестая посреди экрана, Моно не видно». Значит, камера сдвигается от Моно к точке
--- на долю веса: 1.0 — вся на Шестой, 0.5 — ровно посередине (равенство). Если снова «Шестая слабее» — дело не в весе (радиусы,
--- другие точки интереса после неё, зум), мерить фокус камеры
-local POI_INNER, POI_OUTER, POI_WEIGHT = 1500, 4000, 0.5
+-- v0.9.246 откатывал на 0.5 («убежал Моно — Шестая посреди экрана, Моно не видно») — вывод «1.0 = камера вся на Шестой» неверен:
+-- пользователь — «в других местах работало верно». Причина была в разделении экрана (v0.9.247: делим, когда из кадра ушёл
+-- ЛЮБОЙ герой, а не только Шестая). Вес снова 1.0
+local POI_INNER, POI_OUTER, POI_WEIGHT = 1500, 4000, 1.0
 local function sixPOI()
   local sixA = nil; pcall(function() sixA = S.six:GetAddress() end)
   for _, c in ipairs(FindAllOf("PointOfInterestComponent") or {}) do

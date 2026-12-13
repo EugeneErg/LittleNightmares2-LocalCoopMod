@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.204"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.205"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4568,6 +4568,41 @@ function monoCamTrace()
     log("камера Моно (%s): угол %.1f, до Моно %.0f см (вбок %.0f, вверх %.0f), наклон %.1f, вид %s", st, cm:GetFOVAngle(), math.sqrt(dx*dx+dy*dy+dz*dz), math.sqrt(dx*dx+dy*dy), dz, cr.Pitch, vt)
   end)
 end
+-- v0.9.205: покадровый подход героя к месту подсадки (см. p2pHoistTick, st.walk)
+PHF = PHF or { last = nil }
+PH_WALK_SPEED = 200   -- см/с, как шаг
+function phFrame(dtFixed)
+  if not (PH and PH.h) then return end
+  local dt = dtFixed
+  if not dt then
+    local now = nil; pcall(function() now = UEHelpers.GetGameplayStatics():GetRealTimeSeconds(S.mono) end)
+    if type(now) ~= "number" then return end
+    dt = PHF.last and (now - PHF.last) or 0
+    PHF.last = now
+    if dt <= 0 then return end
+    if dt > 0.1 then dt = 0.1 end
+  end
+  for k, st in pairs(PH.h) do
+    if st.walk and st.state == "approach" and st.loc then
+      local p = (k == "mono") and S.mono or S.six
+      if valid(p) then
+        local ml = p:K2_GetActorLocation()
+        local dx, dy = st.loc.X - ml.X, st.loc.Y - ml.Y
+        local dist = math.sqrt(dx * dx + dy * dy)
+        if dist > 8 then
+          local ux, uy = dx / dist, dy / dist
+          pcall(function() p:AddMovementInput({ X = ux, Y = uy, Z = 0 }, 1.0, true) end)   -- анимация ходьбы
+          local stp = math.min(dist, PH_WALK_SPEED * dt)
+          local yaw = math.deg(math.atan(uy, ux))
+          local ay = yaw; pcall(function() ay = p:K2_GetActorRotation().Yaw end)
+          local dY = (yaw - ay + 540) % 360 - 180
+          local ny = ay + math.max(-720 * dt, math.min(720 * dt, dY))   -- разворот по ходу, до 720°/с
+          pcall(function() p:K2_SetActorLocationAndRotation({ X = ml.X + ux * stp, Y = ml.Y + uy * stp, Z = ml.Z }, { Pitch = 0, Yaw = ny, Roll = 0 }, true, {}, false) end)
+        end
+      end
+    end
+  end
+end
 -- v0.9.201: покадровый сдвиг камеры игрока 2 (см. splitTick)
 P2CAM = P2CAM or { loop = false, last = nil }
 function p2CamFrame(dtFixed)
@@ -4602,7 +4637,10 @@ function p2CamFrame(dtFixed)
 end
 if LoopInGameThreadWithDelay and not P2CAM.loop then
   P2CAM.loop = true
-  LoopInGameThreadWithDelay(1, function() local ok, e = pcall(p2CamFrame); if not ok and not P2CAM.err then P2CAM.err = true; log("камера игрока 2 (покадрово): ошибка %s", tostring(e)) end end)
+  LoopInGameThreadWithDelay(1, function()
+    local ok, e = pcall(p2CamFrame); if not ok and not P2CAM.err then P2CAM.err = true; log("камера игрока 2 (покадрово): ошибка %s", tostring(e)) end
+    local ok2, e2 = pcall(phFrame); if not ok2 and not P2CAM.phErr then P2CAM.phErr = true; log("подсадка (покадрово): ошибка %s", tostring(e2)) end
+  end)
 end
 function splitTick()
   if S.coop then pcall(monoCamTrace) end
@@ -20017,12 +20055,11 @@ function p2pHoistTick()
         else
           going = dist > 12 and n < 60
         end
-        if going and not st.qt then
-          local ux, uy = dx / dist, dy / dist
-          local stp = math.min(dist, 9)
-          -- v0.9.204: лицом по ходу (не боком/спиной), со столкновениями (sweep)
-          pcall(function() h.p:K2_SetActorLocationAndRotation({ X = ml.X + ux * stp, Y = ml.Y + uy * stp, Z = ml.Z }, { Pitch = 0, Yaw = math.deg(math.atan(uy, ux)), Roll = 0 }, true, {}, false) end)
-        end
+        -- v0.9.205: шаги к месту — в покадровом цикле (phFrame): ввод движения пешке (анимация ходьбы, как у стойки Моно
+        -- v1.50) и плавный довод по времени кадра. v0.9.204 двигал по 9 см в такте мода (у пользователя ~10 тактов/с) —
+        -- «не идут, а дребезжат»
+        st.walk = going and not st.qt or nil
+        if not P2CAM.loop and st.walk then phFrame(1 / 30) end
         if going then
           -- ждём
         else

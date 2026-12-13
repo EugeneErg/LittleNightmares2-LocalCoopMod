@@ -1315,7 +1315,10 @@ function sixRestoreTick()
   local grounded = false; pcall(function() grounded = m.CharacterMovement.MovementMode == 1 end)
   if not grounded then SIXREST.since = nil; return end
   SIXREST.since = SIXREST.since or S.frames
-  if S.frames - SIXREST.since < 60 then return end   -- ~6 с: сначала даём игре создать её самой
+  -- ~6 с даём игре создать её самой; у точки игры спаунера Шестой нет (preSpawnPlace видел) — ждать нечего (v0.9.235:
+  -- без Шестой Моно не встаёт в поддержку — у игры стойка только при напарнице)
+  local waitF = (SIXREST.noSpawner and SIXREST.noSpawner == POS.loadAt) and 0 or 60
+  if S.frames - SIXREST.since < waitF then return end
   local p, hash = nil, nil; pcall(function() p, hash = posLookup() end)
   if not (p and p.c) then SIXREST.mono = addrOf(m); return end
   local c = p.c
@@ -1349,8 +1352,15 @@ function sixRestoreTick()
   end)
   local ok, e = pcall(function() return best:SpawnAI() end)
   local _, s7 = findHeroes()
+  -- v0.9.235: SpawnAI ставит героя в mStartingPoint спаунера, а не в его точку (журнал 21:52:14: Шестая в прихожей (-9491,-1526),
+  -- место — у руки), а K2_TeleportTo потом молча отказал. Только что созданную — на её место (место появления, не перенос героя)
+  local at = "?"
+  if valid(s7) then pcall(function()
+    s7:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z + 5 }, { Pitch = 0, Yaw = c.yaw or 0, Roll = 0 }, false, {}, true)
+    local l = s7:K2_GetActorLocation(); at = string.format("(%.0f, %.0f, %.0f), до места %.0f см", l.X, l.Y, l.Z, math.sqrt((l.X - c.x)^2 + (l.Y - c.y)^2))
+  end) end
   log("Шестая из записи: точка %s — у игры Шестой нет, а в записи она была: спаунер %s (был в %.0f м) на её место, SpawnAI %s — Шестая %s",
-    tostring(hash):sub(1, 8), best:GetFName():ToString(), math.sqrt(bd) / 100, ok and "ok" or tostring(e), valid(s7) and "есть" or "нет")
+    tostring(hash):sub(1, 8), best:GetFName():ToString(), math.sqrt(bd) / 100, ok and "ok" or tostring(e), valid(s7) and ("есть " .. at) or "нет")
 end
 function sixSpawnTry()
   if EARLY_P2 then local ep = nil; pcall(function() ep = earlyPawn() end); if valid(ep) then log("точка Шестой: у игрока 2 герой от игры — ИИ-Шестую не создаю"); return end end
@@ -3054,6 +3064,7 @@ function preSpawnPlace(start)
         end
       end
     end)
+    if sn == "-" then SIXREST = SIXREST or {}; SIXREST.noSpawner = POS.loadAt end   -- v0.9.235: у точки нет спаунера Шестой
     lv = preSpawnLevels({ X = p.c.x, Y = p.c.y, Z = p.c.z })
     POSST.movedHash = hash; POSST.movedAt = S.frames
   end
@@ -28994,6 +29005,16 @@ function posEarlyTick()
           done = true
           local c = posSixSpot(POSE.sixWant.p)
           local ok2 = pcall(function() o:K2_TeleportTo({ X = c.x, Y = c.y, Z = c.z }, { Pitch = 0, Yaw = c.yaw, Roll = 0 }) end)
+          -- v0.9.235: TeleportTo может молча отказать (журнал 21:52:14: «на месте», а она в 44 м) — проверить и поставить без проверки места
+          pcall(function()
+            local l = o:K2_GetActorLocation()
+            if math.sqrt((l.X - c.x)^2 + (l.Y - c.y)^2) > 150 then
+              o:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z + 5 }, { Pitch = 0, Yaw = c.yaw or 0, Roll = 0 }, false, {}, true)
+              local l2 = o:K2_GetActorLocation()
+              ok2 = math.sqrt((l2.X - c.x)^2 + (l2.Y - c.y)^2) <= 150
+              log("позиции: Шестая — K2_TeleportTo не перенёс (была в %.0f см), поставил напрямую: %s", math.sqrt((l.X - c.x)^2 + (l.Y - c.y)^2), ok2 and "ok" or "НЕ вышло")
+            end
+          end)
           heroGuardAgain("six")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
           log("позиции: Шестая на месте, как только появилась (кадр %d) %s", age, ok2 and "" or "— НЕ переставлена")
         else done = true end

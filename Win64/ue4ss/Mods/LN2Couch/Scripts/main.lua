@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.230"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.231"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3750,8 +3750,38 @@ function ventSixTick()
   VENTSIX.done = S.frames + 600
   log("труба: толчок решётки доигран — Шестая создана на месте куклы (%s; %s), кукла спрятана; игрок 2 возьмёт её", ok and "ok" or tostring(e), where)
 end
+-- v0.9.231: ЛИФТ НЕ ЕДЕТ. PP_ElevatorSimple (байт-код): Моно в Box_PlayerEnter → PlayerInElevator; если PlaypalNeeded и Шестой
+-- нет — ИИ-Шестой AISmartPointOrder к SmartPoint_Component; лифт трогается (Event_StartUsingPiece → StartPieceAction) только
+-- по событию умной точки (SmartPointProgressDelegate), когда ИИ её использует. У Шестой игрока 2 эстафета засчитывает
+-- приказ (статус 4) без использования точки — события нет, лифт стоит (журнал 20:46:28–32). Теперь: оба в лифте
+-- (PlayerInElevator и PlaypalInElevator — их ставит сам лифт), он не тронулся 1 с — зовём его же Event_StartUsingPiece
+ELEV = ELEV or {}
+function elevatorTick()
+  if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.six)) then ELEV.wait = nil; return end
+  if S.frames % 5 ~= 3 then return end
+  for _, e in ipairs(FindAllOf("PP_ElevatorSimple_C") or {}) do
+    pcall(function()
+      if not valid(e) or e:GetFName():ToString():find("^Default__") then return end
+      local pin, ppin, need = false, false, false
+      pcall(function() pin = e.PlayerInElevator == true end)
+      pcall(function() ppin = e.PlaypalInElevator == true end)
+      pcall(function() need = e.PlaypalNeeded == true end)
+      local k = addrOf(e)
+      if not (need and pin and ppin) then ELEV[k] = nil; return end
+      local used = false; pcall(function() used = e:IsThisPieceBeingUsed() == true end)
+      local act = false; pcall(function() act = e:IsThisPieceActiveBP() == true end)
+      if used then ELEV[k] = nil; return end
+      ELEV[k] = ELEV[k] or S.frames
+      if S.frames - ELEV[k] < 10 or ELEV[k] < 0 then return end
+      local ok, er = pcall(function() e:Event_StartUsingPiece() end)
+      ELEV[k] = -1
+      log("лифт %s: оба героя внутри, умную точку Шестая игрока 2 не «использует» — запускаю сам (Event_StartUsingPiece): %s (активен %s)", e:GetFName():ToString(), ok and "ok" or tostring(er), tostring(act))
+    end)
+  end
+end
 function curtainTick()
   pcall(enemyVanishTick)
+  pcall(elevatorTick)
   pcall(ventSixTick)
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)
   SPT("ct: p2DeathTick"); pcall(p2DeathTick)

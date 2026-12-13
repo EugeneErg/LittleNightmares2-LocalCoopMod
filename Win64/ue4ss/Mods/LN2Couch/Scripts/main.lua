@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.229"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.230"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -27202,6 +27202,20 @@ function abiHook()
   if ABI.hooked then return end
   ABI.hooked = true
   local function onApply(fnName, ctx, pData, pCaller)
+    -- v0.9.230: и запреты на МОНО — чей (ключ записи → вызвавший): снятие, ушедшее Шестой, снимем у Моно
+    pcall(function()
+      if not (SIX_PLAYER and valid(S.mono)) then return end
+      local fc = ctx:get()
+      if not (valid(fc) and addrOf(fc:GetOwner()) == addrOf(S.mono)) then return end
+      local caller = pCaller:get()
+      local b = fc:GetAddress()
+      local q = peekRun({ { b + 0x630, 8 }, { b + 0x638, 4 } })
+      local heap = PK_u64(q[1], 0); local n = PK_i32(q[2], 0)
+      if n < 1 then return end
+      local arr = (heap ~= 0) and heap or (b + 0x3F0)
+      local key = PK_u64(peekRun({ { arr + (n - 1) * 0x90 + 0x88, 8 } })[1], 0)
+      ABI.ownM = ABI.ownM or {}; ABI.ownM[key] = { c = caller:GetAddress(), n = caller:GetFName():ToString() }
+    end)
     pcall(function()
       if not (SIX_PLAYER and valid(S.six)) then return end
       local fc = ctx:get()
@@ -27302,6 +27316,31 @@ function abiHook()
             end)
             ABI.own[key] = nil
             log("умения Шестой: %s снял запрет у Моно (у него такого нет) — снимаю его запрет у Шестой: %s", o.n, res)
+          end
+        end
+      end
+      -- v0.9.230: И НАОБОРОТ. Пользователь: «после того как Шестая побывала в ТВ, Моно медленно ходит». Мост slow1: у Моно 2
+      -- записи запретов (AbilityOverride_WalkSlow BP_TVEvents_Hallway — «головная боль»), у Шестой 0: наложили Моно, снятие
+      -- ушло Шестой («кто игрок» сменился за сцену). Снятие мимо Шестой — записи того же вызвавшего снимаем у Моно
+      if miss and addrOf(fc:GetOwner()) == addrOf(S.six) and ABI.ownM then
+        local fm = S.mono.mFlowControlComponent
+        local b = fm:GetAddress()
+        local q = peekRun({ { b + 0x630, 8 }, { b + 0x638, 4 } })
+        local heap = PK_u64(q[1], 0); local n = PK_i32(q[2], 0)
+        local arr = (heap ~= 0) and heap or (b + 0x3F0)
+        for i = n - 1, 0, -1 do
+          local key = PK_u64(peekRun({ { arr + i * 0x90 + 0x88, 8 } })[1], 0)
+          local o = ABI.ownM[key]
+          if o and o.c == caller:GetAddress() then
+            local res = "?"
+            pcall(function()
+              if not ABI.fn then ABI.fn = package.loadlib(NATIVE_DLL, "ln2_abirm") end
+              local f = io.open(DIR .. "native/abi_req.txt", "w"); f:write(string.format("%X %X %X\n", b, key, caller:GetAddress())); f:close()
+              ABI.fn()
+              local of = io.open(DIR .. "native/abi_out.txt", "r"); res = (of:read("*l") or "?"); of:close()
+            end)
+            ABI.ownM[key] = nil
+            log("умения Моно: %s снял запрет у Шестой (у неё такого нет) — снимаю его запрет у Моно: %s", o.n, res)
           end
         end
       end

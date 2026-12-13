@@ -708,6 +708,27 @@ static void thunkPT(void *ctx, unsigned char *stack, void *result)
     if (actor && actor != g_clone && ptKillCls(actor)) { *(unsigned char *)result = (unsigned char)g_ptBoy; st_ptKill++; }
 }
 
+/* v0.9.207: ControlledPawn.MatchesPawnTypeMask (exe impl 0x116DE30) reads the type byte straight from pawn+0x508 → +0xC0,
+   bypassing GetPawnType — the bully's MeleeAttackComponent "Check For Pawn In Trigger" uses it, so its swing passed through
+   Six. For the same caller list (ptkill) the type byte is swapped to g_ptBoy only for the duration of the call */
+static NativeFn g_prevMT = 0; static void **g_slotMT = 0;
+static long long st_mt = 0, st_mtKill = 0;
+static void thunkMT(void *ctx, unsigned char *stack, void *result)
+{
+    unsigned char *pp = 0; unsigned char old = 0; int sw = 0;
+    if (g_ptOn && g_clone && ctx == g_clone) {
+        st_mt++;
+        void *actor = 0;
+        void *obj = findCaller(stack, &actor);   /* obj — the asking object itself (a component: MeleeAttackComponent_C) */
+        if (actor != g_clone && ((obj && ptKillCls(obj)) || (actor && ptKillCls(actor)))) {
+            pp = (unsigned char *)rdp(ctx, 0x508);
+            if (pp && readable(pp + 0xC0, 1)) { old = pp[0xC0]; pp[0xC0] = (unsigned char)g_ptBoy; sw = 1; st_mtKill++; }
+        }
+    }
+    g_prevMT(ctx, stack, result);
+    if (sw) pp[0xC0] = old;
+}
+
 static void *hexp(const char *s) { return (void *)(uintptr_t)_strtoui64(s, 0, 16); }
 
 /* ---- is the object alive: by the engine's own list of objects (GUObjectArray), not by memory —
@@ -764,6 +785,7 @@ static void writeWhoOut(const char *msg)
     fprintf(f, "calls=%lld mono=%lld clone=%lld keep=%lld own=%lld excl=%lld far=%lld noactor=%lld noloc=%lld viaframe=%lld last=%p lastClone=%p\n",
         st_calls, st_mono, st_clone, st_keep, st_own, st_excl, st_far, st_noactor, st_noloc, st_viaFrame, st_lastCaller, st_lastCloneCaller);
     fprintf(f, "pawntype: hook=%d on=%d boy=%d traps=%d asked=%lld asBoy=%lld\n", g_slotPT != 0, g_ptOn, g_ptBoy, g_nPtSub, st_pt, st_ptKill);
+    fprintf(f, "pawnmask: hook=%d asked=%lld asBoy=%lld\n", g_slotMT != 0, st_mt, st_mtKill);
     fclose(f);
 }
 
@@ -805,6 +827,7 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "installgc")) { char m2[64]; hookFunc(v, &g_slotGC, &g_prevGC, (void *)thunkGC, m2, sizeof m2); }
         else if (!strcmp(k, "installpp")) { char m2[64]; hookFunc(v, &g_slotPP, &g_prevPP, (void *)thunkPP, m2, sizeof m2); }
         else if (!strcmp(k, "installpt")) { char m2[64]; hookFunc(v, &g_slotPT, &g_prevPT, (void *)thunkPT, m2, sizeof m2); }
+        else if (!strcmp(k, "installmt")) { char m2[64]; hookFunc(v, &g_slotMT, &g_prevMT, (void *)thunkMT, m2, sizeof m2); }
         else if (!strcmp(k, "pton")) g_ptOn = atoi(v);
         else if (!strcmp(k, "ptboy")) g_ptBoy = atoi(v);
         else if (!strcmp(k, "ptclear")) { g_nPtSub = 0; g_nptc = 0; }

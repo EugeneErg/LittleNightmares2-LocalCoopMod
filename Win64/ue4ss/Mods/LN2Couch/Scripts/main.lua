@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.236"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.237"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -25765,6 +25765,25 @@ function sixPlayerTakeCore(c, six)
   -- вошла в зоны у выхода из комнаты подвала за 1 с до конца шага ComeOut; дверь открылась, только когда их прошёл Моно).
   -- Через 3 такта после взятия игра заново видит, в каких зонах стоит Шестая: события перекрытия у неё выкл/вкл
   SIXP.ovResync = S.frames + 3
+  pcall(p2RootMotionSet)
+end
+-- v0.9.237: КОРНЕВОЕ ДВИЖЕНИЕ КАК У МОНО. Пользователь: «Шестая не может дубинкой попасть по руке, отворачивается; Моно попадает».
+-- Замер 13.12 (поворот по тактам): за каждый удар Шестую стоя поворачивает на ~80° по часовой (76 → −4, 88 → 4), Моно — ни на
+-- градус. Мост: у Моно AnimInstance.RootMotionMode 0 (корневое движение анимаций телу не идёт — им ведает Helios), у Шестой 2
+-- (RootMotionFromEverything — для ИИ): поворот, зашитый в анимацию удара, вращает её всю. Шестой игрока 2 — режим Моно; ИИ — свой
+function p2RootMotionSet()
+  local six = S.six; if not valid(six) then return end
+  local mesh, inst, mi = nil, nil, nil
+  pcall(function() mesh = six.Mesh end); if not valid(mesh) then return end
+  pcall(function() inst = mesh:GetAnimInstance() end); if not valid(inst) then return end
+  local want = 0
+  pcall(function() local mm = S.mono.Mesh; if valid(mm) then mi = mm:GetAnimInstance() end end)
+  if valid(mi) then pcall(function() want = mi.RootMotionMode end) end
+  local cur = nil; pcall(function() cur = inst.RootMotionMode end)
+  if cur == want then return end
+  SIXP.rmm = { six = addrOf(six), v = cur }
+  pcall(function() inst.RootMotionMode = want end)
+  log("Шестая — второй игрок: корневое движение анимаций как у Моно (%s → %s)", tostring(cur), tostring(want))
 end
 function sixPlayerRelease(why)
   -- v0.9.28: ворот, закрытый для ИИ после кручения, — снова открыть, если Шестая уходит ИИ не ради ворота (сюжет, выкл)
@@ -25788,6 +25807,8 @@ function sixPlayerRelease(why)
       pcall(function() if SIXP.ucry ~= nil then six.bUseControllerRotationYaw = SIXP.ucry end end)
       for f, v in pairs(SIXP.loco or {}) do pcall(function() cm[f] = v end) end
       if valid(inst) and valid(SIXP.set) then pcall(function() inst.mDefaultAnimationSet = SIXP.set end) end
+      if valid(inst) and SIXP.rmm and SIXP.rmm.six == addrOf(six) then pcall(function() inst.RootMotionMode = SIXP.rmm.v end) end   -- v0.9.237
+      SIXP.rmm = nil
       -- v0.9.12: ВВОД ДВИЖЕНИЯ ИГРОКА 2 — СБРОСИТЬ. Подсказка пользователя + журнал 22:10:53: игрок держал стик, нажал
       -- «схватить» (Шестая ушла ИИ), отпустил стик, отпустил «схватить» — она пошла сама. Тело контроллера игрока 2
       -- (mBodyAnimator) сохраняет последний ввод: пока она у ИИ, контроллер её не ведёт, и «стик отпущен» до тела не

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.195"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.196"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19836,10 +19836,24 @@ function phFindPoint(p, other)
   end
   return best, bd, bl, bdir, bk
 end
+-- v0.9.196: снять зависший переход игры у героя: короткий переход «на месте» с выходом по времени. Опыт trx2 (14:31):
+-- у застрявшей Шестой (переход шёл, ход и прыжок не работали) такой переход — и она ожила
+function heroReleaseTransition(p, why)
+  if heroInTransition(p) ~= true then return false end
+  local ok, e = pcall(function()
+    local l = p:K2_GetActorLocation(); local fw = p:GetActorForwardVector()
+    p.mFlowControlComponent:QueueTransition({ mUseAtlasTransition = true, mTransitionMask = 0, mTranslationSpeed = 210, mRotationSpeed = 360, mTransitionTimeOut = 0.5, mTransitionDuration = 0 },
+      { X = l.X, Y = l.Y, Z = l.Z }, { X = fw.X, Y = fw.Y, Z = 0 }, nil)
+  end)
+  log("переход игры у %s не кончился (%s) — снимаю коротким переходом на месте: %s", cname(p), why, ok and "ok" or tostring(e))
+  return ok
+end
 function phEnd(h, st, why)
   if st.mws then local v = st.mws; st.mws = nil; pcall(function() h.p.CharacterMovement.MaxWalkSpeed = v end) end
   if st.over then msStop(h.p); st.over = false end
   msLock(h.pc, false)
+  local inProg = false; pcall(function() inProg = valid(st.o) and st.o:IsInteractionInProgress() end)
+  if not inProg then pcall(heroReleaseTransition, h.p, "подсадка: " .. tostring(why)) end
   if st.o and valid(st.o) and st.activated then
     local inP = false; pcall(function() inP = st.o:IsInteractionInProgress() end)
     if not inP then pcall(function() st.o:ActivateInteraction(false) end) end
@@ -19918,6 +19932,11 @@ function p2pHoistTick()
           -- v0.9.58: позу — только когда переход игры кончился (стоит: скорость < 5). Журнал 21:20:15–17: поза встала, пока
           -- переход ещё вёл и разворачивал её (взгляд 0 вместо −90) — «сломалась анимация стойки и застряла»
           going = n < 90 and not ((dist <= 15 and spd < 5 and n > 5) or (n > 15 and spd < 5 and dist < 40))
+          -- v0.9.196: «стоит» ещё не значит «переход кончился»: он мог ещё разворачивать героя на месте. Поза и удержание
+          -- взгляда поверх идущего перехода ломали его — переход не кончался никогда, а пока он идёт, у героя выключены ход
+          -- и прыжок (журнал 14:22:24: «взгляд 0, нужен 180 — держу», дрожь, потом Шестая не слушала стик; мост trx1:
+          -- переход идёт). Ждём конца перехода (до 3 с)
+          if not going and n < 90 and heroInTransition(h.p) == true then going = true end
         else
           going = dist > 12 and n < 60
         end
@@ -19986,6 +20005,7 @@ function p2pHoistTick()
       elseif not held then phEnd(h, st, "отпустил стойку")
       else
         local ay = nil; pcall(function() ay = h.p:K2_GetActorRotation().Yaw end)
+        if heroInTransition(h.p) == true then ay = nil end   -- v0.9.196: идёт переход игры — не крутим поверх него
         if st.yaw and ay then
           local dY = (ay - st.yaw + 540) % 360 - 180
           if math.abs(dY) > 3 then

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.213"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.214"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18488,6 +18488,7 @@ function zoneReplayAI()
 end
 -- v7.39 (разбор «дверь открылась только для Моно»): кто из героев вошёл/вышел из зоны сценария и с каким фильтром
 ZLOG = ZLOG or { hooked = false, n = 0 }
+P2_SCN_MONO_NEAR = 600   -- v0.9.214: Моно ближе 6 м к Шестой — её вход в зону сценарию «игроком» не делает
 function zoneLogHook()
   if ZLOG.hooked then return end
   ZLOG.hooked = true
@@ -18558,6 +18559,22 @@ function zoneLogHook()
           -- v0.9.173: зона-постановка (PFE_CAST) — сценарий за Шестую не привязываем: «игрок» там Моно
           local castZ = false; pcall(function() castZ = pfeCast(vol) end)
           if castZ then return end
+          -- v0.9.214: МОНО РЯДОМ — «ИГРОК» СЦЕНАРИЮ НЕ ШЕСТАЯ. Журнал 17:55 (кооператив) против 18:01 (одиночная): люк учительницы.
+          -- Шестая игрока 2 вошла в SmartVolume5 (LVL_2_206_TeacherVentEvent) — привязка сделала её «игроком» для всего сценария
+          -- уровня на 9 с; в вентиляции TriggerBox_1 проверяет OtherActor == GetHeliosPlayerPawn (байт-код, вход 15909) — Шестая
+          -- совпала, голова учительницы выехала, пока Моно ещё у входа (1,5 м), и схватила его. В одиночной игре это срабатывает
+          -- от Моно, когда он уже залез. Привязка v7.40 нужна, когда Моно далеко (сцена иначе действует на далёкого Моно); рядом
+          -- (как ИИ-Шестая в игре) «игрок» остаётся Моно — сцена ждёт его
+          local monoNear = false
+          pcall(function() local a, b = S.six:K2_GetActorLocation(), S.mono:K2_GetActorLocation(); monoNear = math.sqrt((a.X - b.X)^2 + (a.Y - b.Y)^2 + (a.Z - b.Z)^2) < P2_SCN_MONO_NEAR end)
+          if monoNear then
+            if fn == "OnBeginOverlap" and SCN.pin[la] then SCN.pin[la] = nil; PINS.sig = "#"; pcall(pinTick, true) end
+            if fn == "OnBeginOverlap" and not (SCN.nearSaid and SCN.nearSaid[la] and S.frames - SCN.nearSaid[la] < 300) then
+              SCN.nearSaid = SCN.nearSaid or {}; SCN.nearSaid[la] = S.frames
+              log("сценарий %s: Шестая вошла в %s, Моно рядом — «игрок» для сценария остаётся Моно", cname(lsa), zn)
+            end
+            return
+          end
           if fn == "OnBeginOverlap" or (SCN.pin[la] and S.frames < SCN.pin[la]) then
             SCN.pin[la] = S.frames + 90
             PINS.sig = "#"; pcall(pinTick, true)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.219"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.220"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18506,7 +18506,11 @@ function zoneReplayAI()
 end
 -- v7.39 (разбор «дверь открылась только для Моно»): кто из героев вошёл/вышел из зоны сценария и с каким фильтром
 ZLOG = ZLOG or { hooked = false, n = 0 }
-SCN_LAST_HERO = { ["LVL_2_206_TeacherVentEvent_C"] = "PP_PullOpenVentCo-op_2" }   -- v0.9.217: сценарий → якорь входа (погоня за отставшим)
+-- v0.9.217: сценарий → якорь (погоня за отставшим). v0.9.220: якорь — ВЫХОД трубы (кукла Шестой у крышки в конце), «игрок» —
+-- ДАЛЬНИЙ от выхода. Журнал v0.9.219 18:49:39: якорь «вход» (люк) — Шестая, стоя в самом входе после перехода, оказалась
+-- ближе к нему, чем Моно у карниза, стала «игроком», её вход в трубу запустил погоню (след: Kill Моно — BP_DeathVolume2_2,
+-- её включает начало погони) — Моно вошёл и погиб
+SCN_LAST_HERO = { ["LVL_2_206_TeacherVentEvent_C"] = "ANIM_Six_TeacherVent_PressHatchIdle_8" }
 P2_SCN_MONO_NEAR = 600   -- v0.9.214: Моно ближе 6 м к Шестой — её вход в зону сценарию «игроком» не делает
 function zoneLogHook()
   if ZLOG.hooked then return end
@@ -28387,14 +28391,14 @@ function pinTick(force)
         if not (an and valid(an)) and S.frames >= (SCN_LH[anchorName .. "#t"] or 0) then
           SCN_LH[anchorName .. "#t"] = S.frames + 150
           an = nil
-          pcall(function() for _, a in ipairs(FindAllOf("PuzzlePieceActor") or {}) do if valid(a) and a:GetFName():ToString() == anchorName then an = a end end end)
+          pcall(function() for _, a in ipairs(FindAllOf("SkeletalMeshActor") or {}) do if valid(a) and a:GetFName():ToString() == anchorName then an = a end end end)
           SCN_LH[anchorName] = an
         end
         if valid(an) then
           local l = an:K2_GetActorLocation()
           local function d(h) local q = h:K2_GetActorLocation(); return math.sqrt((q.X - l.X)^2 + (q.Y - l.Y)^2 + (q.Z - l.Z)^2) end
           local k = string.format("%x", addrOf(lsa))
-          local sixLast = d(S.six) < d(S.mono)
+          local sixLast = d(S.six) > d(S.mono)   -- отставший — дальний от выхода
           want[k] = sixLast and 1 or 4
           PINS.why = PINS.why or {}; PINS.why[k] = (sixLast and "погоня за отставшим: Шестая " or "погоня за отставшим: Моно ") .. cls
         elseif not (SCN_LH[cls .. "#said"]) then SCN_LH[cls .. "#said"] = true; log("погоня за отставшим: у %s нет якоря %s", cls, anchorName) end

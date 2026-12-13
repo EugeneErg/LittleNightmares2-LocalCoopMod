@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.228"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.229"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -20525,7 +20525,18 @@ function p2pHoistTick()
         pcall(function() local pp = (PH.h.mono == st) and S.six or S.mono; mx = tostring(pp.CharacterMovement.MovementMode) end)
         log("подсадка игроками: через 1 с — в процессе %s, режим помогающего %s, второго %s", tostring(inP), mi, mx)
       end
-      if S.frames - st.at > 360 or (not inP and S.frames - st.at > minF) then
+      -- v0.9.229: «ПОСЛЕ ПОДСАДКИ МОНО ХРОМАЕТ». Журнал 19:57:11–29: запуск модом — игра «в процессе» не ставит, мод ждал 180
+      -- тактов (~18 с), всё это время у помогающего (Моно) держались замок ввода (msLock) и изменённая скорость ходьбы
+      -- (st.mws) — Моно на ходу без конца начинал шаг заново (Notify_WalkStartStarted каждые ~0,6 с). Конец — как только оба
+      -- героя снова на земле (режим 1) не меньше 0,5 с и прошло больше 1 с
+      if st.manual and not inP and S.frames - st.at > 30 then
+        local mh, mo = -1, -1
+        pcall(function() mh = h.p.CharacterMovement.MovementMode end)
+        pcall(function() local pp = (PH.h.mono == st) and S.six or S.mono; mo = pp.CharacterMovement.MovementMode end)
+        if mh == 1 and mo == 1 then st.groundN = (st.groundN or 0) + 1 else st.groundN = 0 end
+        if (st.groundN or 0) >= 5 then phEnd(h, st, "оба героя снова на земле"); st.ended = true end
+      end
+      if not st.ended and (S.frames - st.at > 360 or (not inP and S.frames - st.at > minF)) then
         -- v0.9.59: ход места висит дольше 12 с — завершаем его по-игровому (TerminateInteraction), иначе герои остаются в
         -- состоянии взаимодействия (после такого Моно «хромал»)
         if inP then local okX = pcall(function() st.o:TerminateInteraction(true) end); log("подсадка игроками: ход места висит 12 с — завершил (TerminateInteraction): %s", okX and "ok" or "ошибка") end

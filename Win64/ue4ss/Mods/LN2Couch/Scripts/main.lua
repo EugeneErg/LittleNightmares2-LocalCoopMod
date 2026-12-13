@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.212"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.213"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -28306,6 +28306,24 @@ function pinTick(force)
         end) end
         add(o, far, far == 16 and "постановка: сцена ждёт Шестую на месте (игрока нет)" or (far == 1 and "постановка: ждёт Шестую (игрок — дальний герой)" or "постановка: игрок — Моно"))
       end
+    end
+  end)
+  -- v0.9.213: ВЕЩИ НА ДВОИХ — «игрок» для них Моно (флаг 4), пока Шестая у игрока 2. Журнал 17:40:18: люк учительницы
+  -- (PP_PullOpenVentCo-op) открыт вдвоём, его код спросил «игрока», чтобы отпустить и отбросить его (ReleaseGrab +
+  -- PawnFallBackAnims), — библиотека ответила «ближний» = Шестая (149 см против 151). Моно остался у люка, в зоне
+  -- смерти, которую сценарий включает сразу (BP_DeathVolume12_2) — учительница съела его через 3 с. В игре роль у такой
+  -- вещи — по тому, кто держит: игрок — Моно, напарник — Шестая (признак «напарник» у неё здесь и так, p2TraitTick)
+  pcall(function()
+    if not (SIX_PLAYER and SIXP and SIXP.on and P2TRAIT and P2TRAIT.list) then return end
+    for _, o in ipairs(P2TRAIT.list) do
+      pcall(function()
+        if not valid(o) then return end
+        local k = string.format("%x", addrOf(o))
+        if want[k] then return end
+        local l = o:K2_GetActorLocation(); local near = false
+        for _, h in ipairs({ S.mono, S.six }) do pcall(function() local q = h:K2_GetActorLocation(); if math.sqrt((q.X - l.X)^2 + (q.Y - l.Y)^2 + (q.Z - l.Z)^2) < 1500 then near = true end end) end
+        if near then add(o, 4, "вещь на двоих: игрок — Моно") end
+      end)
     end
   end)
   local keys = {}; for k in pairs(want) do keys[#keys + 1] = k end; table.sort(keys)

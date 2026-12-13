@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.202"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.203"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -10789,6 +10789,8 @@ function p2OrderPost(short, args)
     local pw = nil; pcall(function() pw = args[1]:get() end)
     if valid(pw) and valid(S.six) and addrOf(pw) == addrOf(S.six) then
       log("приказы Шестой: %s (сценарий) — у Шестой %s, эстафета %s", short, SIXP and SIXP.on and "игрок 2" or "ИИ", ORL and ORL.cur and (tostring(ORL.cur.name) .. " этап " .. tostring(ORL.cur.stage)) or "-")
+      -- v0.9.203: сценарий отменил приказы — эстафета, идущая сейчас, помнит это (у точки приказ заново не выдаст)
+      if ORL and ORL.cur then ORL.cur.scriptStop = S.frames end
     end
     return
   end
@@ -17828,6 +17830,14 @@ function orlHandToAi(r, why)
   if r.kind == "move" then
     if orlOAlive(r) then pcall(orlNative, string.format("status %X 4", r.oa)) end
     orlEnd(r, "%s: «иди в место» засчитан (статус %s), Шестая у игрока 2", why, tostring(orlOAlive(r) and orlStatus(r.o) or "-"))
+    return
+  end
+  -- v0.9.203: сценарий сам отменил этот приказ (StopAllAIOrders, статус 5) и нового не дал — у точки Шестую ИИ не
+  -- отдаём и приказ не возобновляем. Журнал 15:17:40–43 (школа, Trigger_Six_GoWatchBully → SmartPointActor_4): Шестая
+  -- вышла из зоны, сценарий отменил «пойди посмотри», а мод у точки выдал приказ заново — ИИ остался без приказа
+  -- (SolveNextPuzzle) и побежал по своим делам
+  if r.scriptStop and orlOAlive(r) and orlStatus(r.o) == 5 then
+    orlEnd(r, "%s: сценарий отменил приказ (StopAllAIOrders) — не возобновляю, Шестая у игрока 2", why)
     return
   end
   if r.despawn and orlDespawnInPlace(r, why) then return end

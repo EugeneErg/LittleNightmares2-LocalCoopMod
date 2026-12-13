@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.194"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.195"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11113,13 +11113,13 @@ end
 -- (OrdersAILoadout: ProcessScriptedOrdersPattern…) в нём выключены (mActive=false, идущий снят) — как умные зоны (v0.9.170).
 -- v0.9.193 ставил приказу статус 0, но мозг его уже исполнял (OK 3->0) — Шестая подошла к Моно и застыла в Custom State
 -- (журнал 03:28:51). Сбор закончен / постановка кончилась — вернуть
-P2ORD = P2ORD or { saved = {} }
+CASTP2ORD = CASTP2ORD or { saved = {} }   -- v0.9.195: не P2ORD — это имя уже занято (v0.9.163), .saved было nil, функция падала молча
 function castHoldP2Orders(on)
   if not on then
     local n = 0
-    for _, e in pairs(P2ORD.saved) do if valid(e.o) then pcall(function() e.o.mActive = e.v end); n = n + 1 end end
+    for _, e in pairs(CASTP2ORD.saved) do if valid(e.o) then pcall(function() e.o.mActive = e.v end); n = n + 1 end end
     if n > 0 then log("постановка: приказы сценария в мозгу контроллера игрока 2 снова включены (%d)", n) end
-    P2ORD.saved = {}
+    CASTP2ORD.saved = {}
     return
   end
   local ba = p2Brain(); if not ba then return end
@@ -11127,12 +11127,12 @@ function castHoldP2Orders(on)
   for _, q in ipairs(FindAllOf("AIBaseReactivePattern") or {}) do
     pcall(function()
       local a = addrOf(q)
-      if P2ORD.saved[a] then return end
+      if CASTP2ORD.saved[a] then return end
       local o1 = q:GetOuter()
       if not valid(o1) or not cname(o1):find("Order") then return end
       local o2 = o1:GetOuter()
       if not (valid(o2) and addrOf(o2) == ba) then return end
-      P2ORD.saved[a] = { o = q, v = q.mActive }
+      CASTP2ORD.saved[a] = { o = q, v = q.mActive }
       q.mActive = false
       if q:GetStatus() == RS then q:Terminate(false) end
       names[#names + 1] = cname(q)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.234"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.235"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2642,6 +2642,7 @@ function streamKeepTick(fromHook)
 end
 -- v6.44: ссылки на объекты уровня — забыть при смене уровня (IsValid по освобождённой памяти роняет UE4SS)
 function forgetLevelRefs(why)
+  if NOSIXP then NOSIXP.pc = nil end   -- v0.9.235: место Шестой из записи — для каждой загрузки своё
   -- v0.9.24: СПИСКИ ОБЪЕКТОВ УРОВНЯ, собранные FindAllOf и хранимые 30–900 тактов, — тоже забыть. Фатал 23:38:59
   -- (UE4SS.dll+0x223AAD, steps.txt: последний шаг «ct2: streamKeepTick»): hvwCloneNeeds брал зоны подгрузки из HVW.need.vols,
   -- собранных ещё в прежнем мире (держатся 600 тактов), и звал у удалённой зоны GetActorBounds (вывод — структура FVector)
@@ -2973,8 +2974,14 @@ function preSpawnPlace(start)
   -- v6.77: точка игры далеко от записанного места Моно (> 15 м) — значит, точку создал не Моно (клон зашёл в зону
   -- контрольной точки: сохранение «чердак», а Моно в сарае). Переносить такую точку нельзя: её «сон/пробуждение»
   -- через ~6 с перезапускает появление (журналы v6.71–v6.76). Моно — где ставит игра; Шестая — на своё место
-  local farM = false
-  pcall(function() local l = start:K2_GetActorLocation(); farM = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2) > 1500 end)
+  local farM, bySix = false, false
+  pcall(function()
+    local l = start:K2_GetActorLocation()
+    farM = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2) > 1500
+    -- v0.9.235: точку поставила Шестая игрока 2 (у точки игры записана она) — запись настоящая, Моно — на своё место
+    if farM and p.c and math.sqrt((l.X - p.c.x)^2 + (l.Y - p.c.y)^2 + (l.Z - p.c.z)^2) <= 1500 then farM, bySix = false, true end
+  end)
+  if bySix then log("появление: точку %s поставила Шестая игрока 2 (Моно был далеко) — точку возрождения переношу на записанное место Моно", start:GetFName():ToString()) end
   if farM then log("появление: точка %s далеко от записанного места Моно — её создал не Моно; Моно где ставит игра", start:GetFName():ToString())
   else pcall(function() dm = move(start, p.m, "Моно") end) end
   -- v6.71: части у места Моно — тоже заранее (точка игры может быть далеко: чердак, а Моно записан в сарае)
@@ -16732,9 +16739,9 @@ end
 NOSIXP = NOSIXP or {}
 function noSixOwnTick()
   if S.frames % 15 ~= 11 then return end
-  if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then NOSIXP.since = nil; return end
+  if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then NOSIXP.since = nil; NOSIXP.pc = nil; return end
   local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
-  if valid(six) or (SIXP and SIXP.on) then NOSIXP.since = nil; NOSIXP.shown = nil; return end
+  if valid(six) or (SIXP and SIXP.on) then NOSIXP.since = nil; NOSIXP.shown = nil; NOSIXP.pc = nil; return end
   local mono = nil; pcall(function() mono = UEHelpers.GetGameplayStatics():GetPlayerController(UEHelpers.GetWorld(), 0).Pawn end)
   local grounded = false; pcall(function() grounded = valid(mono) and mono.CharacterMovement.MovementMode == 1 end)
   if not grounded then return end
@@ -16742,16 +16749,31 @@ function noSixOwnTick()
   if S.frames - NOSIXP.since < 90 then return end
   local ep = nil; pcall(function() ep = earlyPawn() end)
   if not valid(ep) or NOSIXP.shown == addrOf(ep) then return end
+  -- v0.9.235: после загрузки — на записанное место Шестой (у точки игры нет спаунера Шестой: рука в больнице), когда там есть пол;
+  -- пол не появился за 10 с — у Моно, как раньше
+  if NOSIXP.pc == nil then
+    NOSIXP.pc = false
+    if POS and POS.armed then pcall(function() local p = posLookup(); if p and p.c then NOSIXP.pc = p.c end end) end
+  end
+  local where = "у Моно"
+  if NOSIXP.pc then
+    local c = NOSIXP.pc
+    local fz = nil; pcall(function() fz = floorZAt(c.x, c.y, c.z, { mono, ep }) end)
+    if fz then
+      local ok = pcall(function() ep:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z + 10 }, { Pitch = 0, Yaw = c.yaw or 0, Roll = 0 }, false, {}, true) end)
+      if ok then where = "на записанном месте Шестой" end
+    elseif S.frames - NOSIXP.since < 190 then return end
+  end
   NOSIXP.shown = addrOf(ep)
-  pcall(function()
+  if where == "у Моно" then pcall(function()
     local ml = mono:K2_GetActorLocation(); local fw = mono:GetActorForwardVector()
     ep:K2_SetActorLocation({ X = ml.X - fw.X * 80, Y = ml.Y - fw.Y * 80, Z = ml.Z + 10 }, false, {}, true)
-  end)
+  end) end
   pcall(function() ep:SetActorEnableCollision(true); ep:SetActorHiddenInGame(false) end)
   pcall(function() ep.CharacterMovement:SetComponentTickEnabled(true); ep.CharacterMovement:SetMovementMode(1, 0) end)
   pcall(function() local c = ep.Controller; if valid(c) then c:SetActorTickEnabled(true) end end)
   if EP then EP.hidPawn = nil end
-  log("Шестая — второй игрок: Шестой на уровне нет (точка без неё) — игрок 2 играет своим героем в облике Шестой у Моно, пока игра её не создаст")
+  log("Шестая — второй игрок: Шестой на уровне нет (точка без неё) — игрок 2 играет своим героем в облике Шестой (%s), пока игра её не создаст", where)
 end
 -- v8.26: КОНТРОЛЬНЫЕ ТОЧКИ ОТ ШЕСТОЙ-ИГРОКА. Архив: 05.12 12:21–12:49 точки в комнатах DLC ставил герой игрока 2 (Моно на
 -- чердаке ниже) — тогда это был клон (класс Моно). Перестали: v6.77 (05.12 вечер, «точки только от Моно» — против
@@ -28538,7 +28560,9 @@ function posLookup()
         local o = POSST and POSST.orig and POSST.orig[full]
         local l = o and o.loc or st:K2_GetActorLocation()
         local d = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2)
-        if d > 1500 then far, sn, sd = true, st:GetFName():ToString(), d end
+        -- v0.9.235: точку ставит и Шестая игрока 2 (v8.26) — тогда у точки игры записана она, а Моно может быть далеко
+        local dc = p.c and math.sqrt((l.X - p.c.x)^2 + (l.Y - p.c.y)^2 + (l.Z - p.c.z)^2) or 1e9
+        if d > 1500 and dc > 1500 then far, sn, sd = true, st:GetFName():ToString(), d end
       end
     end
   end)

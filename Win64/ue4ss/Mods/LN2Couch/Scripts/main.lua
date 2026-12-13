@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.227"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.228"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3054,6 +3054,7 @@ function spawnAdoptTick()
   PRESP.hold = nil
   log("появление: новая Шестая %s — теперь она у игрока 2 (была в %.0f см от прежней%s)", np:GetFName():ToString(), d, d > 150 and ", поставил на место прежней" or "")
 end
+SIX_REPLACE_SPAWNERS = { "CoatSwitch" }   -- v0.9.228: спаунеры, которые заменяют Шестую (переодевание) — не мешать
 function preSpawnHook()
   if PRESP.hooked then return end
   PRESP.hooked = true
@@ -3084,6 +3085,14 @@ function preSpawnHook()
       -- v7.34: у спаунера своё свойство mIgnoreIfCharacterExists («не создавать, если герой уже есть»). Шестая у игрока 2
       -- жива — включаем его на время вызова: игра сама не убирает её и не создаёт новую. Если сценарий уровня слушает
       -- «создана» (mOnSpawned), создание оставляем (иначе сюжет не узнает), а новую Шестую забираем (spawnAdoptTick)
+      -- v0.9.228: СПАУНЕРЫ-ЗАМЕНЫ (переодевание). Журнал 19:45:41–50: BP_CoatSwitch_Spawner создаёт Шестую в плаще, ролик
+      -- SEQ_230_RainCoatStorage_SixFindCoat удаляет прежнюю (K2_DestroyActor) — правило v7.34 «слушателей нет — не создавать»
+      -- не дало создать новую, прежнюю ролик удалил — Шестой не стало («пришлось перезапускаться с точки»). Такие спаунеры —
+      -- как в игре: новую создаём, прежнюю удалит сценарий, мод возьмёт новую
+      local spn = sp:GetFName():ToString()
+      for _, pat in ipairs(SIX_REPLACE_SPAWNERS) do
+        if spn:find(pat, 1, true) then log("появление: спаунер %s меняет Шестую (переодевание) — как в игре, новую возьмёт игрок 2", spn); return end
+      end
       if COOP_NO_TELEPORT and SIX_PLAYER and SIXP and SIXP.on and valid(S.six) then
         local l = S.six:K2_GetActorLocation(); local rr = S.six:K2_GetActorRotation()
         PRESP.hold = { old = S.six, oldA = addrOf(S.six), sp = sp, loc = { X = l.X, Y = l.Y, Z = l.Z }, yaw = rr.Yaw, at = S.frames }

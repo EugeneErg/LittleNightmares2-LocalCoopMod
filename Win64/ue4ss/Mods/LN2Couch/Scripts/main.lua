@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.196"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.198"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19848,12 +19848,12 @@ function heroReleaseTransition(p, why)
   log("переход игры у %s не кончился (%s) — снимаю коротким переходом на месте: %s", cname(p), why, ok and "ok" or tostring(e))
   return ok
 end
+PH_START_DIST = 45
 function phEnd(h, st, why)
   if st.mws then local v = st.mws; st.mws = nil; pcall(function() h.p.CharacterMovement.MaxWalkSpeed = v end) end
   if st.over then msStop(h.p); st.over = false end
   msLock(h.pc, false)
-  local inProg = false; pcall(function() inProg = valid(st.o) and st.o:IsInteractionInProgress() end)
-  if not inProg then pcall(heroReleaseTransition, h.p, "подсадка: " .. tostring(why)) end
+  -- v0.9.197: короткий переход «снять зависший» не снимает — встаёт в хвост очереди (мост trx6/trx7: Моно не сдвинулся)
   if st.o and valid(st.o) and st.activated then
     local inP = false; pcall(function() inP = st.o:IsInteractionInProgress() end)
     if not inP then pcall(function() st.o:ActivateInteraction(false) end) end
@@ -19875,13 +19875,23 @@ function p2pHoistTick()
     if st.state == "cool" then
       if not held then PH.h[h.k] = { state = nil } end
     elseif st.state == nil then
-      if not held then st.t = nil
+      if not held then st.t = nil; st.farSaid = nil
       elseif not (HT and (HT.state or HT.sh)) and not (ost and ost.state and ost.state ~= "cool") and not phBusy(h.p) then
         st.t = (st.t or 0) + 1
         if st.t >= 8 then   -- v0.9.55: 0,27 с (было 0,4 — «долго держу кнопку»)
           st.t = nil
           local o, d, L, D, kind = phFindPoint(h.p, ost)
-          if o then
+          -- v0.9.198 (пользователь): «иду к точке действием — не перестаю, когда не держу; и всё ещё спиной могу встать».
+          -- Переход игры, начавшись, не отменяется (функции отмены нет) и копит очередь (v0.9.197). Поэтому к месту герой идёт
+          -- САМ, под управлением игрока; стойка — только когда он уже у места (≤ PH_START_DIST): короткий доводящий шаг модом
+          -- и разворот модом, без перехода игры. Дальше — кнопку держит, но ждём, пока подойдёт (не «cool»)
+          if o and d > PH_START_DIST then
+            if not st.farSaid then st.farSaid = true; log("подсадка игроками: %s — место %s в %.0f см: подойди ближе (≤%d)", h.who, o:GetFName():ToString(), d, PH_START_DIST) end
+            o = "far"
+          end
+          if o == "far" then
+            -- ждём следующих тактов
+          elseif o then
             st.o, st.loc, st.dir, st.state, st.at, st.kind = o, L, D, "approach", S.frames, kind
             msLock(h.pc, true)
             -- v0.9.55: подход ПЕРЕХОДОМ ИГРЫ (FlowControlComponent.QueueTransition с данными места TransitionStart — так игра
@@ -19891,7 +19901,14 @@ function p2pHoistTick()
             -- v0.9.57: у мест ловли TransitionStart — рывок за 0,1 с (mTransitionDuration 0.1, без «атласа»: так игра
             -- подтягивает ловимого) — ловец «телепортировался» (журнал 21:14:56: 42 см за 0,1 с). На время вызова делаем
             -- его как у подсадки (mUseAtlasTransition = true, длительность 0 — идёт ногами), потом возвращаем
+            -- v0.9.197: переход игры — только если герой не у самого места и у него нет перехода в работе. Мост trx8 (14:40):
+            -- у застрявшего Моно в очереди переходов (менеджер +0x30 массив, +0x38 число) 17 штук, первый висит; повисает,
+            -- когда переход дан герою, уже стоящему у места (журнал 14:36:45/48: 14 и 10 см) — дальше каждая попытка
+            -- только копила очередь. Близко или переход уже идёт — подход модом (короткие шаги), без перехода
+            local useQT = false   -- v0.9.198: переход игры не используем (не отменяется, копит очередь)
+            if not useQT then log("подсадка игроками: %s у места (%.0f см) или переход ещё идёт — без перехода игры", h.who, d) end
             local okQ, eQ = pcall(function()
+              if not useQT then error("без перехода") end
               local ml = h.p:K2_GetActorLocation()
               local ts = o.TransitionStart
               local d0, a0, m0 = nil, nil, nil
@@ -19909,7 +19926,7 @@ function p2pHoistTick()
               if not okC then error(eC) end
             end)
             st.qt = okQ
-            if not okQ then log("подсадка игроками: переход игры к месту не вышел (%s) — подход модом", tostring(eQ)) end
+            if not okQ and useQT then log("подсадка игроками: переход игры к месту не вышел (%s) — подход модом", tostring(eQ)) end
             log("подсадка игроками: %s идёт в стойку (%s) к %s (%.0f см)", h.who, kind == "catch" and "ловля" or "подсадка", o:GetFName():ToString(), d)
           else
             st.state = "cool"   -- рядом места нет: обычный хват, до отпускания не ищем

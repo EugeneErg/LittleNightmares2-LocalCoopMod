@@ -993,8 +993,8 @@ KEEP_SIX_SECONDS = 8
 KEEP_SIX_ZONES = { { "LVL_3_260_Prosthetics_HandIntro", "PawnTriggerVolume10_2" } }
 KEEPSIX = KEEPSIX or { on = false, untilT = 0 }
 function whoTick()
-  if KEEPSIX.on and (os.clock() > KEEPSIX.untilT or not (SIXP and SIXP.on)) then
-    KEEPSIX.on = false; pcall(whoCall, { "keepsix=0" })
+  if KEEPSIX.on and (os.clock() > KEEPSIX.untilT or not ((SIXP and SIXP.on) or KEEPSIX.spawn)) then
+    KEEPSIX.on = false; KEEPSIX.spawn = nil; pcall(whoCall, { "keepsix=0" })
     local st = ""; pcall(function() st = ((whoCall({ "stats=1" }) or ""):match("keepsix:[^\n]+")) or "" end)
     log("сценарий: удаление Шестой снова как в игре (%s)", st)
   end
@@ -1355,6 +1355,13 @@ function sixRestoreTick()
   -- v0.9.235: SpawnAI ставит героя в mStartingPoint спаунера, а не в его точку (журнал 21:52:14: Шестая в прихожей (-9491,-1526),
   -- место — у руки), а K2_TeleportTo потом молча отказал. Только что созданную — на её место (место появления, не перенос героя)
   local at = "?"
+  -- v0.9.235: ФАТАЛ 21:59:25 (UE4SS+0x3E635E, чтение -1) сразу после постановки: место Шестой у руки — в PawnTriggerVolume10_2,
+  -- вход в неё → сценарий удаляет напарницу (v0.9.233), а защита там только у Шестой игрока 2 (SIXP.on). Новая ещё у ИИ —
+  -- её удаление ln2couch.dll пропускает так же (keepsix по её адресу), пока кооператив её не возьмёт (до 10 с)
+  if valid(s7) then pcall(function()
+    whoCall({ string.format("clone=%x", addrOf(s7)), "keepsix=1" })
+    KEEPSIX.on, KEEPSIX.spawn, KEEPSIX.untilT = true, true, os.clock() + 10
+  end) end
   if valid(s7) then pcall(function()
     s7:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z + 5 }, { Pitch = 0, Yaw = c.yaw or 0, Roll = 0 }, false, {}, true)
     local l = s7:K2_GetActorLocation(); at = string.format("(%.0f, %.0f, %.0f), до места %.0f см", l.X, l.Y, l.Z, math.sqrt((l.X - c.x)^2 + (l.Y - c.y)^2))

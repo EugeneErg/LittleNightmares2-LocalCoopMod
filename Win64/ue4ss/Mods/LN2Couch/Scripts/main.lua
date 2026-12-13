@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.222"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.223"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3674,10 +3674,12 @@ function ventSixTick()
   pcall(function() vis = mc:IsVisible() end)
   local sig = anim .. "|" .. tostring(playing) .. "|" .. tostring(vis)
   if sig ~= VENTSIX.sig then VENTSIX.sig = sig; log("труба: кукла Шестой — анимация %s, играет %s, видна %s", anim, tostring(playing), tostring(vis)) end
-  if not anim:find("PressHatchPush") then VENTSIX.pushAt = nil; return end
-  VENTSIX.pushAt = VENTSIX.pushAt or os.clock()
-  -- толчок доигран: анимация остановилась, или прошло столько, сколько ждёт сам сценарий (5 с)
-  if playing ~= false and os.clock() - VENTSIX.pushAt < 5.0 then return end
+  -- v0.9.223: толчок доигран = кукла была видна и сценарий её спрятал. Журнал v0.9.222 19:04:27–37: PlayAnimation(Push) не
+  -- меняет AnimationData.AnimToPlay (всё время «PressHatchIdle»), а видимость — да: показана в 27.48 (Шестая ушла в люк),
+  -- спрятана в 37.18 — это и есть «Шестая исчезает после внутренней решётки»; игра создала Шестую лишь в 44.95
+  local wasVis = VENTSIX.vis
+  VENTSIX.vis = vis
+  if not (wasVis == true and vis == false) then return end
   local sp = nil
   pcall(function() for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do if valid(a) and a:GetFName():ToString() == VENTSIX_SPAWNER then sp = a end end end)
   if not valid(sp) then log("труба: спаунера %s нет — Шестую создаст игра в конце погони", VENTSIX_SPAWNER); VENTSIX.done = S.frames + 600; return end

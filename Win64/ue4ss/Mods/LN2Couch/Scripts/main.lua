@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.244"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.245"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16986,9 +16986,15 @@ function sixSleepWakeTick(six)
   log("пробуждение: игрок 2 будит Шестую (%s) — событие PlayerStartWakeUp у %s: %s", stn, sp:GetFName():ToString(), ok and "ok" or tostring(e))
 end
 -- v0.9.68: от Kill/RespawnPlayer до пересоздания героев (Моно сменился) или 15 с кооператив не включается (см. ниже)
+-- v0.9.245: новый Моно — по ИМЕНИ объекта (номер в имени у каждого нового свой). Журнал 14.12 01:38:51–39:06: игра пересоздала
+-- Моно в 01:38:53 по ТОМУ ЖЕ адресу (память переиспользуется) — мод ждал все 15 с, Шестая всё это время у ИИ
 function rstpBlocks(m)
   if not (RSTP and valid(m)) then return false end
-  if RSTP.mono and addrOf(m) ~= RSTP.mono then RSTP = nil; return false end
+  local nm = nil; pcall(function() nm = m:GetFName():ToString() end)
+  if (RSTP.mono and addrOf(m) ~= RSTP.mono) or (RSTP.monoName and nm and nm ~= RSTP.monoName) then
+    log("кооператив: игра пересоздала героев (%s) — жду дальше не нужно (%.1f с)", tostring(nm), os.clock() - RSTP.t)
+    RSTP = nil; return false
+  end
   if os.clock() - RSTP.t > 15 then RSTP = nil; return false end
   if not RSTP.said then RSTP.said = true; log("кооператив: идёт перезапуск — жду, пока игра пересоздаст героев") end
   return true
@@ -17179,7 +17185,7 @@ function deathHooksInit()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
       pcall(p2SpecSet, true, "возрождение")   -- v0.9.242
       pcall(sixWakeArm, "перезапуск с точки")
-      pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, t = os.clock() } end)
+      pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, t = os.clock() } end)
       pcall(gapFadeArm)
       pcall(function()
         local recentKill = S.killAt and S.frames - S.killAt < 900
@@ -17210,7 +17216,7 @@ function deathHooksInit()
         S.killAt = S.frames
         pcall(p2SpecSet, true, "смерть героя")   -- v0.9.242: игра пересоздаст героев
         pcall(sixWakeArm, "смерть героя")
-        pcall(function() if S.coop then RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, t = os.clock() } end end)
+        pcall(function() if S.coop then RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, t = os.clock() } end end)
         -- v8.13: герой второго игрока (Шестая) равен Моно: её смерть — тот же путь
         local p2hero = SIXP and SIXP.on and valid(S.six) and addrOf(p) == addrOf(S.six)
         if ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero) and S.coop then S.deathTDAt = S.frames + 45 end

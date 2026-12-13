@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.208"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.209"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3041,6 +3041,12 @@ function preSpawnHook()
   local ok2, e2 = pcall(RegisterHook, "/Script/Helios.AISpawner:SpawnAI", function(ctx)
     pcall(function()
       local sp = ctx:get()
+      -- v0.9.209 (разбор «учительница испарилась»): и спаунеры врагов — кто и когда создаёт ИИ
+      if valid(sp) and not cname(sp):find("PlaypalSixSpawner") then
+        local prev = "-"; pcall(function() local pr = sp.mPawnReference; if valid(pr) then prev = pr:GetFName():ToString() end end)
+        local dp = "?"; pcall(function() dp = tostring(sp.mDespawnPreviousCharacters) end)
+        log("враги (разбор): спаунер %s (%s) создаёт ИИ; прежний %s, убрать прежнего %s", sp:GetFName():ToString(), cname(sp), prev, dp)
+      end
       if not (valid(sp) and cname(sp):find("PlaypalSixSpawner")) then return end
       PRESP.spawnAI = (PRESP.spawnAI or 0) + 1
       -- v0.9.96: для «сцены для двоих» — кто Моно в миг создания (при возврате к точке спаунер срабатывает раньше, чем мод видит нового Моно)
@@ -3531,7 +3537,59 @@ function gapFadeTick()
     GAPF.black = true
   end
 end
+-- v0.9.209 (разбор): ИСЧЕЗНОВЕНИЕ ВРАГОВ. Пользователь 13.12: «учительница сидела, играла и просто испарилась» (и при
+-- захвате Шестой). Мост tch1: BP_TeacherPawn_C и его контроллера в игре нет вовсе. Кто удаляет — не видно: записываем
+-- миг пропажи врага (последнее место, герои), DespawnAI спаунеров и DestroyActor у пешек врагов
+EVAN = EVAN or { list = {}, hooked = false }
+function enemyVanishTick()
+  if not EVAN.hooked then
+    EVAN.hooked = true
+    local r = {}
+    for _, fn in ipairs({ "/Script/Helios.AISpawner:DespawnAI", "/Script/Engine.Actor:K2_DestroyActor" }) do
+      local ok, e = pcall(RegisterHook, fn, function(ctx)
+        pcall(function()
+          local o = ctx:get(); if not valid(o) then return end
+          local c = cname(o)
+          if fn:find("K2_DestroyActor") and not (c:find("Pawn") or c:find("AIController")) then return end
+          local where = "?"; pcall(function() local v = o:K2_GetActorLocation(); where = string.format("(%.0f,%.0f,%.0f)", v.X, v.Y, v.Z) end)
+          log("враги (разбор): %s у %s (%s) в %s", fn:match(":(.*)$"), o:GetFName():ToString(), c, where)
+        end)
+      end)
+      r[#r + 1] = fn:match(":(.*)$") .. (ok and " есть" or (" нет: " .. tostring(e):sub(1, 60)))
+    end
+    log("враги (разбор исчезновения): перехваты — %s", table.concat(r, ", "))
+  end
+  if S.frames % 15 == 7 then
+    pcall(function()
+      for _, c in ipairs(FindAllOf("AIController") or {}) do
+        pcall(function()
+          if not valid(c) then return end
+          local cn = cname(c); if cn:find("Playpal") or cn:find("PlayerPawn") then return end
+          local p = c.Pawn; if not valid(p) then return end
+          local a = addrOf(p)
+          if a and not EVAN.list[a] then EVAN.list[a] = { p = p, name = p:GetFName():ToString(), cls = cname(p), ctl = cn } end
+        end)
+      end
+    end)
+  end
+  for a, e in pairs(EVAN.list) do
+    local ok = valid(e.p)
+    local l = nil
+    if ok then pcall(function() local v = e.p:K2_GetActorLocation(); l = { X = v.X, Y = v.Y, Z = v.Z } end) end
+    local hid = false; if ok then pcall(function() hid = e.p.bHidden == true end) end
+    local jump = l and e.l and (math.abs(l.X) + math.abs(l.Y) + math.abs(l.Z) < 1) and (math.abs(e.l.X) + math.abs(e.l.Y) > 1)
+    if not ok or hid ~= (e.hid or false) or jump then
+      local function dist(h) local d = "?"; pcall(function() local v = h:K2_GetActorLocation(); local q = e.l or l; d = string.format("%.0f", math.sqrt((v.X - q.X) ^ 2 + (v.Y - q.Y) ^ 2 + (v.Z - q.Z) ^ 2)) end); return d end
+      log("враги (разбор): %s (%s, %s) — %s; последнее место %s; до Моно %s, до Шестой %s см",
+        e.name, e.cls, e.ctl, not ok and "ПРОПАЛ (объекта нет)" or (jump and "перенесён в 0,0,0" or (hid and "спрятан" or "снова виден")),
+        e.l and string.format("(%.0f,%.0f,%.0f)", e.l.X, e.l.Y, e.l.Z) or "?", dist(S.mono), dist(S.six))
+      e.hid = hid
+    end
+    if not ok then EVAN.list[a] = nil elseif l then e.l = l end
+  end
+end
 function curtainTick()
+  pcall(enemyVanishTick)
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)
   SPT("ct: p2DeathTick"); pcall(p2DeathTick)
   pcall(gapFadeTick)

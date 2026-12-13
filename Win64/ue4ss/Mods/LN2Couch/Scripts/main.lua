@@ -3880,6 +3880,7 @@ function curtainTick()
   pcall(sixWakeTick)
   SPT("ct: p2TraitTick"); pcall(p2TraitTick)
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
+  pcall(p2RootMotionTick)   -- v0.9.237
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
   SPT("ct: chalkSixTick"); pcall(chalkSixTick)
   SPT("ct: enemyPlayerHook"); pcall(enemyPlayerHook)
@@ -25771,19 +25772,28 @@ end
 -- Замер 13.12 (поворот по тактам): за каждый удар Шестую стоя поворачивает на ~80° по часовой (76 → −4, 88 → 4), Моно — ни на
 -- градус. Мост: у Моно AnimInstance.RootMotionMode 0 (корневое движение анимаций телу не идёт — им ведает Helios), у Шестой 2
 -- (RootMotionFromEverything — для ИИ): поворот, зашитый в анимацию удара, вращает её всю. Шестой игрока 2 — режим Моно; ИИ — свой
-function p2RootMotionSet()
-  local six = S.six; if not valid(six) then return end
+function p2RootMotionSet(why)
+  local six = S.six
+  local function say(t) if SIXP.rmmSaid ~= t then SIXP.rmmSaid = t; log("корневое движение Шестой (%s): %s", tostring(why or "взял"), t) end end
+  if not valid(six) then say("Шестой нет"); return end
   local mesh, inst, mi = nil, nil, nil
-  pcall(function() mesh = six.Mesh end); if not valid(mesh) then return end
-  pcall(function() inst = mesh:GetAnimInstance() end); if not valid(inst) then return end
+  pcall(function() mesh = six.Mesh end); if not valid(mesh) then say("нет Mesh"); return end
+  pcall(function() inst = mesh:GetAnimInstance() end); if not valid(inst) then say("нет AnimInstance"); return end
   local want = 0
   pcall(function() local mm = S.mono.Mesh; if valid(mm) then mi = mm:GetAnimInstance() end end)
   if valid(mi) then pcall(function() want = mi.RootMotionMode end) end
   local cur = nil; pcall(function() cur = inst.RootMotionMode end)
-  if cur == want then return end
-  SIXP.rmm = { six = addrOf(six), v = cur }
-  pcall(function() inst.RootMotionMode = want end)
-  log("Шестая — второй игрок: корневое движение анимаций как у Моно (%s → %s)", tostring(cur), tostring(want))
+  if cur == want then say(string.format("уже как у Моно (%s, %s)", tostring(cur), cname(inst))); return end
+  if not (SIXP.rmm and SIXP.rmm.six == addrOf(six)) then SIXP.rmm = { six = addrOf(six), v = cur } end
+  local okS = pcall(function() inst.RootMotionMode = want end)
+  local now = nil; pcall(function() now = inst.RootMotionMode end)
+  SIXP.rmmSaid = nil
+  log("Шестая — второй игрок: корневое движение анимаций как у Моно (%s → %s, стало %s, %s)", tostring(cur), tostring(want), tostring(now), okS and "ok" or "ошибка")
+end
+-- v0.9.237: и каждые ~3 с, пока Шестая у игрока 2 (анимация могла вернуть свой режим)
+function p2RootMotionTick()
+  if not (SIXP and SIXP.on) or S.frames % 30 ~= 17 then return end
+  pcall(p2RootMotionSet, "сторож")
 end
 function sixPlayerRelease(why)
   -- v0.9.28: ворот, закрытый для ИИ после кручения, — снова открыть, если Шестая уходит ИИ не ради ворота (сюжет, выкл)

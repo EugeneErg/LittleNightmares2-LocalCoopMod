@@ -1300,6 +1300,58 @@ function fnList(o)
   end)
   return t
 end
+-- v0.9.235: ЗАГРУЗКА — ШЕСТАЯ БЫЛА В МИГ ТОЧКИ, А ИГРА ЕЁ НЕ СОЗДАЁТ. Точку поставила Шестая игрока 2 (v8.26) там, где у игры
+-- спаунера Шестой нет (больница, комната руки: по сюжету Моно там один, сценарий удаляет напарницу). Свой герой игрока 2 (v8.25)
+-- больше не создаётся (он «только зритель»), v0.9.78 запретил создавать Шестую «на всякий случай». Здесь не на всякий: в записи
+-- точки (pos.txt) Шестая есть и её место известно — значит, вернуть её: ближайший к её месту спаунер Шестой (не переодевание и не
+-- тот, кого слушает сценарий) встаёт на её место (как preSpawnPlace) и создаёт её; дальше — обычное включение кооператива
+SIXREST = SIXREST or {}
+function sixRestoreTick()
+  if not (SIX_PLAYER and S.coopWant and not S.coop and POS and POS.armed) then return end
+  if S.frames % 10 ~= 5 then return end
+  local m, s6 = findHeroes()
+  if not valid(m) or valid(s6) then SIXREST.since = nil; return end
+  if SIXREST.mono == addrOf(m) then return end
+  local grounded = false; pcall(function() grounded = m.CharacterMovement.MovementMode == 1 end)
+  if not grounded then SIXREST.since = nil; return end
+  SIXREST.since = SIXREST.since or S.frames
+  if S.frames - SIXREST.since < 60 then return end   -- ~6 с: сначала даём игре создать её самой
+  local p, hash = nil, nil; pcall(function() p, hash = posLookup() end)
+  if not (p and p.c) then SIXREST.mono = addrOf(m); return end
+  local c = p.c
+  local fz = nil; pcall(function() fz = floorZAt(c.x, c.y, c.z, { m }) end)
+  if not fz then
+    if S.frames - SIXREST.since < 160 then return end
+    SIXREST.mono = addrOf(m); log("Шестая из записи: у её места (%.0f, %.0f) пола нет за 10 с — не создаю", c.x, c.y); return
+  end
+  SIXREST.mono = addrOf(m)
+  local best, bd = nil, 1e12
+  for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do
+    pcall(function()
+      if not valid(a) then return end
+      local n = a:GetFName():ToString()
+      for _, pat in ipairs(SIX_REPLACE_SPAWNERS) do if n:find(pat, 1, true) then return end end
+      local nl = nil; pcall(function() nl = spawnListeners(a) end)
+      if nl and nl > 0 then return end
+      local l = a:K2_GetActorLocation()
+      local d = (l.X - c.x)^2 + (l.Y - c.y)^2 + (l.Z - c.z)^2
+      if d < bd then best, bd = a, d end
+    end)
+  end
+  if not best then log("Шестая из записи: свободного спаунера Шестой на уровне нет — не создаю"); return end
+  local full = best:GetFullName()
+  POSST.orig = POSST.orig or {}
+  pcall(function()
+    local l = best:K2_GetActorLocation(); local r = best:K2_GetActorRotation()
+    if not POSST.orig[full] then POSST.orig[full] = { loc = { X = l.X, Y = l.Y, Z = l.Z }, rot = { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }, spawner = true } end
+    best.RootComponent:SetMobility(2)
+    best:K2_TeleportTo({ X = c.x, Y = c.y, Z = c.z }, { Pitch = 0, Yaw = c.yaw or r.Yaw, Roll = 0 })
+  end)
+  local ok, e = pcall(function() return best:SpawnAI() end)
+  local _, s7 = findHeroes()
+  log("Шестая из записи: точка %s — у игры Шестой нет, а в записи она была: спаунер %s (был в %.0f м) на её место, SpawnAI %s — Шестая %s",
+    tostring(hash):sub(1, 8), best:GetFName():ToString(), math.sqrt(bd) / 100, ok and "ok" or tostring(e), valid(s7) and "есть" or "нет")
+end
 function sixSpawnTry()
   if EARLY_P2 then local ep = nil; pcall(function() ep = earlyPawn() end); if valid(ep) then log("точка Шестой: у игрока 2 герой от игры — ИИ-Шестую не создаю"); return end end
   local mono = S.mono; if not valid(mono) then local m = findHeroes(); mono = m end
@@ -29690,6 +29742,7 @@ local function Tick()
       end
     end
   end
+  pcall(sixRestoreTick)   -- v0.9.235
   -- v0.9.66: после смерти/перезапуска (окно SIXWAKE, 20 с) — проверка каждые 3 такта и выдержка 0,6 с вместо 30 тактов (≈2 с).
   -- Журнал v0.9.65 22:12:46–49: Шестая встала в 47.81, кооператив включён в 48.69 (выдержка), ИИ успел повести её к умной точке —
   -- игрок 2 взял в 49.36 («всё равно чуть бежит»). Выдержка нужна от двойного пересоздания героев (v8.54: 0,4 с между ними)

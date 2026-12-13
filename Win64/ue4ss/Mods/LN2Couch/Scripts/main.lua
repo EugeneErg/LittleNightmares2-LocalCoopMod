@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.210"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.211"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3561,13 +3561,19 @@ function enemyVanishTick()
   end
   if S.frames % 15 == 7 then
     pcall(function()
-      for _, c in ipairs(FindAllOf("AIController") or {}) do
+      -- v0.9.211: FindAllOf("AIController") — 0 (точный класс, мост tch2); врагов ищем по их восприятию (PerceptionAnalyzer,
+      -- как lvlEnemyTick): владелец — контроллер врага
+      for _, pa in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
         pcall(function()
-          if not valid(c) then return end
-          local cn = cname(c); if cn:find("Playpal") or cn:find("PlayerPawn") then return end
-          local p = c.Pawn; if not valid(p) then return end
+          if not valid(pa) then return end
+          local p = pa.mPawnSelf; if not valid(p) then return end
+          local t = p:GetPawnType(); if type(t) ~= "number" or t < 3 then return end   -- 1 мальчик, 2 Шестая — не враги
+          local cn = "?"; pcall(function() cn = cname(pa:GetOwner()) end)
           local a = addrOf(p)
-          if a and not EVAN.list[a] then EVAN.list[a] = { p = p, name = p:GetFName():ToString(), cls = cname(p), ctl = cn } end
+          if a and not EVAN.list[a] then
+            EVAN.list[a] = { p = p, name = p:GetFName():ToString(), cls = cname(p), ctl = cn }
+            log("враги (разбор): слежу за %s (%s, %s)", EVAN.list[a].name, EVAN.list[a].cls, cn)
+          end
         end)
       end
     end)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.209"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.210"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16717,6 +16717,12 @@ end
 -- как «напарник» (роль решается в миг хвата, exe+0x12B93D0)
 P2_PLAYER_TRAIT = true
 P2_DUO_NEAR = 350
+-- v0.9.210: ВЕЩИ НА ДВОИХ ИЗ БАЙТ-КОДА. Пользователь 13.12: «Шестая открывает люк сама» (учительница, PP_PullOpenVentCo-op;
+-- в игре открывается, только когда держат ОБА: IsThisPieceBeingUsedBy(4), разбор байт-кода). Свойства «про напарника» у
+-- класса нет — признак «напарник» у люка не ставился, Шестая с признаками 3 одна засчитывалась за обоих (StartAction exe
+-- 0x12C0980 → состояние 4). Список — классы, чей байт-код спрашивает «кто держит» с ролью игрок/напарник/оба (2/3/4):
+-- tools/pak/piece_roles.py по всем GameplayLogic/Blueprints/Objects игры (1796 файлов)
+P2_DUO_CLASSES = { ["PP_PullOpenVentCo-op_C"] = true, ["BP_GrannyPullCrank_C"] = true, ["PP_CoopPushLog_C"] = true }
 P2TRAIT = P2TRAIT or { duoCls = {} }
 function p2DuoPieceNear(six)
   P2TRAIT.duoCls = P2TRAIT.duoCls or {}
@@ -16729,10 +16735,10 @@ function p2DuoPieceNear(six)
         local cls = a:GetClass(); local cn = cls:GetFName():ToString()
         local duo = P2TRAIT.duoCls[cn]
         if duo == nil then
-          duo = false
+          duo = P2_DUO_CLASSES[cn] == true
           pcall(function() cls:ForEachProperty(function(pr) local n = pr:GetFName():ToString(); if n:find("[Pp]laypal") then duo = true end end) end)
           P2TRAIT.duoCls[cn] = duo
-          if duo then log("вещи на двоих: класс %s (есть свойство про напарника)", cn) end
+          if duo then log("вещи на двоих: класс %s (%s)", cn, P2_DUO_CLASSES[cn] and "байт-код: держат оба / роли" or "есть свойство про напарника") end
         end
         if duo then list[#list + 1] = a end
       end)
@@ -16777,7 +16783,9 @@ function p2CastZoneNear(six)
   return nil
 end
 function p2TraitTick()
-  if S.frames % 15 ~= 4 then return end
+  -- v0.9.210: раз в 5 тактов (было 15 ≈ 1,5 с при ~10 тактах/с): роль решается в миг хвата — подбежав к вещи на двоих
+  -- быстрее, Шестая хваталась ещё с признаком «игрок»
+  if S.frames % 5 ~= 4 then return end
   local six = S.six
   local on = P2_PLAYER_TRAIT and SIX_PLAYER and SIXP and SIXP.on and valid(six)
   if on then

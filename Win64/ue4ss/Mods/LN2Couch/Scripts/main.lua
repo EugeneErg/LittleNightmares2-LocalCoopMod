@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.232"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.233"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -988,6 +988,8 @@ end
 -- (BP_PlaypalSixSpawner_MusicRoom2:SpawnAI) — её сразу отдаём игроку 2 (v0.9.215). Удаление у люка — как в игре
 KEEP_SIX_TRANSITIONS = {}
 KEEP_SIX_SECONDS = 8
+-- v0.9.233: { уровень, зона } — вход в зону, после которого сценарий удаляет напарницу; у игрока 2 её не удалять
+KEEP_SIX_ZONES = { { "LVL_3_260_Prosthetics_HandIntro", "PawnTriggerVolume10_2" } }
 KEEPSIX = KEEPSIX or { on = false, untilT = 0 }
 function whoTick()
   if KEEPSIX.on and (os.clock() > KEEPSIX.untilT or not (SIXP and SIXP.on)) then
@@ -18671,6 +18673,23 @@ function zoneLogHook()
         if not valid(other) then pcall(function() other = a1:get() end) end
         local who = (valid(other) and addrOf(other) == addrOf(S.six)) and "Шестая" or ((valid(other) and addrOf(other) == addrOf(S.mono)) and "Моно" or nil)
         if not who then return end
+        -- v0.9.233: ЗОНЫ, ПОСЛЕ КОТОРЫХ СЦЕНАРИЙ УДАЛЯЕТ НАПАРНИЦУ. Пользователь: «запретим тут убирать, зачем нам мигание».
+        -- LVL_3_260 PawnTriggerVolume10_2: любой вошедший → K2_DestroyActor(GetHeliosPlaypalPawn) (байт-код 20052–20212).
+        -- Перехват стоит ДО события зоны (сценарий слушает её событие) — на время входа удаление Шестой игрока 2 пропускает
+        -- ln2couch.dll (keepsix, как у трубы учительницы)
+        if fn == "OnBeginOverlap" and SIXP and SIXP.on then
+          pcall(function()
+            local zn = vol:GetFName():ToString()
+            local lv = vol:GetFullName():match("/(LVL_[^%.]+)%.") or ""
+            for _, z in ipairs(KEEP_SIX_ZONES) do
+              if zn == z[2] and lv == z[1] then
+                KEEPSIX.untilT = os.clock() + 3
+                if not KEEPSIX.on then KEEPSIX.on = true; pcall(whoCall, { "keepsix=1" }) end
+                log("сценарий: %s вошёл в %s (%s) — сценарий удалит напарницу; Шестую игрока 2 не удалять", who, zn, lv)
+              end
+            end
+          end)
+        end
         -- v0.9.158: флаги сценариев от зон (FeetUp лестницы) — отсюда. Второй перехват той же функции (levelFlagsHook) в
         -- журналах v0.9.156–157 стоял («есть»), но ни разу не сработал: похоже, UE4SS вызывает только первый перехват
         if who == "Шестая" then pcall(lflagOn, vol, S.six, fn == "OnBeginOverlap") end

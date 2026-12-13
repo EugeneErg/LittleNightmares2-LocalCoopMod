@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.224"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.225"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2643,6 +2643,11 @@ function forgetLevelRefs(why)
   -- (UE4SS.dll+0x223AAD, steps.txt: последний шаг «ct2: streamKeepTick»): hvwCloneNeeds брал зоны подгрузки из HVW.need.vols,
   -- собранных ещё в прежнем мире (держатся 600 тактов), и звал у удалённой зоны GetActorBounds (вывод — структура FVector)
   if HVW then HVW.vols, HVW.volsAt, HVW.lvc = nil, -9999, {}; HVW.need = { at = -9999, set = {}, vols = nil, volsAt = -9999 } end
+  -- v0.9.225: фатал 19:16:59 (UE4SS.dll+0x2ad107, загрузка мира): разбор врагов (EVAN) и кукла трубы (VENTSIX) держали ссылки
+  -- прежнего мира, valid() у удалённого объекта читает его память. Забыть
+  if EVAN then EVAN.list, EVAN.mg = {}, {} end
+  VENTSIX = {}
+  SCN_LH = {}
   -- v0.9.92: ФАТАЛ ПРИ ВЫХОДЕ В МЕНЮ (22:30:40, дамп UE4CC-…4F905C2D: exe+0x14BD490, чтение 0x100, вызов из Lua через ProcessEvent):
   -- «новый мир» забыл ссылки, а зона «вышел» сарая (LEAVEVOL, v0.9.89) осталась в LVG.off — такт без кооператива звал
   -- SetGenerateOverlapEvents у компонента удалённого мира. Зоны сцены для двоих (DUOG.held) — то же. Забываем без вызовов
@@ -3561,6 +3566,9 @@ end
 -- миг пропажи врага (последнее место, герои), DespawnAI спаунеров и DestroyActor у пешек врагов
 EVAN = EVAN or { list = {}, hooked = false }
 function enemyVanishTick()
+  -- v0.9.225: только в идущей игре вдвоём (фатал 19:16:59 — загрузка мира, UE4SS.dll+0x2ad107: обходы FindAllOf шли и во
+  -- время загрузки, пока объекты уровня ещё создаются)
+  if not (valid(S.mono) and CURT and CURT.at and S.frames - CURT.at > 30) then return end
   if not EVAN.hooked then
     EVAN.hooked = true
     local r = {}
@@ -3590,7 +3598,7 @@ function enemyVanishTick()
           local cn = "?"; pcall(function() cn = cname(pa:GetOwner()) end)
           local a = addrOf(p)
           if a and not EVAN.list[a] then
-            EVAN.list[a] = { p = p, name = p:GetFName():ToString(), cls = cname(p), ctl = cn }
+            EVAN.list[a] = { p = p, r = refOf(p), name = p:GetFName():ToString(), cls = cname(p), ctl = cn }
             log("враги (разбор): слежу за %s (%s, %s)", EVAN.list[a].name, EVAN.list[a].cls, cn)
           end
         end)
@@ -3627,8 +3635,10 @@ function enemyVanishTick()
       end
     end)
   end
+  if not (WHO and WHO.uoaAddr) then return end   -- без таблицы объектов живость не проверить безопасно
   for a, e in pairs(EVAN.list) do
-    local ok = valid(e.p)
+    -- v0.9.225: живость — по таблице объектов движка (refAlive), не valid() у возможно удалённого объекта
+    local ok = e.r ~= nil and refAlive(e.r)
     local l = nil
     if ok then pcall(function() local v = e.p:K2_GetActorLocation(); l = { X = v.X, Y = v.Y, Z = v.Z } end) end
     local hid = false; if ok then pcall(function() hid = e.p.bHidden == true end) end
@@ -3654,17 +3664,20 @@ VENTSIX_PUPPET = "ANIM_Six_TeacherVent_PressHatchIdle_8"
 VENTSIX_SPAWNER = "BP_PlaypalSixSpawner_MusicRoom2"
 VENTSIX = VENTSIX or {}
 function ventSixTick()
-  if not (SIX_PLAYER and COOPCFG and COOPCFG.coop) then return end
+  -- не во время загрузки: Моно есть и появился больше 3 с назад (занавес CURT.at). Кооператив в трубе выключен (Шестую удалили)
+  if not (SIX_PLAYER and COOPCFG and COOPCFG.coop and valid(S.mono) and CURT and CURT.at and S.frames - CURT.at > 30) then return end
   if S.frames % 3 ~= 2 then return end
   if VENTSIX.done and S.frames < VENTSIX.done then return end
   if valid(S.six) and SIXP and SIXP.on then VENTSIX.pushAt = nil; return end   -- Шестая и так у игрока 2
-  local pup = VENTSIX.pup
-  if not valid(pup) then
+  local pup = (VENTSIX.pupR and refAlive(VENTSIX.pupR)) and VENTSIX.pupR.o or nil
+  if not pup then
+    VENTSIX.pupR = nil
     if S.frames < (VENTSIX.scanAt or 0) then return end
-    VENTSIX.scanAt = S.frames + 90; pup = nil
+    VENTSIX.scanAt = S.frames + 90
     pcall(function() for _, a in ipairs(FindAllOf("SkeletalMeshActor") or {}) do if valid(a) and a:GetFName():ToString() == VENTSIX_PUPPET then pup = a end end end)
-    VENTSIX.pup = pup
-    if not valid(pup) then return end
+    if not pup then return end
+    VENTSIX.pupR = refOf(pup)
+    if not VENTSIX.pupR then return end
   end
   local mc = nil; pcall(function() mc = pup.SkeletalMeshComponent end)
   if not valid(mc) then return end

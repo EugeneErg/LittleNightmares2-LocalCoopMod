@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.243"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.244"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -5235,12 +5235,34 @@ function splitOff()
 end
 ------------------------------------------------------------------ включение / выключение
 -- v4.16: убрать лишних игроков движка (всех, кроме игрока с геймпадом 0)
+P2_KEEP_ON_DEATH = true   -- v0.9.244: опыт — не убирать второго игрока при смерти героя
 function removeExtraPlayers(tag)
   if SIXP and SIXP.exp then return end   -- v6.92: опыт «Шестая — второй игрок» (мост): второго игрока не убирать
   if SIXP and SIXP.on then pcall(sixPlayerRelease, "второй игрок убирается: " .. tostring(tag)) end
   if S.keepP2 then return end
   -- v5.92: игра вдвоём включена — второй игрок остаётся (он нужен до загрузки); после смерти — как раньше
-  if EARLY_P2 and COOPCFG and COOPCFG.coop and tag ~= "кооператив выключен" and not S.tdDeath then
+  -- v0.9.244 (ОПЫТ, P2_KEEP_ON_DEATH): и при смерти героя второго игрока не убираем. Журнал 14.12 01:13:52–01:14:28: после смерти
+  -- Шестая 12 с у ИИ — почти всё время уходит на снятие второго игрока (01:14:16) и его подключение заново (01:14:19–25).
+  -- Правило «иначе игра не возрождает (тьма)» — времён клона и постоянного «только зрителя»; проверяем, нужно ли оно сейчас
+  if EARLY_P2 and COOPCFG and COOPCFG.coop and tag ~= "кооператив выключен" and (not S.tdDeath or P2_KEEP_ON_DEATH) then
+    if S.tdDeath then
+      -- тело погибшей Шестой — отцепить от контроллера игрока 2 (как ниже, v0.9.169): лежит до возрождения
+      for _, cn in ipairs({ "BP_PlayerPawnController_C" }) do
+        for _, c in ipairs(FindAllOf(cn) or {}) do
+          pcall(function()
+            if valid(c) and pcId(c) and pcId(c) > 0 then
+              local pw = c.Pawn
+              if valid(pw) and valid(S.six) and addrOf(pw) == addrOf(S.six) and pw:IsAlive() == false then
+                c:UnPossess(); CORPSE = { a = addrOf(pw), o = pw, at = S.frames }
+                log("%s: тело погибшей Шестой отцеплено от второго игрока (игрок 2 остаётся)", tag)
+              end
+            end
+          end)
+        end
+      end
+      log("второй игрок: %s после смерти — оставляю (опыт P2_KEEP_ON_DEATH)", tag)
+      return
+    end
     if EP.keepSaid ~= tag then EP.keepSaid = tag; log("второй игрок: %s — оставляю (игра вдвоём включена)", tag) end
     return
   end

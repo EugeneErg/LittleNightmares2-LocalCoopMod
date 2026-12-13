@@ -729,6 +729,23 @@ static void thunkMT(void *ctx, unsigned char *stack, void *result)
     if (sw) pp[0xC0] = old;
 }
 
+/* v0.9.216: Actor.K2_DestroyActor — the vent scene (LVL_2_205 "Six Despawn") deletes Six after SixEnterVent; the user
+   wants player 2 to keep her. While Lua sets keepsix=1 (only around that transition), a destroy of Six-player-2
+   (g_clone) is skipped: the exec function has no parameters, so skipping it = P_FINISH only (Stack.Code += !!Code,
+   FFrame::Code at +0x20) */
+static NativeFn g_prevDA = 0; static void **g_slotDA = 0;
+static int g_keepSix = 0; static long long st_da = 0, st_daSkip = 0;
+static void thunkDA(void *ctx, unsigned char *stack, void *result)
+{
+    if (g_keepSix && g_clone && ctx == g_clone) {
+        st_daSkip++;
+        if (stack && readable(stack + 0x20, 8)) { unsigned char **code = (unsigned char **)(stack + 0x20); if (*code) (*code)++; }
+        return;
+    }
+    if (g_clone && ctx == g_clone) st_da++;
+    g_prevDA(ctx, stack, result);
+}
+
 static void *hexp(const char *s) { return (void *)(uintptr_t)_strtoui64(s, 0, 16); }
 
 /* ---- is the object alive: by the engine's own list of objects (GUObjectArray), not by memory —
@@ -786,6 +803,7 @@ static void writeWhoOut(const char *msg)
         st_calls, st_mono, st_clone, st_keep, st_own, st_excl, st_far, st_noactor, st_noloc, st_viaFrame, st_lastCaller, st_lastCloneCaller);
     fprintf(f, "pawntype: hook=%d on=%d boy=%d traps=%d asked=%lld asBoy=%lld\n", g_slotPT != 0, g_ptOn, g_ptBoy, g_nPtSub, st_pt, st_ptKill);
     fprintf(f, "pawnmask: hook=%d asked=%lld asBoy=%lld\n", g_slotMT != 0, st_mt, st_mtKill);
+    fprintf(f, "keepsix: hook=%d on=%d destroy=%lld skipped=%lld\n", g_slotDA != 0, g_keepSix, st_da, st_daSkip);
     fclose(f);
 }
 
@@ -828,6 +846,8 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "installpp")) { char m2[64]; hookFunc(v, &g_slotPP, &g_prevPP, (void *)thunkPP, m2, sizeof m2); }
         else if (!strcmp(k, "installpt")) { char m2[64]; hookFunc(v, &g_slotPT, &g_prevPT, (void *)thunkPT, m2, sizeof m2); }
         else if (!strcmp(k, "installmt")) { char m2[64]; hookFunc(v, &g_slotMT, &g_prevMT, (void *)thunkMT, m2, sizeof m2); }
+        else if (!strcmp(k, "installda")) { char m2[64]; hookFunc(v, &g_slotDA, &g_prevDA, (void *)thunkDA, m2, sizeof m2); }
+        else if (!strcmp(k, "keepsix")) g_keepSix = atoi(v);
         else if (!strcmp(k, "pton")) g_ptOn = atoi(v);
         else if (!strcmp(k, "ptboy")) g_ptBoy = atoi(v);
         else if (!strcmp(k, "ptclear")) { g_nPtSub = 0; g_nptc = 0; }

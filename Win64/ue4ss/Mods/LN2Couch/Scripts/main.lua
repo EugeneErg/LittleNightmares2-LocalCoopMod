@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.215"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.216"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -954,6 +954,8 @@ function whoInstall()
   req[#req + 1] = "installpt=" .. tostring(addr("/Script/Helios.ControlledPawn:GetPawnType"))
   -- v0.9.207: и MatchesPawnTypeMask — читает тип прямо из данных пешки, мимо GetPawnType (удар хулигана проходил сквозь Шестую)
   req[#req + 1] = "installmt=" .. tostring(addr("/Script/Helios.ControlledPawn:MatchesPawnTypeMask"))
+  -- v0.9.216: Actor.K2_DestroyActor — пропуск удаления Шестой игрока 2 на время KEEP_SIX_TRANSITIONS (keepsix)
+  req[#req + 1] = "installda=" .. tostring(addr("/Script/Engine.Actor:K2_DestroyActor"))
   req[#req + 1] = "ptclear=1"
   for _, c in ipairs(PT_KILL_TRAPS) do req[#req + 1] = "ptkill=" .. c end
   local uoa = nil
@@ -970,12 +972,21 @@ function whoInstall()
   if uoa then local o2 = whoCall({ "uobjarr=" .. uoa }) or ""; WHO.uoaOk = o2:find("проверен") ~= nil; log("кто игрок (библиотека): %s", (o2:match("^[^\n]*") or "?")) end
   WHO.ptOk = out:find("pawntype: hook=1") ~= nil
   log("хулиганы: перехват маски типа пешки %s", out:find("pawnmask: hook=1") and "стоит" or "НЕ стоит")
+  log("люк учительницы: перехват удаления Шестой %s", out:find("keepsix: hook=1") and "стоит" or "НЕ стоит")
   log("смертельные ловушки: перехват типа пешки %s (%d ловушек)", WHO.ptOk and "стоит" or "НЕ стоит — удар ведром делает мод сам", #PT_KILL_TRAPS)
   WHO.ok = out:find("поставлено") ~= nil and not out:find("offs=%-1") and not out:find("offs=%d+,%-1")
   log("кто игрок (библиотека): %s", (out:gsub("\n", " | ")))
   if not WHO.ok then log("кто игрок (библиотека): не включаю — проверь строку выше") end
 end
+KEEP_SIX_TRANSITIONS = { "SixEnterVent" }   -- v0.9.216: после этих переходов сценарий удаляет Шестую — у игрока 2 не удалять
+KEEP_SIX_SECONDS = 8
+KEEPSIX = KEEPSIX or { on = false, untilT = 0 }
 function whoTick()
+  if KEEPSIX.on and (os.clock() > KEEPSIX.untilT or not (SIXP and SIXP.on)) then
+    KEEPSIX.on = false; pcall(whoCall, { "keepsix=0" })
+    local st = ""; pcall(function() st = ((whoCall({ "stats=1" }) or ""):match("keepsix:[^\n]+")) or "" end)
+    log("сценарий: удаление Шестой снова как в игре (%s)", st)
+  end
   if not WHO.ok then return end
   local p2h = P2PAWN()
   if not valid(p2h) and CASTWALK and valid(S.six) then p2h = S.six end   -- v0.9.183: пока ИИ ведёт Шестую на место — привязки работают
@@ -27074,6 +27085,19 @@ function abiHook()
         if ABI.k <= 60 then log("умения Шестой: %s от %s (%s) — записей %d, последняя %s; присед %s, ведёт %s", fnName, caller:GetFName():ToString(), caller:GetClass():GetFName():ToString(), n, tostring(r[1]), cr, SIXP.on and "игрок 2" or "ИИ") end
       end)
       if not (SIXP and SIXP.on) then return end
+      -- v0.9.216: переход, после которого сценарий удаляет Шестую (люк учительницы: «Six Despawn» после SixEnterVent) —
+      -- на время перехода и чуть после удаление Шестой игрока 2 пропускает ln2couch.dll (keepsix): пользователь: «Шестую
+      -- отдать игроку сразу после того, как внутреннюю решётку сдвинули, а не удалять»
+      pcall(function()
+        local cn = caller:GetFName():ToString()
+        for _, pat in ipairs(KEEP_SIX_TRANSITIONS) do
+          if cn:find(pat, 1, true) then
+            KEEPSIX.untilT = os.clock() + KEEP_SIX_SECONDS
+            if not KEEPSIX.on then KEEPSIX.on = true; pcall(whoCall, { "keepsix=1" }) end
+            log("сценарий: переход %s — Шестую игрока 2 не удалять (%.0f с), после него она у игрока 2", cn, KEEP_SIX_SECONDS)
+          end
+        end
+      end)
       local why = abiAiOnlyCaller(caller)
       if not why then return end
       -- v0.9.108: снимать ТЕМ АДРЕСОМ, что игра записала. Apply (exe 0x118CB10) кладёт в запись списка (+0x88) адрес

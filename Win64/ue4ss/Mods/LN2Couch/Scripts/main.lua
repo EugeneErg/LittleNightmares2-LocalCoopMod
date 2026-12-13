@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.211"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.212"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3575,6 +3575,36 @@ function enemyVanishTick()
             log("враги (разбор): слежу за %s (%s, %s)", EVAN.list[a].name, EVAN.list[a].cls, cn)
           end
         end)
+      end
+    end)
+  end
+  -- v0.9.212 (разбор): СЧЁТ ГЕРОЕВ В ЗОНЕ ГРУППЫ ВРАГОВ. Мост mg1: учительница у пианино — группа «TeacherLoungePiano»,
+  -- общая у MetaGroupActivationVolume2 и BP_TeacherSpawner5. Код зоны (exe 0x12BAE50 вход / 0x12BAF00 выход, vtable rva
+  -- 0x3CF17B0/B8): вход при счёте +0x2D8 == 1 — включить группу, выход при счёте 1 — выключить (враги группы убираются).
+  -- Пишем каждое изменение счёта и где герои — видно, кто «последним вышел»
+  if S.frames % 3 == 1 then
+    pcall(function()
+      EVAN.mg = EVAN.mg or {}
+      local vols = FindAllOf("MetaGroupActivationVolume") or {}
+      local req = {}
+      for _, v in ipairs(vols) do if valid(v) then req[#req + 1] = { v:GetAddress() + 0x2D8, 4 } end end
+      if #req == 0 then return end
+      local r = peekRun(req); if not r then return end
+      local i = 0
+      for _, v in ipairs(vols) do
+        if valid(v) then
+          i = i + 1
+          local h = r[i]
+          if h and h ~= "ERR" then
+            local n = PK_i32(h, 0); local k = v:GetAddress()
+            if EVAN.mg[k] ~= nil and EVAN.mg[k] ~= n then
+              local grp = "?"; pcall(function() grp = v.mMetaGroup.mName:ToString() end)
+              local function pos(h2) local t = "?"; pcall(function() local l = h2:K2_GetActorLocation(); t = string.format("(%.0f,%.0f,%.0f)", l.X, l.Y, l.Z) end); return t end
+              log("враги (разбор): зона группы %s (%s) — героев в ней %d → %d | Моно %s, Шестая %s", grp, v:GetFName():ToString(), EVAN.mg[k], n, pos(S.mono), pos(S.six))
+            end
+            EVAN.mg[k] = n
+          end
+        end
       end
     end)
   end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.240"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.241"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2382,10 +2382,15 @@ end
 function p2ExtTick(force)
   -- v6.64: до клона (Шестая спит после загрузки) второй вид — второй игрок движка, а его герой спрятан у Моно:
   -- родная камера игры показала бы комнату Моно. Тогда всегда наша камера (смотрит на настоящую Шестую)
-  local early = (not (AV and AV.state == "on")) and P2early() or nil
+  -- v0.9.241: В РЕЖИМЕ «НАСТОЯЩАЯ ШЕСТАЯ — ИГРОК 2» Шестая взята — это SIXP.on (AV.state у этого режима не «on» никогда):
+  -- раньше «до клона» было всегда, игроку 2 всё время наша камера, родная камера игры (стик, ракурсы — v6.39) не включалась.
+  -- Пользователь: «у Шестой была реальная вторая камера, как у игрока, умела стиком»
+  local p2on = (AV and AV.state == "on") or (SIX_PLAYER and SIXP and SIXP.on and valid(SIXP.pc) and valid(S.six))
+  local early = (not p2on) and P2early() or nil
   local pc2, hero2 = nil, nil
   if early then pc2, hero2 = early, S.six
-  elseif AV and AV.state == "on" then pc2, hero2 = AV.pc, AV.pawn end
+  elseif AV and AV.state == "on" then pc2, hero2 = AV.pc, AV.pawn
+  elseif p2on then pc2, hero2 = SIXP.pc, S.six end
   if not (S.coop and valid(pc2) and valid(SPL.cam) and valid(S.mono) and valid(hero2)) then return end
   if S.frames % 2 ~= 0 and not force then return end
   local cm = nil; pcall(function() cm = pc2.PlayerCameraManager end)

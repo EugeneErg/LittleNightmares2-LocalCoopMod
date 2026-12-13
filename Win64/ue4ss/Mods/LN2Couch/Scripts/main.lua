@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.218"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.219"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -981,7 +981,9 @@ end
 -- v0.9.218: ОТКАТ (список пуст). Журналы v0.9.216/217 (18:28, 18:41): Шестая, оставшаяся после SixEnterVent, стоит во входе
 -- в трубу (−3225,55539) и ещё ~3,7 с идёт второй переход сценария — Моно не может залезть по карнизу, учительница хватает
 -- обоих через ~1 с. Сцена построена на удалении Шестой (кукла, второй спаун в конце трубы). Механизм (keepsix) оставлен
-KEEP_SIX_TRANSITIONS = {}
+-- v0.9.219: ВОЗВРАЩЕНО по слову пользователя: «Моно никто не мешал, скрипт сработал быстрее, чем надо; Шестую мы хотели вернуть
+-- после внутренней решётки». Причину ранней гибели ищем следом (ln2_trace на DeathSystem:Kill)
+KEEP_SIX_TRANSITIONS = { "SixEnterVent" }
 KEEP_SIX_SECONDS = 8
 KEEPSIX = KEEPSIX or { on = false, untilT = 0 }
 function whoTick()
@@ -15952,6 +15954,8 @@ function traceInit()
     -- v8.67: «кто игрок» убран из следа — 52 тыс. строк за 2 минуты (запись в файл на каждый новый вызов)
     -- v8.68: вернул только для сценариев уровня (имя вызывающего LVL_…) и с ответом — кого сценарий получил «игроком»
     { "LvlPlayer", "/Script/Helios.OverseerBlueprintLibrary:GetHeliosPlayerPawn" },
+    -- v0.9.219: кто зовёт убийство героя (труба учительницы: Моно убит через 0,9 с после того, как Шестая осталась в трубе)
+    { "Kill", "/Script/Helios.DeathSystem:Kill" },
   }
   local lines, miss = {}, {}
   for _, e in ipairs(list) do
@@ -28372,10 +28376,11 @@ function pinTick(force)
   -- входит в TriggerBox_1 (OtherActor == GetHeliosPlayerPawn). Пользователь: «голова должна двигаться относительно того,
   -- кто ближе». Для такого сценария «игрок» — отставший герой: ближний к входу в трубу (якорь). Погоня начинается, когда в
   -- трубу дошёл отставший, и идёт за ним; ушедший вперёд её не запускает. Привязка к сценарию — поверх «Шестая в зоне»
-  pcall(function()
+  local okLH, eLH = pcall(function()
     if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.mono) and valid(S.six)) then return end
     for cls, anchorName in pairs(SCN_LAST_HERO) do
-      local lsa = nil; pcall(function() lsa = FindFirstOf(cls) end)
+      -- v0.9.219: FindFirstOf отдавал образец класса (Default__…) — привязка ставилась ему, строки в журнале не было
+      local lsa = nil; pcall(function() for _, a in ipairs(FindAllOf(cls) or {}) do if valid(a) and not a:GetFName():ToString():find("^Default__") then lsa = a end end end)
       if valid(lsa) then
         SCN_LH = SCN_LH or {}
         local an = SCN_LH[anchorName]
@@ -28392,10 +28397,11 @@ function pinTick(force)
           local sixLast = d(S.six) < d(S.mono)
           want[k] = sixLast and 1 or 4
           PINS.why = PINS.why or {}; PINS.why[k] = (sixLast and "погоня за отставшим: Шестая " or "погоня за отставшим: Моно ") .. cls
-        end
+        elseif not (SCN_LH[cls .. "#said"]) then SCN_LH[cls .. "#said"] = true; log("погоня за отставшим: у %s нет якоря %s", cls, anchorName) end
       end
     end
   end)
+  if not okLH and not SCN_LHERR then SCN_LHERR = true; log("погоня за отставшим: ошибка %s", tostring(eLH)) end
   -- v0.9.213: ВЕЩИ НА ДВОИХ — «игрок» для них Моно (флаг 4), пока Шестая у игрока 2. Журнал 17:40:18: люк учительницы
   -- (PP_PullOpenVentCo-op) открыт вдвоём, его код спросил «игрока», чтобы отпустить и отбросить его (ReleaseGrab +
   -- PawnFallBackAnims), — библиотека ответила «ближний» = Шестая (149 см против 151). Моно остался у люка, в зоне

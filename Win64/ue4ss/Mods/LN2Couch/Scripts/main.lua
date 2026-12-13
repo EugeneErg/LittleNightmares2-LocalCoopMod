@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.207"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.208"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24925,9 +24925,16 @@ function playpalBoundsTick()
             -- смерть НАПАРНИЦЫ игру не перезапускает — перезапуск делает мод тем же вызовом, что «Начать с точки» в меню
             -- (SpawningSystemsLibrary.RespawnPlayer), через 3,5 с после ConfirmKill (столько же игра ждёт после смерти Моно,
             -- v8.61: 44.44 → 47.2). Если за это время игра сама перезапустила (счёт возрождений/другой Моно) — не трогаем
-            if P2DEATH and P2DEATH.at then
+            -- v0.9.208: и когда гибель Шестой-игрока не дошла ни до Kill, ни до здоровья. Журнал 13.12 16:30:58: учительница
+            -- схватила (съела) Шестую — только ConfirmKill у её BP_GrabbedByAI_DeathHandler, P2DEATH.at не взведён →
+            -- второй игрок снят, перезапуска нет, Моно играл дальше («оба исчезли, игра не закончилась»). Жертву берём
+            -- из самого ConfirmKill: обработчик смерти — часть её пешки
+            local sixVictim = false
+            pcall(function() sixVictim = SIXP and SIXP.on and valid(S.six) and nmOf(ctx):find(S.six:GetFName():ToString(), 1, true) ~= nil end)
+            if P2DEATH and (P2DEATH.at or sixVictim) then
+              if not P2DEATH.at then P2DEATH.mono = addrOf(S.mono); P2DEATH.respawns = PRESPN or 0 end
               P2DEATH.at = nil; P2DEATH.cf = os.clock() + 3.5
-              log("смерть: игра подтвердила смерть Шестой-игрока — напарницу игра не возрождает; перезапуск с точки через 3,5 с")
+              log("смерть: игра подтвердила смерть Шестой-игрока%s — напарницу игра не возрождает; перезапуск с точки через 3,5 с", sixVictim and " (по обработчику смерти)" or "")
             end
             -- v8.61: смерть — тоже сразу в ConfirmKill. Отсчёт от Kill (+45 тактов ≈ 4 с) опоздал: журнал v8.60 20:02 —
             -- Kill 42.57, ConfirmKill 44.44, герои пересозданы в 47.2, второй игрок не убран → его контроллер уничтожен,
@@ -29429,7 +29436,7 @@ local function Tick()
     local mismatch = (wn ~= S.worldName)
     if mismatch then S.wnBad = (S.wnBad or 0) + 1 else S.wnBad = 0 end
     local deathTD = S.deathTDAt and S.frames >= S.deathTDAt
-    if deathTD then S.deathTDAt = nil; log("смерть Моно: убираю клона и второго игрока — иначе игра не возрождает (тьма)") end
+    if deathTD then S.deathTDAt = nil; log("смерть героя: убираю второго игрока до пересоздания героев — иначе игра не возрождает (тьма)") end
     S.tdDeath = deathTD
     -- v7.60: и Моно. Журнал 19:50:49 (загрузка у чердака): игра пересоздала Моно, Шестая осталась той же —
     -- проверка смотрела только на Шестую: кооператив «включён» со старым (удалённым) Моно, sixPlayerTick отдал Шестую

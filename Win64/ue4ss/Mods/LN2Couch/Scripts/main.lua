@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.282"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.283"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17510,6 +17510,7 @@ function respawnBegin(why)
   local mn = monoNameNow()
   if RSPB and RSPB.name and RSPB.name == mn then return end
   RSPB = { name = mn, why = why, at = S.frames }
+  if FADED then FADED.n = 0 end   -- v0.9.283: запись затемнений — заново на каждый перезапуск
     -- v0.9.255/256: игра начала пересоздавать героев; имя Моно до пересоздания — если смерть его уже запомнила, оставляем
     -- v0.9.261: всегда заново — каждый RespawnPlayer начинает своё пересоздание; имя — Моно в этот миг (старый)
     pcall(reloadPendingSet, why)
@@ -25968,6 +25969,48 @@ end
 -- v6.88: затемнение — по вызовам. v6.87: опрос полей менеджера (bEnableFading/FadeAmount) затемнения не видел ни разу,
 -- экран Шестой чернел, только когда второй вид убирали. Перехватываем StartCameraFade / StopCameraFade /
 -- SetManualCameraFade у менеджеров камер: вызов для камеры игрока 1 повторяем на камере второго вида (и пишем в журнал)
+-- v0.9.283 (разбор): ЧЬЯ КАМЕРА ЗАТЕМНЕНА. Пользователь 19:09: после смерти Моно (больница) экран Шестой чёрный. Мост bk5:
+-- снятие с камеры игрока 2 всех затемнений (наложение, ручное, переход) вернуло картинку — значит, затемнение, но чьё —
+-- журнал не знает (запись SetManualCameraFade обрывалась на 10 и без камеры). Пишем каждый вызов: чья камера (игрок N),
+-- от зеркала мода или нет; счёт сбрасывается при каждом перезапуске (respawnBegin)
+FADED = FADED or { n = 0, hooked = false }
+function fadeDiagWho(cm)
+  local id = "?"
+  pcall(function() id = tostring(cm:GetOwner().Player.ControllerId) end)
+  return id
+end
+function fadeDiagLog(what, ctx, args)
+  FADED.n = FADED.n + 1
+  if FADED.n > 80 then return end
+  local id = "?"; pcall(function() id = fadeDiagWho(ctx:get()) end)
+  log("затемнение (разбор): %s у камеры игрока %s%s — %s", what, id, (FADEM and FADEM.busy) and " (зеркало мода)" or "", args)
+end
+function fadeDiagHooks()
+  if FADED.hooked then return end
+  FADED.hooked = true
+  local r = {}
+  r[#r + 1] = "Start " .. tostring(pcall(function()
+    RegisterHook("/Script/Engine.PlayerCameraManager:StartCameraFade", function(ctx, fa, ta, dur)
+      pcall(function() fadeDiagLog("StartCameraFade", ctx, string.format("%.2f→%.2f за %.2f с", fa:get(), ta:get(), dur:get())) end)
+    end)
+  end))
+  r[#r + 1] = "Stop " .. tostring(pcall(function()
+    RegisterHook("/Script/Engine.PlayerCameraManager:StopCameraFade", function(ctx)
+      pcall(function() fadeDiagLog("StopCameraFade", ctx, "") end)
+    end)
+  end))
+  r[#r + 1] = "Manual " .. tostring(pcall(function()
+    RegisterHook("/Script/Engine.PlayerCameraManager:SetManualCameraFade", function(ctx, amt)
+      pcall(function() fadeDiagLog("SetManualCameraFade", ctx, string.format("%.2f", amt:get())) end)
+    end)
+  end))
+  r[#r + 1] = "Overlay " .. tostring(pcall(function()
+    RegisterHook("/Script/Helios.CameraManager:SetOverlayColorFade", function(ctx, col, a1, a2)
+      pcall(function() local c = col:get(); fadeDiagLog("SetOverlayColorFade", ctx, string.format("цвет A=%.2f, %.2f, %.2f", c.A, a1:get(), a2:get())) end)
+    end)
+  end))
+  log("затемнение (разбор): перехваты — %s", table.concat(r, ", "))
+end
 function fadeHooks()
   if FADEM.hooked then return end
   FADEM.hooked = true
@@ -28596,6 +28639,7 @@ function earlyTick()
   pcall(sixHideUntilClone)
   pcall(sixSpawnGuard)
   pcall(fadeHooks)
+  pcall(fadeDiagHooks)   -- v0.9.283: разбор
   pcall(fadeMirrorTick)
   pcall(playpalBoundsTick)
   pcall(checkpointVolTick)

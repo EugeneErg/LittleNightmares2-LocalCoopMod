@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.294"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.295"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19595,13 +19595,16 @@ function pawnFilterTick()
         if cast and not skip then
           local lv = ""; pcall(function() lv = v:GetFullName():match("/(LVL_[^%.]+)%.") or "" end)
           castBoth = not levelHasSixScene(lv)
-          if PFE.castSixSaid ~= tostring(a) .. tostring(castBoth) then PFE.castSixSaid = tostring(a) .. tostring(castBoth); log("зоны: %s — зона сцены: %s", v:GetFName():ToString(), castBoth and "включает и Шестая (сцена без её ролика)" or "только Моно (в части уровня ролик со сценой Шестой — постановка)") end
+          if PFE.castSixSaid ~= tostring(a) .. tostring(castBoth) then PFE.castSixSaid = tostring(a) .. tostring(castBoth); log("зоны: %s — зона сцены: %s", v:GetFName():ToString(), castBoth and "включает только Шестая (приказ — ей; сцена без её ролика)" or "только Моно (в части уровня ролик со сценой Шестой — постановка)") end
         end
-        if castBoth and f and (f & 2) ~= 0 and (f & 4) == 0 then
-          pcall(function() v.mPawnFilter.mPawnFilter = f | 4 end)
+        -- v0.9.295 (пользователь): «триггер срабатывает только на Шестую». Зона даёт приказ напарнице — включает её сама
+        -- Шестая (дошла — делает своё), Моно — нет. Фильтр: Шестая (4) без Моно (2); исходный — в PFE.orig
+        if castBoth and f and (f & 2) ~= 0 then
+          local want = (f & ~2) | 4
+          pcall(function() v.mPawnFilter.mPawnFilter = want end)
           if not PFE.orig[a] then PFE.orig[a] = { o = v, v = f } end
         elseif castBoth then
-          -- уже включает обоих
+          -- уже только Шестая
         elseif skip or cast then
           if PFE.orig[a] then pcall(function() v.mPawnFilter.mPawnFilter = PFE.orig[a].v end); PFE.orig[a] = nil; log("зоны: %s — снова только для Моно (%s)", v:GetFName():ToString(), cast and "постановка: в части уровня ролик со сценой Шестой" or "сцена падения с рукояткой") end
           if cast and not PFE.castSaid then PFE.castSaid = {} end

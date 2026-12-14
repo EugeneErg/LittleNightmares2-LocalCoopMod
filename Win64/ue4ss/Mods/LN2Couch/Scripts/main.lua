@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.248"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.249"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -28004,17 +28004,27 @@ function sixPlayerTick()
   -- «иди к точке» в режиме Шестой-игрока выполняет только она сама: не бежит игрок — значит ИИ (у цели / сдались /
   -- в списке), даже если старое правило клона считало «справятся игроки»
   if not runs and not need and ORDR and ORDR.cur and ORDR.cur.cls == "AIScriptedSmartPointOrder" and not (S.coop and ordPlayerScene(ORDR.cur)) and not (CASTPC and ORDR.cur.o and CASTPC[addrOf(ORDR.cur.o)]) then need = "приказ у точки — доигрывает ИИ" end
+  -- v0.9.249: ПОВТОР ВХОДА — БЕЗ ЛОЖНОГО ВЫХОДА. Было: SetGenerateOverlapEvents(false → true) — движок шлёт всем зонам «вышла»,
+  -- потом «вошла». Зона группы (MetaGroupActivationVolume, считает героев) при «вышла» обнуляет счёт, если Шестая в ней одна,
+  -- и выключает группу — враги исчезают. Пользователь: «из главного меню загружаю, Шестая очухивается — училка исчезает».
+  -- Журнал 14.12 13:13:23 взял → 13:13:25 «вышла из MetaGroupActivationVolume2» (группа TeacherLoungePiano; Моно спит этажом ниже,
+  -- вне зоны) → училки нет; мост: героев в зоне 1, BP_TeacherPawn_C нет. Повторять вход нужно только зонам, которые v6.89
+  -- (pawnFilterTick, PFE.orig) открыла Шестой ПОСЛЕ того, как она в них уже стояла: им — OnBeginOverlap(зона, Шестая), без выхода
   if SIXP.on and SIXP.ovResync and S.frames >= SIXP.ovResync then
-    local cap = nil; pcall(function() cap = six.CapsuleComponent end)
-    if valid(cap) then
-      if not SIXP.ovOff then
-        pcall(function() cap:SetGenerateOverlapEvents(false) end); SIXP.ovOff = true; SIXP.ovResync = S.frames + 1
-      else
-        pcall(function() cap:SetGenerateOverlapEvents(true) end); SIXP.ovOff = nil; SIXP.ovResync = nil
-        log("Шестая — второй игрок: зоны, где она стоит, игра увидела заново (вход повторён)")
-        pcall(zoneReplayAI)
-      end
-    else SIXP.ovResync = nil end
+    SIXP.ovResync = nil
+    local n, names = 0, {}
+    for _, e in pairs(PFE and PFE.orig or {}) do
+      pcall(function()
+        local v = e.o
+        -- пересечение по движку (IsOverlappingActor), не по списку зоны: зона, закрытая Шестой при входе, её в список не внесла
+        if valid(v) and v:IsOverlappingActor(six) and not v:IsPawnOverlapping(six) then
+          v:OnBeginOverlap(v, six); n = n + 1
+          if #names < 5 then names[#names + 1] = v:GetFName():ToString() end
+        end
+      end)
+    end
+    log("Шестая — второй игрок: зоны, где она стоит, игра увидела заново (вход повторён без выхода: %d%s)", n, n > 0 and (" — " .. table.concat(names, ", ")) or "")
+    pcall(zoneReplayAI)
   end
   if SIXP.on then
     local cur = nil; pcall(function() cur = six.Controller end)

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.260"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.261"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17315,7 +17315,8 @@ function deathHooksInit()
     RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
       -- v0.9.255/256: игра начала пересоздавать героев; имя Моно до пересоздания — если смерть его уже запомнила, оставляем
-      if not (RSPW and RSPW.pending) then RSPW = { pending = S.frames, why = "RespawnPlayer", monoName = monoNameNow() } end
+      -- v0.9.261: всегда заново — каждый RespawnPlayer начинает своё пересоздание; имя — Моно в этот миг (старый)
+      RSPW = { pending = S.frames, why = "RespawnPlayer", monoName = monoNameNow() }
       pcall(p2SpecSet, true, "возрождение")   -- v0.9.242
       pcall(sixWakeArm, "перезапуск с точки")
       pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end)
@@ -28047,7 +28048,11 @@ function sixPlayerTick()
     -- v0.9.256: без таймеров (пользователь: «решение опять в угадывании? а если создаст позже?»). Признак конца пересоздания —
     -- факт: игроком 1 управляется живой Моно с ДРУГИМ уникальным именем (FName с номером), чем Моно в миг смерти. Пока его нет —
     -- ждём сколько угодно и раз в 5 с пишем, чего ждём
-    if RSPW and RSPW.pending and not NO_DEATH_STUBS then
+    -- v0.9.261: ожидание конца пересоздания — НЕ заглушка (в v0.9.257–260 ошибочно выключено вместе с ними). Фатал 14:32:29:
+    -- RespawnPlayer 14:32:23 → игра сразу убрала контроллер игрока 2, героев создала только в 14:32:29 (загрузка 6 с); мод
+    -- (v0.9.259: «игрок 1 правит живым Моно») вернул игрока 2 в 14:32:24 — при СТАРОМ Моно, посреди загрузки. Признак — Моно
+    -- под игроком 1 с другим именем, чем в миг RespawnPlayer
+    if RSPW and RSPW.pending then
       local nm, ctl = monoNameNow()
       if nm and nm ~= RSPW.monoName and ctl then
         log("Шестая — второй игрок: игра пересоздала героев (%s, %.1f с) — новый Моно %s под игроком 1, подключаю второго игрока", RSPW.why or "?", (S.frames - RSPW.pending) / 10, nm)

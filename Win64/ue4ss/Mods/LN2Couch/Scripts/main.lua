@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.286"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.287"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -11666,13 +11666,26 @@ function castLock(on)
   if SIXP and SIXP.castHold then SIXP.resetting = nil; SIXP.castHold = nil end
   log("постановка: блок снят — герои снова у игроков")
 end
+-- v0.9.287: МОНО СВОБОДЕН, КАК ТОЛЬКО ШЕСТАЯ У ТОЧКИ. Пользователь (больница, морг с руками): «в одиночке Шестая держит дверь,
+-- чтобы руки не прошли, а Моно игроком убивает те, что прошли; в кооперативе Моно заблокирован, и руки его просто убивают».
+-- Журнал 23:17:08–27: постановка SmartPointActor_1 (ролик MourgeDoorLoop — в нём только крышка люка, мост sq1) — «блокирую
+-- Моно, веду Шестую», этап play 17 с, Моно стоит, смерть. Блок Моно (v0.9.185–191) нужен, пока Шестую ведут к точке; дальше
+-- Моно ведёт игра (в похищении — шкаф забирает его сам, режим 6), блок мода на этапе play ничего не держит, а в морге мешает.
+-- Шестая — у ИИ до конца действия (SIXP.castHold), как было
+function castMonoFree(why)
+  if not CASTLOCK or CASTLOCK.monoFree then return end
+  CASTLOCK.monoFree = true
+  if CASTLOCK.di then pcall(function() CASTLOCK.di:EnableInput(CASTLOCK.di) end); CASTLOCK.di = nil end
+  pcall(function() if valid(S.pc1) then S.pc1:EnableInput(S.pc1) end end)
+  log("постановка: Моно снова у игрока 1 (%s); Шестая у ИИ до конца действия точки", why)
+end
 function castLockTick()
   if not CASTLOCK then return end
   pcall(function()
     local m = S.mono:K2_GetActorLocation(); local dd = math.sqrt((m.X - CASTLOCK.mx)^2 + (m.Y - CASTLOCK.my)^2)
     local md = 0; pcall(function() md = S.mono.CharacterMovement.MovementMode end)
     if md == 6 then CASTLOCK.moved = true end   -- шкаф забрал Моно (его режим) — это не уход
-    if dd > 30 and not CASTLOCK.moved then CASTLOCK.moved = true; log("постановка: БЛОК МОНО НЕ ДЕРЖИТ — сдвинулся на %.0f см", dd) end
+    if dd > 30 and not CASTLOCK.moved and not CASTLOCK.monoFree then CASTLOCK.moved = true; log("постановка: БЛОК МОНО НЕ ДЕРЖИТ — сдвинулся на %.0f см", dd) end
   end)
   if CASTWALK then castLock(true) end
   if CASTLOCK.native then
@@ -11829,7 +11842,7 @@ function castWalkTick()
   end
   if c.st == "release" then
     castLock(true)
-    if d <= 40 then c.st = "play"; log("постановка: %s — Шестая уже у точки (%.0f см)", c.name, d)
+    if d <= 40 then c.st = "play"; log("постановка: %s — Шестая уже у точки (%.0f см)", c.name, d); pcall(castMonoFree, "Шестая у точки")
     else
       SIXP.resetting = true; SIXP.castHold = true
       if SIXP.on then pcall(sixPlayerRelease, "постановка: веду на место") end
@@ -11862,6 +11875,7 @@ function castWalkTick()
       -- мозг её ИИ. У игрока 2 с выключенным стиком мозг не делал шагов (журнал 02:49:40–48: 20 см до точки — 7 с, анимация
       -- опоздала к роликe детей). Игроку 2 Шестая вернётся, когда блок снимется (конец сцены)
       c.st = "play"; c.arrived = true
+      pcall(castMonoFree, "Шестая у точки")
       CASTARRIVED = S.frames + 900
       c.reovAt = S.frames + 10
       log("постановка: %s — %s (%.0f см, %s), Шестая остаётся у ИИ — действие точки играет её ИИ", c.name, d <= 120 and "дошла" or "10 с не дошла", d, c.mode or "?")

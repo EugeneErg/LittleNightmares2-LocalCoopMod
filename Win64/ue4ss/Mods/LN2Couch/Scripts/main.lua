@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.297"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.298"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19587,34 +19587,71 @@ function propWpnTemplate(like)
     if ok and valid(m) and m:GetFName():ToString() == like then return o, m end
   end
 end
+-- v0.9.298: трубу уровня НЕ крепить — её двигают ролики (SEQ_MorgueHandEnter роняет из двери, SEQ_MorgueHandRoom_ResetSEQ_2
+-- после смерти возвращает в дверь). Ролик пишет ОТНОСИТЕЛЬНОЕ положение; прикреплённая к оружию труба уезжала на 7 м под
+-- пол (мост pv1/pv3: rel 101,687,-143, затем 156,703,-74 во время сброса) — «в руках невидима». Крепится КОПИЯ (та же
+-- сетка, материалы, масштаб), сама труба прячется и остаётся роликам
 function propWpnMake(e, pipe)
   local tpl, nat = propWpnTemplate(e.like)
-  if not tpl then return nil, "нет образца " .. e.like end
+  if not tpl then return nil, nil, "нет образца " .. e.like end
   local gs = UEHelpers.GetGameplayStatics()
   local km = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
   local pc = pipe.StaticMeshComponent
-  local l = pipe:K2_GetActorLocation()
+  local l = pc:K2_GetComponentLocation()
+  local pr = pc:K2_GetComponentRotation()
+  local sc = pc:K2_GetComponentScale()
   local rot = km:MakeRotFromX(pipe:GetActorUpVector())
   local t = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = l.X, Y = l.Y, Z = l.Z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
   local a = gs:BeginDeferredActorSpawnFromClass(S.pc1, tpl:GetClass(), t, 1, S.pc1)
   local w = gs:FinishSpawningActor(a, t)
-  if not valid(w) then return nil, "оружие не создалось" end
+  if not valid(w) then return nil, nil, "оружие не создалось" end
   local c = w.SM_Weapon
   pcall(function() c:SetStaticMesh(nat) end)
   pcall(function() w.CurrentWeaponMesh = nat end)
   w:K2_SetActorLocationAndRotation({ X = l.X, Y = l.Y, Z = l.Z }, { Pitch = rot.Pitch, Yaw = rot.Yaw, Roll = rot.Roll }, false, {}, true)
-  pc:SetMobility(2)
-  pc:SetCollisionEnabled(0)
-  pc:K2_AttachToComponent(c, FName("None"), 1, 1, 1, false)
-  local b = pc.StaticMesh:GetBounds()
+  -- копия трубы: на месте трубы, с её видом
+  local smaCls = StaticFindObject("/Script/Engine.StaticMeshActor")
+  local ct = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = l.X, Y = l.Y, Z = l.Z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+  local ca = gs:BeginDeferredActorSpawnFromClass(S.pc1, smaCls, ct, 1, S.pc1)
+  local cp = gs:FinishSpawningActor(ca, ct)
+  if not valid(cp) then pcall(function() w:K2_DestroyActor() end); return nil, nil, "копия трубы не создалась" end
+  local cc = cp.StaticMeshComponent
+  cc:SetMobility(2)
+  cc:SetStaticMesh(pc.StaticMesh)
+  pcall(function() for i = 0, pc:GetNumMaterials() - 1 do cc:SetMaterial(i, pc:GetMaterial(i)) end end)
+  cc:SetCollisionEnabled(0)
+  pcall(function() cp:SetActorEnableCollision(false) end)
+  cc:K2_SetWorldLocationAndRotation({ X = l.X, Y = l.Y, Z = l.Z }, { Pitch = pr.Pitch, Yaw = pr.Yaw, Roll = pr.Roll }, false, {}, true)
+  cc:SetWorldScale3D({ X = sc.X, Y = sc.Y, Z = sc.Z })
+  cc:K2_AttachToComponent(c, FName("None"), 1, 1, 1, false)
+  local b = cc.StaticMesh:GetBounds()
   local nb = nat:GetBounds()
-  local len = (b.Origin.Z + b.BoxExtent.Z) * pc.RelativeScale3D.Z
+  local len = (b.Origin.Z + b.BoxExtent.Z) * sc.Z
   local tip = nb.Origin.X + nb.BoxExtent.X
-  pc:K2_SetRelativeLocation({ X = tip - len, Y = 0, Z = 0 }, false, {}, true)
-  pcall(function() pipe:SetActorHiddenInGame(false) end)
-  pcall(function() pc:SetVisibility(true, false) end)
+  cc:K2_SetRelativeLocation({ X = tip - len, Y = 0, Z = 0 }, false, {}, true)
   c:SetVisibility(false, false)
-  return w, string.format("длина трубы %.0f, конец родной %.0f, сдвиг %.0f", len, tip, len - tip)
+  -- труба уровня: спрятать, столкновения выключить (запомнить, чтобы вернуть)
+  local col = nil
+  pcall(function() col = pc:GetCollisionEnabled() end)
+  pcall(function() pipe:SetActorHiddenInGame(true) end)
+  pcall(function() pc:SetCollisionEnabled(0) end)
+  return w, { copy = cp, col = col }, string.format("длина трубы %.0f, конец родной %.0f, сдвиг %.0f", len, tip, len - tip)
+end
+-- Ролик ДОИГРАН сейчас: стоит не в начале и не идёт. Без памяти NEED.played — сброс после смерти возвращает ролик к 0
+function seqDoneNow(a)
+  local frame, playing = 0, true
+  pcall(function() frame = a.SequencePlayer:GetCurrentTime().Time.FrameNumber.Value end)
+  pcall(function() playing = a.SequencePlayer:IsPlaying() end)
+  return type(frame) == "number" and frame > 0 and not playing
+end
+function propWpnUndo(d, why, e)
+  if valid(d.w) then pcall(function() d.w:K2_DestroyActor() end) end
+  if d.x and valid(d.x.copy) then pcall(function() d.x.copy:K2_DestroyActor() end) end
+  if valid(d.pipe) then
+    pcall(function() d.pipe:SetActorHiddenInGame(false) end)
+    if d.x and d.x.col ~= nil then pcall(function() d.pipe.StaticMeshComponent:SetCollisionEnabled(d.x.col) end) end
+  end
+  log("труба-оружие %s: %s — оружие убрано, труба возвращена роликам", e.actor, why)
 end
 function propWeaponTick()
   for _, e in ipairs(PROPWPN_LIST) do
@@ -19622,25 +19659,21 @@ function propWeaponTick()
     local d = PROPWPN.done[key]
     if d then
       if not valid(d.pipe) then
-        if valid(d.w) then pcall(function() d.w:K2_DestroyActor() end) end
-        PROPWPN.done[key] = nil
-        log("труба-оружие %s: уровень выгружен — оружие убрано", e.actor)
+        propWpnUndo(d, "уровень выгружен", e); PROPWPN.done[key] = nil
+      elseif d.seq and valid(d.seq) and not seqDoneNow(d.seq) then
+        propWpnUndo(d, "ролик " .. e.after .. " снова не сыгран (сброс после смерти)", e); PROPWPN.done[key] = nil
       end
     elseif S.coop then
       local pipe = propWpnFind(e.lvl, e.actor, "StaticMeshActor")
       local seq = pipe and propWpnFind(e.lvl, e.after, "LevelSequenceActor")
-      -- v0.9.297: ролик рук сам двигает эту трубу (в привязках SEQ_MorgueHandEnter — SM_PipeKit01_PipeStraight_MediumBent:
-      -- выбивает из двери и роняет). v0.9.296 брал «сыгран» = «стоит не в начале» — это и середина (журнал 00:59:08: 17 кадров):
-      -- оружие встало у двери, ролик дальше тянул прикреплённую трубу — улетела. Нужен КОНЕЦ: сдвинут и уже не идёт
-      local playing = true
-      pcall(function() playing = seq.SequencePlayer:IsPlaying() end)
-      if seq and seqPlayed(seq) and not playing then
-        local ok, w, why = pcall(propWpnMake, e, pipe)
+      -- v0.9.297: ролик рук сам двигает эту трубу — ждать его КОНЦА (не «стоит не в начале»: это и середина)
+      if seq and seqDoneNow(seq) then
+        local ok, w, x, why = pcall(propWpnMake, e, pipe)
         if ok and w then
-          PROPWPN.done[key] = { w = w, pipe = pipe }
+          PROPWPN.done[key] = { w = w, x = x, pipe = pipe, seq = seq }
           log("труба-оружие %s: стала оружием (%s)", e.actor, why)
         else
-          PROPWPN.done[key] = { pipe = pipe }  -- не повторять каждый такт до выгрузки уровня
+          PROPWPN.done[key] = { pipe = pipe, seq = seq }  -- не повторять каждый такт: до выгрузки уровня или сброса ролика
           log("труба-оружие %s: не вышло — %s", e.actor, tostring(ok and why or w))
         end
       end

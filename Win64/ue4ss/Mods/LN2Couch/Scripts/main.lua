@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.257"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.258"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -8232,9 +8232,8 @@ function sixDeathTick()
   elseif S.sixDeadAt and S.sixDeadAt > 0 and os.clock() - S.sixDeadAt > 2.5 then
     S.sixDeadAt = -1
     local monoAlive = true; pcall(function() monoAlive = S.mono:IsAlive() end)
-    if monoAlive and NO_DEATH_STUBS then
-      log("смерть: Шестая погибла — возрождение мода выключено (опыт без заглушек): жду, что сделает игра")
-    elseif monoAlive then
+    if monoAlive then
+      if NO_DEATH_STUBS then HOOKTRACE.untilF = S.frames + 300 end   -- v0.9.258: опыт — тот же перезапуск, след 30 с
       S.modRespawn = true
       local ok, err = pcall(function() StaticFindObject("/Script/Helios.Default__SpawningSystemsLibrary"):RespawnPlayer(S.pc1) end)
       S.modRespawn = nil
@@ -17173,9 +17172,16 @@ function p2DeathTick()
   -- перехват RespawnPlayer (deathHooksInit, v5.79) не видел ни Kill, ни признака «мод» и принял его за «начать с
   -- контрольной точки» из меню — герои вставали на места мода. Признак «возрождает мод» здесь не ставился (в
   -- sixDeadTick, v7.x, — ставился)
+  -- v0.9.258: ОПЫТ. Замер v0.9.257 (14:04:36): гибель Шестой игра подтверждает (ConfirmKill обработчика), но перезапуск точки
+  -- НЕ запускает — у бессмертной в игре напарницы продолжения смерти нет; во всех прошлых смертях RespawnPlayer был мода.
+  -- Перезапуск при гибели Шестой — наша функция равноправия. Делаем его, как при гибели Моно, — RespawnPlayer игрока 1 — и
+  -- БЕЗ заглушек: игрок 2 остаётся, кооператив не разбираем. След перехватов 30 с: справится ли игра с двумя игроками
   if NO_DEATH_STUBS then
-    log("смерть: Шестая игрока 2 погибла, игра не возродила за 7.5 с — возрождение мода выключено (опыт без заглушек): жду игру")
-    HOOKTRACE.untilF = S.frames + 150
+    HOOKTRACE.untilF = S.frames + 300
+    S.modRespawn = true
+    local okE, errE = pcall(function() StaticFindObject("/Script/Helios.Default__SpawningSystemsLibrary"):RespawnPlayer(pc) end)
+    S.modRespawn = nil
+    log("смерть: Шестая игрока 2 погибла — перезапуск с точки, как при гибели Моно (опыт: игрок 2 остаётся): %s", okE and "запущен" or ("ошибка " .. tostring(errE)))
     return
   end
   S.modRespawn = true

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.250"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.251"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3893,6 +3893,9 @@ function curtainTick()
   SPT("ct: p2TraitTick"); pcall(p2TraitTick)
   -- v0.9.250: адрес FlowControl живого Моно — для перехватов, которые срабатывают в миг его удаления
   if S.frames % 10 == 3 then pcall(function() if valid(S.mono) then S.monoFCa = S.mono.mFlowControlComponent:GetAddress() end end) end
+  -- v0.9.251: адреса героев числами — для перехватов (метки анимации), которые срабатывают в миг удаления героев
+  HADDR = { mono = addrOf(S.mono), clone = (AV and AV.state == "on") and addrOf(AV.pawn) or nil, partner = addrOf(LDG and LDG.partner),
+    sixRef = (SIXP and SIXP.on and valid(S.six)) and refOf(S.six) or nil, monoRef = valid(S.mono) and refOf(S.mono) or nil }
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   pcall(p2SpecTick)   -- v0.9.242
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
@@ -15270,20 +15273,25 @@ function antHook()
   local ok, e = pcall(function()
     RegisterHook("/Script/Helios.FlowControlComponent:OnAnimNotify", function(ctx, notifier, nm)
       SPT("перехват метки анимации")
-      pcall(function()
-        if not (AV and valid(AV.pawn)) then return end
-        if addrOf(ctx:get():GetOwner()) ~= addrOf(AV.pawn) then return end
-        local n = nm:get():ToString()
-        if n == "Notify_CarryEnd" or n == "Notify_CarryThrow" then THRW.nativeAt = S.frames end
-      end)
+      -- v0.9.251: ФАТАЛ 14.12 13:28:04 после смерти (UE4SS+0x3E8195, чтение 0x1E31A0A18 — как v8.49): метка анимации пришла
+      -- в миг пересоздания героев, а перехват звал valid()/GetAddress у сохранённых AV.pawn/S.mono — их уже удалили.
+      -- В перехвате — только адреса-числа, снятые в такте (HADDR), и владелец, которого даёт сам движок
+      local oa = nil; pcall(function() oa = ctx:get():GetOwner():GetAddress() end)
+      if not oa then return end
+      local H = HADDR or {}
+      if H.clone and oa == H.clone then
+        pcall(function()
+          local n = nm:get():ToString()
+          if n == "Notify_CarryEnd" or n == "Notify_CarryThrow" then THRW.nativeAt = S.frames end
+        end)
+      end
       if S.frames > ANT.untilF or ANT.n > 60 then return end
       pcall(function()
-        local fc = ctx:get(); local own = fc:GetOwner()
-        local pa = (AV and valid(AV.pawn)) and AV.pawn or LDG.partner
-        local who = (valid(pa) and addrOf(own) == addrOf(pa)) and "клона" or (addrOf(own) == addrOf(S.mono) and "МОНО" or cname(own))
-        if who ~= "клона" and who ~= "МОНО" then return end
-        local na = nil; pcall(function() na = notifier:get() end)
-        local from = valid(na) and ((valid(pa) and addrOf(na) == addrOf(pa)) and "клон" or (addrOf(na) == addrOf(S.mono) and "Моно" or cname(na))) or "?"
+        local pa = H.clone or H.partner
+        local who = (pa and oa == pa) and "клона" or ((H.mono and oa == H.mono) and "МОНО" or nil)
+        if not who then return end
+        local na = nil; pcall(function() na = notifier:get():GetAddress() end)
+        local from = na and ((pa and na == pa) and "клон" or ((H.mono and na == H.mono) and "Моно" or "другой")) or "?"
         local n = "?"; pcall(function() n = nm:get():ToString() end)
         ANT.n = ANT.n + 1
         log("метка анимации: %s → в управление %s (от %s)", n, who, from)
@@ -25897,7 +25905,7 @@ function p2AimPick(six)
       if not (valid(t) and t.mEnabled) then return end
       local cat = t.mCategories; if cat ~= 1 then return end
       local own = t:GetOwner(); if not valid(own) then return end
-      local oa = addrOf(own); if oa == addrOf(six) or (valid(S.mono) and oa == addrOf(S.mono)) then return end
+      local oa = addrOf(own); if oa == addrOf(six) or (HADDR and HADDR.mono and oa == HADDR.mono) then return end
       local l = t:K2_GetComponentLocation()
       local dx, dy = l.X - sl.X, l.Y - sl.Y
       local d = math.sqrt(dx * dx + dy * dy); if d > P2AIM_RANGE or d < 5 then return end
@@ -25910,29 +25918,34 @@ function p2AimPick(six)
   return best
 end
 function p2AimNotify(w)
-  if not (SIXP and SIXP.on and valid(S.six)) then return end
+  -- v0.9.251: метка удара может прийти в миг пересоздания героев/удаления врага — сохранённые объекты проверяем по таблице
+  -- объектов движка (refAlive), не valid(): valid() у удалённого объекта сам роняет игру (UE4SS+0x3E8195)
+  local H = HADDR or {}
+  if not (SIXP and SIXP.on and H.sixRef and refAlive(H.sixRef)) then return end
   local six = S.six
+  if not (six and addrOf(six) == H.sixRef.a) then return end
+  local monoOk = H.monoRef and refAlive(H.monoRef)
   local wo = nil; pcall(function() wo = w:GetOwner() end); if not valid(wo) then return end
   local ok = false
   pcall(function()
     local a, b = wo:K2_GetActorLocation(), six:K2_GetActorLocation()
     local d6 = math.sqrt((a.X - b.X)^2 + (a.Y - b.Y)^2)
-    local dm = 1e9; if valid(S.mono) then local m = S.mono:K2_GetActorLocation(); dm = math.sqrt((a.X - m.X)^2 + (a.Y - m.Y)^2) end
+    local dm = 1e9; if monoOk then local m = S.mono:K2_GetActorLocation(); dm = math.sqrt((a.X - m.X)^2 + (a.Y - m.Y)^2) end
     ok = d6 < 160 and d6 < dm
   end)
   if not ok then return end
   local now = os.clock()
   if now - P2AIM.at > 1.2 then
-    P2AIM.tgt = nil
+    P2AIM.tgt = nil; P2AIM.tref = nil
     local b = nil; pcall(function() b = p2AimPick(six) end)
     if b then
-      P2AIM.tgt = b.t
+      P2AIM.tgt = b.t; P2AIM.tref = refOf(b.t)
       log("удар Шестой: доворот на %s (%.0f см, %.0f° от взгляда)", b.own:GetFName():ToString(), b.d, b.da)
     end
   end
   P2AIM.at = now
   local t = P2AIM.tgt
-  if not valid(t) then return end
+  if not (P2AIM.tref and refAlive(P2AIM.tref)) then return end
   pcall(function()
     local l = t:K2_GetComponentLocation(); local sl = six:K2_GetActorLocation()
     local yaw = math.deg(math.atan(l.Y - sl.Y, l.X - sl.X))

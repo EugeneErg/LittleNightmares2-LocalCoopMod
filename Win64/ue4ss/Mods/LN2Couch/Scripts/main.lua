@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.293"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.294"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19543,6 +19543,18 @@ function heroesSameRoom()
   end
   return R.v, R.name
 end
+-- v0.9.294: в части уровня есть несыгранный ролик, который двигает Шестую (сцена-постановка, как похищение у хулиганов)
+PFE.sixScene = PFE.sixScene or {}
+function levelHasSixScene(lv)
+  local c = PFE.sixScene[lv]
+  if c and S.frames - c.at < 300 then return c.v end
+  local v = false
+  for _, a in ipairs(FindAllOf("LevelSequenceActor") or {}) do
+    pcall(function() if not v and valid(a) and a:GetFullName():find("/" .. lv .. ".", 1, true) and not seqPlayed(a) and seqBindsSix(a) == true then v = true end end)
+  end
+  PFE.sixScene[lv] = { at = S.frames, v = v }
+  return v
+end
 function pfeCast(v)
   local nm, lv = "", ""
   pcall(function() nm = v:GetFName():ToString() end)
@@ -19575,15 +19587,23 @@ function pawnFilterTick()
         -- определённом месте, Шестая бежит куда надо; логично — когда она в определённом месте, она бежит куда надо». Зоны
         -- сцен (PFE_CAST) были только для Моно из-за хулиганов: Шестая вбежала в CloseLocker за 40 м до Моно — сцена без него.
         -- Факт «одна комната» (RoomVolume) это и исключает: Моно не в её комнате — зона только для Моно, как раньше
+        -- v0.9.294 (пользователь): «когда именно Шестая добегает до триггера, она бежит держать дверь — не важно, где Моно».
+        -- Зону сцены Шестая включает всегда, кроме частей уровня со сценой, где ролик двигает Шестую (постановка со сбором
+        -- обоих — похищение у хулиганов: ролик SEQ_2_115_BulliesTakeSix привязывает SKM_Six_Jumper). Условие «одна комната»
+        -- (v0.9.293) снято
         local castBoth = false
-        if cast and not skip then local sr, rn = heroesSameRoom(); castBoth = sr; if sr and PFE.castRoomSaid ~= tostring(a) .. tostring(rn) then PFE.castRoomSaid = tostring(a) .. tostring(rn); log("зоны: %s — герои в одной комнате (%s): зону сцены включит и Шестая", v:GetFName():ToString(), tostring(rn)) end end
+        if cast and not skip then
+          local lv = ""; pcall(function() lv = v:GetFullName():match("/(LVL_[^%.]+)%.") or "" end)
+          castBoth = not levelHasSixScene(lv)
+          if PFE.castSixSaid ~= tostring(a) .. tostring(castBoth) then PFE.castSixSaid = tostring(a) .. tostring(castBoth); log("зоны: %s — зона сцены: %s", v:GetFName():ToString(), castBoth and "включает и Шестая (сцена без её ролика)" or "только Моно (в части уровня ролик со сценой Шестой — постановка)") end
+        end
         if castBoth and f and (f & 2) ~= 0 and (f & 4) == 0 then
           pcall(function() v.mPawnFilter.mPawnFilter = f | 4 end)
           if not PFE.orig[a] then PFE.orig[a] = { o = v, v = f } end
         elseif castBoth then
           -- уже включает обоих
         elseif skip or cast then
-          if PFE.orig[a] then pcall(function() v.mPawnFilter.mPawnFilter = PFE.orig[a].v end); PFE.orig[a] = nil; log("зоны: %s — снова только для Моно (%s)", v:GetFName():ToString(), cast and "постановка: Моно не в одной комнате с Шестой" or "сцена падения с рукояткой") end
+          if PFE.orig[a] then pcall(function() v.mPawnFilter.mPawnFilter = PFE.orig[a].v end); PFE.orig[a] = nil; log("зоны: %s — снова только для Моно (%s)", v:GetFName():ToString(), cast and "постановка: в части уровня ролик со сценой Шестой" or "сцена падения с рукояткой") end
           if cast and not PFE.castSaid then PFE.castSaid = {} end
           if cast and not PFE.castSaid[a] then PFE.castSaid[a] = true; log("зоны: %s — постановка «игрок здесь — напарница делает своё»: включает только Моно", v:GetFName():ToString()) end
         elseif f and (f & 2) ~= 0 and (f & 4) == 0 then

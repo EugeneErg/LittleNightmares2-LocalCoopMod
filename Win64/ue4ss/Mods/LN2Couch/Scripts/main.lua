@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.247"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.248"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1276,7 +1276,13 @@ local function findHeroes()
       -- v8.47: разбираемая Шестая (смертная с v8.41: убита и удаляется — без CharacterMovement, журнал 05:37:37 «режим
       -- UObject…», «GravityScale … nullptr») — не герой: мод читал и звал её до фатала 05:37:38
       if c:find("^BP_PlayerPawn") and not p2 then monos[#monos + 1] = p
-      elseif c:find("^BP_SixPawn") then local cm = nil; pcall(function() cm = p.CharacterMovement end); if valid(cm) then six = p end end
+      elseif c:find("^BP_SixPawn") then
+        local cm = nil; pcall(function() cm = p.CharacterMovement end)
+        -- v0.9.248: тело погибшей Шестой (отцеплено, лежит до возрождения) — не герой: мод «включал» кооператив с ним и тут же
+        -- выключал («у ИИ Шестой нет тела»), Шестая для игрока стояла под ИИ (журнал 14.12 13:01:14–22)
+        local alive = true; pcall(function() alive = p:IsAlive() ~= false end)
+        if valid(cm) and alive then six = p end
+      end
     end
   end
   -- Моно — герой, которым управляет игрок (у остальных контроллера нет)
@@ -5257,7 +5263,10 @@ function splitOff()
 end
 ------------------------------------------------------------------ включение / выключение
 -- v4.16: убрать лишних игроков движка (всех, кроме игрока с геймпадом 0)
-P2_KEEP_ON_DEATH = true   -- v0.9.244: опыт — не убирать второго игрока при смерти героя
+-- v0.9.244 опыт; v0.9.248: ВЫКЛЮЧЕН. Журнал 14.12 13:00:51–13:01:22: Шестая убита охотником без ConfirmKill, игрок 2 оставлен —
+-- RespawnPlayer мода (13:00:58) героев не пересоздал («тьма», ради которой правило и было). В 01:38 сработало при смерти от дротика
+-- (игра сама подтвердила). Не включать без разбора, почему игра не возрождает при живом игроке 2
+P2_KEEP_ON_DEATH = false
 function removeExtraPlayers(tag)
   if SIXP and SIXP.exp then return end   -- v6.92: опыт «Шестая — второй игрок» (мост): второго игрока не убирать
   if SIXP and SIXP.on then pcall(sixPlayerRelease, "второй игрок убирается: " .. tostring(tag)) end
@@ -17016,6 +17025,13 @@ end
 function rstpBlocks(m)
   if not (RSTP and valid(m)) then return false end
   local nm = nil; pcall(function() nm = m:GetFName():ToString() end)
+  -- v0.9.248: и новая живая Шестая — при смерти одной Шестой игра Моно не пересоздаёт (журнал 13:00:56–01:13: ждали 15 с зря)
+  local sixNew = false
+  pcall(function()
+    local _, s6 = findHeroes()
+    if valid(s6) and RSTP.sixName then sixNew = s6:GetFName():ToString() ~= RSTP.sixName end
+  end)
+  if sixNew then log("кооператив: игра создала новую Шестую — жду дальше не нужно (%.1f с)", os.clock() - RSTP.t); RSTP = nil; return false end
   if (RSTP.mono and addrOf(m) ~= RSTP.mono) or (RSTP.monoName and nm and nm ~= RSTP.monoName) then
     log("кооператив: игра пересоздала героев (%s) — жду дальше не нужно (%.1f с)", tostring(nm), os.clock() - RSTP.t)
     RSTP = nil; return false
@@ -17216,7 +17232,7 @@ function deathHooksInit()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
       pcall(p2SpecSet, true, "возрождение")   -- v0.9.242
       pcall(sixWakeArm, "перезапуск с точки")
-      pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, t = os.clock() } end)
+      pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end)
       pcall(gapFadeArm)
       pcall(function()
         local recentKill = S.killAt and S.frames - S.killAt < 900
@@ -17247,7 +17263,7 @@ function deathHooksInit()
         S.killAt = S.frames
         pcall(p2SpecSet, true, "смерть героя")   -- v0.9.242: игра пересоздаст героев
         pcall(sixWakeArm, "смерть героя")
-        pcall(function() if S.coop then RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, t = os.clock() } end end)
+        pcall(function() if S.coop then RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end end)
         -- v8.13: герой второго игрока (Шестая) равен Моно: её смерть — тот же путь
         local p2hero = SIXP and SIXP.on and valid(S.six) and addrOf(p) == addrOf(S.six)
         if ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero) and S.coop then S.deathTDAt = S.frames + 45 end

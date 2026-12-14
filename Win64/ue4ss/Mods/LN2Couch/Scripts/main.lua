@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.292"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.293"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19528,6 +19528,21 @@ function castActorsNear()
   end
   return out
 end
+-- v0.9.293: ГЕРОИ В ОДНОЙ КОМНАТЕ — по объёмам комнат игры (RoomVolume; мост rv1: RV_MorgueHandRoom видит обоих). Без
+-- расстояний. Раз в 15 тактов
+PFE.room = PFE.room or { at = -999, v = false, name = nil }
+function heroesSameRoom()
+  local R = PFE.room
+  if S.frames - R.at < 15 then return R.v, R.name end
+  R.at = S.frames; R.v = false; R.name = nil
+  if not (valid(S.mono) and valid(S.six)) then return false end
+  for _, v in ipairs(FindAllOf("RoomVolume") or {}) do
+    local both = false
+    pcall(function() both = v:IsOverlappingActor(S.mono) and v:IsOverlappingActor(S.six) end)
+    if both then R.v = true; pcall(function() R.name = v:GetFName():ToString() end); break end
+  end
+  return R.v, R.name
+end
 function pfeCast(v)
   local nm, lv = "", ""
   pcall(function() nm = v:GetFName():ToString() end)
@@ -19556,8 +19571,19 @@ function pawnFilterTick()
         local skip = false
         pcall(function() local nm = v:GetFName():ToString(); for _, pat in ipairs(PFE_SKIP) do if nm:find(pat) then skip = true end end end)
         local cast = false; pcall(function() cast = pfeCast(v) end)
-        if skip or cast then
-          if PFE.orig[a] then pcall(function() v.mPawnFilter.mPawnFilter = PFE.orig[a].v end); PFE.orig[a] = nil; log("зоны: %s — снова только для Моно (%s)", v:GetFName():ToString(), cast and "постановка: вход игрока даёт приказ напарнице" or "сцена падения с рукояткой") end
+        -- v0.9.293: ЗОНУ СЦЕНЫ ВКЛЮЧАЕТ И ШЕСТАЯ, ЕСЛИ МОНО С НЕЙ В ОДНОЙ КОМНАТЕ. Пользователь (морг): «сейчас, когда Моно в
+        -- определённом месте, Шестая бежит куда надо; логично — когда она в определённом месте, она бежит куда надо». Зоны
+        -- сцен (PFE_CAST) были только для Моно из-за хулиганов: Шестая вбежала в CloseLocker за 40 м до Моно — сцена без него.
+        -- Факт «одна комната» (RoomVolume) это и исключает: Моно не в её комнате — зона только для Моно, как раньше
+        local castBoth = false
+        if cast and not skip then local sr, rn = heroesSameRoom(); castBoth = sr; if sr and PFE.castRoomSaid ~= tostring(a) .. tostring(rn) then PFE.castRoomSaid = tostring(a) .. tostring(rn); log("зоны: %s — герои в одной комнате (%s): зону сцены включит и Шестая", v:GetFName():ToString(), tostring(rn)) end end
+        if castBoth and f and (f & 2) ~= 0 and (f & 4) == 0 then
+          pcall(function() v.mPawnFilter.mPawnFilter = f | 4 end)
+          if not PFE.orig[a] then PFE.orig[a] = { o = v, v = f } end
+        elseif castBoth then
+          -- уже включает обоих
+        elseif skip or cast then
+          if PFE.orig[a] then pcall(function() v.mPawnFilter.mPawnFilter = PFE.orig[a].v end); PFE.orig[a] = nil; log("зоны: %s — снова только для Моно (%s)", v:GetFName():ToString(), cast and "постановка: Моно не в одной комнате с Шестой" or "сцена падения с рукояткой") end
           if cast and not PFE.castSaid then PFE.castSaid = {} end
           if cast and not PFE.castSaid[a] then PFE.castSaid[a] = true; log("зоны: %s — постановка «игрок здесь — напарница делает своё»: включает только Моно", v:GetFName():ToString()) end
         elseif f and (f & 2) ~= 0 and (f & 4) == 0 then

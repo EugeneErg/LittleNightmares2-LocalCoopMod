@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.281"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.282"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1348,13 +1348,41 @@ end
 -- тот, кого слушает сценарий) встаёт на её место (как preSpawnPlace) и создаёт её; дальше — обычное включение кооператива
 -- v0.9.281: части уровня, в которых лежит деталь под точкой (пол): рамка детали накрывает точку по X/Y и по высоте от 2,5 м ниже
 -- до 0,6 м выше. Только загруженные (деталь существует); видимость — дело вызывающего (держание LVHOLD)
+-- v0.9.282: рамка детали без мира — из её корня (RelativeLocation/Rotation/Scale3D; у StaticMeshActor корень без родителя)
+-- и рамки сетки (UStaticMesh:GetBounds). Мост fl13: SM_HospitalFloor_800x893_4 невидимой части — GetActorBounds 0, положение
+-- (-10000,-6900,-100), поворот -180, масштаб 1×0.88, сетка 800×800 → X −10800..−10000, Y −7604..−6900
+function smaBoundsRaw(a)
+  local rc = a.StaticMeshComponent
+  if not valid(rc) then return nil end
+  local m = rc.StaticMesh
+  if not valid(m) then return nil end
+  local b = m:GetBounds()
+  local L, R, S3 = rc.RelativeLocation, rc.RelativeRotation, rc.RelativeScale3D
+  local P, Y, Rl = math.rad(R.Pitch), math.rad(R.Yaw), math.rad(R.Roll)
+  local SP, CP, SY, CY, SR, CR = math.sin(P), math.cos(P), math.sin(Y), math.cos(Y), math.sin(Rl), math.cos(Rl)
+  -- матрица поворота UE (FRotationMatrix): строки — оси X, Y, Z
+  local m0 = { CP * CY, CP * SY, SP }
+  local m1 = { SR * SP * CY - CR * SY, SR * SP * SY + CR * CY, -SR * CP }
+  local m2 = { -(CR * SP * CY + SR * SY), CY * SR - CR * SP * SY, CR * CP }
+  local mn, mx = { 1e18, 1e18, 1e18 }, { -1e18, -1e18, -1e18 }
+  for _, dx in ipairs({ -1, 1 }) do for _, dy in ipairs({ -1, 1 }) do for _, dz in ipairs({ -1, 1 }) do
+    local x = (b.Origin.X + dx * b.BoxExtent.X) * S3.X
+    local y = (b.Origin.Y + dy * b.BoxExtent.Y) * S3.Y
+    local z = (b.Origin.Z + dz * b.BoxExtent.Z) * S3.Z
+    local w = { L.X + x * m0[1] + y * m1[1] + z * m2[1], L.Y + x * m0[2] + y * m1[2] + z * m2[2], L.Z + x * m0[3] + y * m1[3] + z * m2[3] }
+    for i = 1, 3 do if w[i] < mn[i] then mn[i] = w[i] end; if w[i] > mx[i] then mx[i] = w[i] end end
+  end end end
+  return { X = (mn[1] + mx[1]) / 2, Y = (mn[2] + mx[2]) / 2, Z = (mn[3] + mx[3]) / 2 }, { X = (mx[1] - mn[1]) / 2, Y = (mx[2] - mn[2]) / 2, Z = (mx[3] - mn[3]) / 2 }
+end
 function levelsUnderPoint(c)
   local found, list = {}, {}
   for _, a in ipairs(FindAllOf("StaticMeshActor") or {}) do
     pcall(function()
       local o, e = {}, {}
       a:GetActorBounds(false, o, e, false)
-      if not (o.X and e.X) then return end
+      -- v0.9.282: у невидимой части рамки нулевые (компоненты не в мире, мост fl13) — считаем по своим данным детали
+      if not (o.X and e.X) or (e.X == 0 and e.Y == 0 and e.Z == 0) then o, e = smaBoundsRaw(a) end
+      if not (o and e and o.X and e.X) then return end
       if math.abs(c.x - o.X) <= e.X and math.abs(c.y - o.Y) <= e.Y and o.Z + e.Z >= c.z - 250 and o.Z - e.Z <= c.z + 60 then
         local n = a:GetFullName():match("/([%w_]+)%.[%w_]+:PersistentLevel")
         if n and not n:find("^PLVL_") and not found[n] then found[n] = a:GetFName():ToString(); list[#list + 1] = n end

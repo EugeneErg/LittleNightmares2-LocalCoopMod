@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.254"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.255"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17293,6 +17293,7 @@ function deathHooksInit()
   pcall(function()
     RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
+      RSPW = { pending = S.frames, why = "RespawnPlayer" }   -- v0.9.255: игра начала пересоздавать героев
       pcall(p2SpecSet, true, "возрождение")   -- v0.9.242
       pcall(sixWakeArm, "перезапуск с точки")
       pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end)
@@ -27999,6 +28000,16 @@ function sixPlayerTick()
     -- второго игрока и не чаще раза в 10 с. Теперь 1 с и раз в 4 с
     -- v8.49: игрок 2 убран модом на время пересоздания героев (смерть, перезапуск точки) — подключаем сразу, как
     -- кооператив снова включён (герои уже созданы), не дожидаясь «Моно на земле»: Шестая не остаётся у ИИ
+    -- v0.9.255: КОРЕНЬ ФАТАЛОВ ПОСЛЕ СМЕРТИ (журнал 13:45–13:47, все 5 смертей): мод убирает игрока 2 при смерти (иначе «тьма»)
+    -- и возвращал его «сразу» (v8.49) — через 1–2 с, ДО того, как игра пересоздала героев: смерть → (возврат игрока 2, Шестая
+    -- взята) → RespawnPlayer → через 2–5 с SpawnDefaultPawnFor — игра удаляет героев, которыми мод уже правит, все перехваты и
+    -- ссылки мода — на удалённых (UE4SS+0x3E8195 в любом перехвате, пропажа училки, тьма). Возвращаем игрока 2 только после
+    -- того, как игра создала нового Моно (SpawnDefaultPawnFor после смерти/RespawnPlayer) + 1 с; не дождались за 25 с — как раньше
+    if RSPW and RSPW.pending and S.frames - RSPW.pending < 250 then
+      if RSPW.said ~= RSPW.pending then RSPW.said = RSPW.pending; log("Шестая — второй игрок: жду, пока игра пересоздаст героев (%s), потом подключаю второго игрока", RSPW.why or "?") end
+      return
+    end
+    if RSPW and RSPW.doneAt and S.frames - RSPW.doneAt < 10 then return end
     local fast = SIXP.reAddFast
     if (fast and S.frames - (SIXP.pcMadeAt or -1000) > 60) or (S.frames - SIXP.noPcSince > 30 and S.frames - (SIXP.pcMadeAt or -1000) > 120) then
       local grounded = fast; pcall(function() grounded = grounded or S.mono.CharacterMovement.MovementMode == 1 end)
@@ -28251,6 +28262,7 @@ pcall(function()
       if not EARLY_P2 then return end
       local id = 0; pcall(function() id = ctl:get().Player.ControllerId or 0 end)
       if id == 0 then pcall(preSpawnCurrent, "появление Моно (SpawnDefaultPawnFor)") end   -- v6.60
+      if id == 0 and RSPW and RSPW.pending then RSPW.doneAt = S.frames; RSPW.pending = nil end   -- v0.9.255
       -- v0.9.67: и при загрузке Шестая-игрок появляется проснувшейся (пользователь: «при загрузке в начале стала управляться ИИ»;
       -- журнал 22:15:42–54: после загрузки ИИ Шестой спал SleepOnSpawn 9 с + WakeUp 1,5 с, игроку 2 — в 54.40). Моно
       -- появляется раньше спаунера Шестой (22:15:41.89 → 42.93) — здесь же включаем «сразу проснуться» (окно 20 с)
@@ -30341,7 +30353,7 @@ local function Tick()
     local mismatch = (wn ~= S.worldName)
     if mismatch then S.wnBad = (S.wnBad or 0) + 1 else S.wnBad = 0 end
     local deathTD = S.deathTDAt and S.frames >= S.deathTDAt
-    if deathTD then S.deathTDAt = nil; log("смерть героя: убираю второго игрока до пересоздания героев — иначе игра не возрождает (тьма)") end
+    if deathTD then S.deathTDAt = nil; RSPW = { pending = S.frames, why = "смерть" }; log("смерть героя: убираю второго игрока до пересоздания героев — иначе игра не возрождает (тьма)") end
     S.tdDeath = deathTD
     -- v7.60: и Моно. Журнал 19:50:49 (загрузка у чердака): игра пересоздала Моно, Шестая осталась той же —
     -- проверка смотрела только на Шестую: кооператив «включён» со старым (удалённым) Моно, sixPlayerTick отдал Шестую

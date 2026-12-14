@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.256"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.257"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -5303,6 +5303,12 @@ end
 -- RespawnPlayer мода (13:00:58) героев не пересоздал («тьма», ради которой правило и было). В 01:38 сработало при смерти от дротика
 -- (игра сама подтвердила). Не включать без разбора, почему игра не возрождает при живом игроке 2
 P2_KEEP_ON_DEATH = false
+-- v0.9.257: ОПЫТ «БЕЗ ЗАГЛУШЕК В СМЕРТИ» (пользователь: «давай пока вообще без заглушек, иначе можем не понять, что причина
+-- решена»). Выключено всё, чем мод подменял игру при смерти: снятие игрока 2 (+ возврат и ожидание пересоздания v0.9.255–256),
+-- возрождение героев самим модом (RespawnPlayer мода после гибели Шестой). Смерть и возрождение ведёт только игра — видно,
+-- где именно она не справляется со вторым игроком. Смертность Шестой (SIX_MORTAL) оставлена: это равноправие, не заглушка
+NO_DEATH_STUBS = true
+if NO_DEATH_STUBS then P2_KEEP_ON_DEATH = true end
 function removeExtraPlayers(tag)
   if SIXP and SIXP.exp then return end   -- v6.92: опыт «Шестая — второй игрок» (мост): второго игрока не убирать
   if SIXP and SIXP.on then pcall(sixPlayerRelease, "второй игрок убирается: " .. tostring(tag)) end
@@ -8226,7 +8232,9 @@ function sixDeathTick()
   elseif S.sixDeadAt and S.sixDeadAt > 0 and os.clock() - S.sixDeadAt > 2.5 then
     S.sixDeadAt = -1
     local monoAlive = true; pcall(function() monoAlive = S.mono:IsAlive() end)
-    if monoAlive then
+    if monoAlive and NO_DEATH_STUBS then
+      log("смерть: Шестая погибла — возрождение мода выключено (опыт без заглушек): жду, что сделает игра")
+    elseif monoAlive then
       S.modRespawn = true
       local ok, err = pcall(function() StaticFindObject("/Script/Helios.Default__SpawningSystemsLibrary"):RespawnPlayer(S.pc1) end)
       S.modRespawn = nil
@@ -17165,6 +17173,11 @@ function p2DeathTick()
   -- перехват RespawnPlayer (deathHooksInit, v5.79) не видел ни Kill, ни признака «мод» и принял его за «начать с
   -- контрольной точки» из меню — герои вставали на места мода. Признак «возрождает мод» здесь не ставился (в
   -- sixDeadTick, v7.x, — ставился)
+  if NO_DEATH_STUBS then
+    log("смерть: Шестая игрока 2 погибла, игра не возродила за 7.5 с — возрождение мода выключено (опыт без заглушек): жду игру")
+    HOOKTRACE.untilF = S.frames + 150
+    return
+  end
   S.modRespawn = true
   local ok, err = pcall(function() StaticFindObject("/Script/Helios.Default__SpawningSystemsLibrary"):RespawnPlayer(pc) end)
   S.modRespawn = nil
@@ -28023,7 +28036,7 @@ function sixPlayerTick()
     -- v0.9.256: без таймеров (пользователь: «решение опять в угадывании? а если создаст позже?»). Признак конца пересоздания —
     -- факт: игроком 1 управляется живой Моно с ДРУГИМ уникальным именем (FName с номером), чем Моно в миг смерти. Пока его нет —
     -- ждём сколько угодно и раз в 5 с пишем, чего ждём
-    if RSPW and RSPW.pending then
+    if RSPW and RSPW.pending and not NO_DEATH_STUBS then
       local nm, ctl = monoNameNow()
       if nm and nm ~= RSPW.monoName and ctl then
         log("Шестая — второй игрок: игра пересоздала героев (%s, %.1f с) — новый Моно %s под игроком 1, подключаю второго игрока", RSPW.why or "?", (S.frames - RSPW.pending) / 10, nm)
@@ -30377,6 +30390,9 @@ local function Tick()
     local mismatch = (wn ~= S.worldName)
     if mismatch then S.wnBad = (S.wnBad or 0) + 1 else S.wnBad = 0 end
     local deathTD = S.deathTDAt and S.frames >= S.deathTDAt
+    -- v0.9.257: опыт без заглушек — при смерти кооператив не разбираем и игрока 2 не снимаем (разбор — только когда игра
+    -- сама пересоздаст героев: «Моно пропал» / «герой пропал» ниже)
+    if deathTD and NO_DEATH_STUBS then S.deathTDAt = nil; deathTD = false; log("смерть героя: опыт без заглушек — кооператив и игрока 2 не трогаю, возрождение ведёт игра") end
     if deathTD then S.deathTDAt = nil; RSPW = { pending = S.frames, why = "смерть", monoName = monoNameNow() or (valid(S.mono) and S.mono:GetFName():ToString() or nil) }; log("смерть героя: убираю второго игрока до пересоздания героев — иначе игра не возрождает (тьма)") end
     S.tdDeath = deathTD
     -- v7.60: и Моно. Журнал 19:50:49 (загрузка у чердака): игра пересоздала Моно, Шестая осталась той же —

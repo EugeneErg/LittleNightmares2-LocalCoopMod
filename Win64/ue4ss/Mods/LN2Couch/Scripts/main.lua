@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.261"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.262"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -866,9 +866,11 @@ if not RH_WRAPPED then
   RH_WRAPPED = true
   local rawRH = RegisterHook
   RegisterHook = function(path, pre, post)
+    local short = tostring(path):match("[^/]+$") or tostring(path)
     local function tr(f, tag)
       if type(f) ~= "function" then return f end
       return function(...)
+        if P2CW and P2CW.ring then local R = P2CW.ring; local n = #R + 1; R[n] = short; if n > 12 then table.remove(R, 1) end end
         if S.frames <= HOOKTRACE.untilF and SPT then
           -- один и тот же перехват подряд в одном такте пишем один раз (частые — GetHeliosPlayerPawn)
           local k = tag .. path
@@ -3929,6 +3931,7 @@ function curtainTick()
   HADDR = { mono = addrOf(S.mono), clone = (AV and AV.state == "on") and addrOf(AV.pawn) or nil, partner = addrOf(LDG and LDG.partner),
     six = addrOf(S.six), sixRef = valid(S.six) and refOf(S.six) or nil, monoRef = valid(S.mono) and refOf(S.mono) or nil }
   pcall(antUnhookTick)   -- v0.9.254
+  pcall(p2CtlWatchTick)   -- v0.9.262: разбор
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   pcall(p2SpecTick)   -- v0.9.242
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
@@ -15352,6 +15355,70 @@ function antHook()
   end)
   log("метки анимации: перехват OnAnimNotify — %s", ok and "есть" or tostring(e):sub(1, 100))
   if not ok then ANT.hooked = false end
+end
+-- v0.9.262: РАЗБОР — кто и когда убирает контроллер игрока 2 при перезапуске точки (пользователь: «давай» — корень, а не
+-- ожидание). Поведение не меняется, только журнал: EndPlay контроллеров (с причиной), K2_OnLogout режима игры, RemovePlayer,
+-- и каждый такт — есть ли контроллер игрока 2 (миг пропажи и появления, с кадром и шагом перезапуска)
+P2CW = P2CW or { hooked = false, ring = {} }
+P2CW_REASONS = { [0] = "Destroyed", [1] = "LevelTransition", [2] = "EndPlayInEditor", [3] = "RemovedFromWorld", [4] = "Quit" }
+function p2CtlWatchInit()
+  if P2CW.hooked then return end
+  P2CW.hooked = true
+  local r = {}
+  local function lastHooks()
+    local t = {}
+    for i = math.max(1, #(P2CW.ring or {}) - 5), #(P2CW.ring or {}) do t[#t + 1] = P2CW.ring[i] end
+    return table.concat(t, " ← ")
+  end
+  local okE = pcall(function()
+    RegisterHook("/Script/Engine.Actor:ReceiveEndPlay", function(ctx, reason)
+      pcall(function()
+        local o = ctx:get()
+        local cn = cname(o)
+        if not cn:find("Controller") then return end
+        local id = -1; pcall(function() id = o.Player.ControllerId end)
+        local rs = -1; pcall(function() rs = reason:get() end)
+        log("второй игрок (разбор): EndPlay у %s (%s), игрок %s, причина %s (%s) | RespawnPlayer %s кадров назад | до этого: %s",
+          o:GetFName():ToString(), cn, tostring(id), tostring(rs), P2CW_REASONS[rs] or "?",
+          RSPW and RSPW.pending and tostring(S.frames - RSPW.pending) or "-", lastHooks())
+      end)
+    end)
+  end)
+  r[#r + 1] = "EndPlay " .. (okE and "есть" or "нет")
+  local okL = pcall(function()
+    RegisterHook("/Script/Engine.GameModeBase:K2_OnLogout", function(ctx, ex)
+      pcall(function()
+        local c = ex:get(); local id = -1; pcall(function() id = c.Player.ControllerId end)
+        log("второй игрок (разбор): режим игры %s — Logout контроллера %s (%s), игрок %s", cname(ctx:get()), c:GetFName():ToString(), cname(c), tostring(id))
+      end)
+    end)
+  end)
+  r[#r + 1] = "Logout " .. (okL and "есть" or "нет")
+  local okR = pcall(function()
+    RegisterHook("/Script/Engine.GameplayStatics:RemovePlayer", function(ctx, pc, dest)
+      pcall(function() local c = pc:get(); log("второй игрок (разбор): RemovePlayer(%s, %s) — %s", c:GetFName():ToString(), tostring(dest:get()), S.p2RemoveByMod and "мод" or "НЕ мод (игра?)") end)
+    end)
+  end)
+  r[#r + 1] = "RemovePlayer " .. (okR and "есть" or "нет")
+  log("второй игрок (разбор): перехваты — %s", table.concat(r, ", "))
+end
+function p2CtlWatchTick()
+  pcall(p2CtlWatchInit)
+  local have, nm = false, nil
+  pcall(function()
+    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
+      local id = -1; pcall(function() id = pc.Player.ControllerId end)
+      if id == P2_PAD then have = true; nm = pc:GetFName():ToString() end
+    end
+  end)
+  local lp = false
+  pcall(function() for _, l in ipairs(localPlayersList()) do local id = -1; pcall(function() id = l.ControllerId end); if id == P2_PAD then lp = true end end end)
+  local key = tostring(have) .. "/" .. tostring(lp)
+  if P2CW.key ~= key then
+    log("второй игрок (разбор): контроллер %s%s, LocalPlayer %s | кадр %d, RespawnPlayer %s кадров назад, Моно у игрока 1: %s",
+      have and "есть " or "НЕТ", nm or "", lp and "есть" or "НЕТ", S.frames, RSPW and RSPW.pending and tostring(S.frames - RSPW.pending) or "-", tostring((monoNameNow())))
+    P2CW.key = key
+  end
 end
 function antUnhookTick()
   if not ANT.hooked then return end

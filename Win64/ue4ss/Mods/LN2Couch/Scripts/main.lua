@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.274"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.275"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -22765,21 +22765,15 @@ function hvwLevelActors(name)
   local la = L:GetAddress()
   local c = HVW.lvc[name]
   if c and c.la == la then return c.list end
+  -- v0.9.275: ВСЕ детали части уровня — по принадлежности (владелец — сама часть). Было: сначала ActorCluster (кластер сборки
+  -- мусора — лишь часть деталей), полный перебор — только если кластер пуст. Замер rf6 (17:45): между камерой Шестой и ней —
+  -- BP_BlackBorderPlane23 из LVL_GC_142_Cabin_Front, не попавший ни в один список скрытого (крыша/чёрная плоскость у обоих).
+  -- Прячем ровно то, что игра убрала бы из кадра, спрятав часть целиком. Зоны и триггеры невидимы и так — без разницы
   local list = {}
-  pcall(function()
-    local arr = L.ActorCluster.Actors
-    for i = 1, arr:GetArrayNum() do local a = arr[i]; if a and a:IsValid() then list[#list + 1] = a end end
-  end)
-  if #list == 0 then
-    -- v5.63: по принадлежности к части уровня (владелец предмета — сама часть уровня)
-    for _, a in ipairs(FindAllOf("Actor") or {}) do
-      pcall(function()
-        if a:IsValid() and a:GetOuter():GetAddress() == la then
-          local cn = cname(a)
-          if not (cn:find("Volume") or cn:find("Trigger") or cn:find("Light") or cn:find("Audio") or cn:find("Ak")) then list[#list + 1] = a end
-        end
-      end)
-    end
+  for _, a in ipairs(FindAllOf("Actor") or {}) do
+    pcall(function()
+      if a:IsValid() and a:GetOuter():GetAddress() == la then list[#list + 1] = a end
+    end)
   end
   HVW.lvc[name] = { la = la, list = list }
   log("экраны: в части уровня %s — %d предметов (прячу их на экране героя в зоне)", name, #list)

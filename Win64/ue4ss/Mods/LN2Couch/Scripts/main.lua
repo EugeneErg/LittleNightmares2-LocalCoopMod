@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.265"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.266"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1368,8 +1368,8 @@ function sixRestoreTick()
     -- v0.9.265: журнал 14:50:41–51 (Моно в сарае, Шестая записана на чердаке): «пола нет за 10 с — не создаю». Части уровня у
     -- её места никто не заказывал (спаунера у точки нет, держание частей — только у существующей Шестой) — пол и не мог
     -- появиться. Заказываем части у её места сами и ждём пол без срока (пока идёт эта загрузка — POS.armed)
-    if SIXREST.lvFor ~= POS.loadAt then
-      SIXREST.lvFor = POS.loadAt
+    if SIXREST.lvFor ~= (POS.loadAt or 0) .. ":" .. tostring(SIXREST.since) then
+      SIXREST.lvFor = (POS.loadAt or 0) .. ":" .. tostring(SIXREST.since)
       local got = {}; pcall(function() got = preSpawnLevels({ X = c.x, Y = c.y, Z = c.z }) end)
       log("Шестая из записи: у её места (%.0f, %.0f) пола пока нет — заказал части: %s", c.x, c.y, table.concat(got or {}, ",") ~= "" and table.concat(got, ",") or "не нашёл")
     elseif (S.frames - SIXREST.since) % 50 == 0 then
@@ -3119,7 +3119,26 @@ function preSpawnPlace(start)
   end)
   if bySix then log("появление: точку %s поставила Шестая игрока 2 (Моно был далеко) — точку возрождения переношу на записанное место Моно", start:GetFName():ToString()) end
   if farM then log("появление: точка %s далеко от записанного места Моно — её создал не Моно; Моно где ставит игра", start:GetFName():ToString())
-  else pcall(function() dm = move(start, p.m, "Моно") end) end
+  else
+    pcall(function() dm = move(start, p.m, "Моно") end)
+    -- v0.9.266: ЗАМЕР mi3 (15:01): Моно навсегда под запретом «только присесть» от BP_HeliosPlayerStart_DarknessPuzzle —
+    -- точка перенесена в сарай, а её часть уровня (чердак, LVL_PreOrderDLC_DarknessPuzzle) игра выгрузила (место точки
+    -- (0,0,0)). Запрет кладёт точка при появлении и сама снимает при пробуждении — выгруженная точка не проснётся никогда.
+    -- Так же было и раньше при переносе точки «поставила Шестая» (v0.9.235) — нестабильное «Моно не ходит». Часть уровня
+    -- перенесённой точки держим загруженной и видимой, пока её запрет на Моно не снят
+    pcall(function()
+      local fn = start:GetFullName()
+      local lvn = fn:match("/([^/%.]+)%.[^:]+:PersistentLevel") 
+      -- перенесена модом (здесь или раньше — в FindPlayerStart, posStartMove): исходное место в POSST.orig
+      local o = POSST.orig and POSST.orig[fn]
+      local moved = dm > 0
+      if o then local l = start:K2_GetActorLocation(); moved = moved or math.sqrt((l.X - o.loc.X)^2 + (l.Y - o.loc.Y)^2 + (l.Z - o.loc.Z)^2) > 100 end
+      if lvn and not lvn:find("^PLVL_") and moved then
+        PRESP.keepStart = { a = addrOf(start), o = start, ref = refOf(start), lv = lvn, at = S.frames, name = start:GetFName():ToString() }
+        log("точка Моно: %s перенесена из своей части %s — держу эту часть, пока точка не снимет с Моно запрет «сна»", PRESP.keepStart.name, lvn)
+      end
+    end)
+  end
   -- v6.71: части у места Моно — тоже заранее (точка игры может быть далеко: чердак, а Моно записан в сарае)
   local lvm = {}
   if not farM then pcall(function() lvm = preSpawnLevels({ X = p.m.x, Y = p.m.y, Z = p.m.z }) end) end
@@ -3943,6 +3962,7 @@ function curtainTick()
     six = addrOf(S.six), sixRef = valid(S.six) and refOf(S.six) or nil, monoRef = valid(S.mono) and refOf(S.mono) or nil }
   pcall(antUnhookTick)   -- v0.9.254
   pcall(p2CtlWatchTick)   -- v0.9.262: разбор
+  pcall(startKeepTick)   -- v0.9.266
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   pcall(p2SpecTick)   -- v0.9.242
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
@@ -15429,6 +15449,36 @@ function p2CtlWatchTick()
     log("второй игрок (разбор): контроллер %s%s, LocalPlayer %s | кадр %d, RespawnPlayer %s кадров назад, Моно у игрока 1: %s",
       have and "есть " or "НЕТ", nm or "", lp and "есть" or "НЕТ", S.frames, RSPW and RSPW.pending and tostring(S.frames - RSPW.pending) or "-", tostring((monoNameNow())))
     P2CW.key = key
+  end
+end
+function startKeepTick()
+  local K = PRESP and PRESP.keepStart; if not K then return end
+  if not (K.ref and refAlive(K.ref)) then log("точка Моно: %s больше нет (новый мир) — не держу %s", K.name, K.lv); PRESP.keepStart = nil; return end
+  -- запрет этой точки на Моно игрока 1: есть ли (по списку POSE.abo, который ведёт перехват запретов)
+  local has = false
+  pcall(function()
+    for _, pc in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+      local id = -1; pcall(function() id = pc.Player.ControllerId end)
+      if id == 0 and valid(pc.Pawn) then
+        local k = string.format("%x", pc.Pawn.mFlowControlComponent:GetAddress())
+        for _, e in ipairs(POSE.abo[k] or {}) do if e.a == K.a then has = true end end
+      end
+    end
+  end)
+  if has then K.seen = true end
+  if K.seen and not has then log("точка Моно: %s сняла запрет (Моно проснулся) — часть %s больше не держу", K.name, K.lv); PRESP.keepStart = nil; return end
+  local lv = nil
+  pcall(function()
+    SKEEP.gs = valid(SKEEP.gs) and SKEEP.gs or StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    lv = SKEEP.gs:GetStreamingLevel(K.o, FName(K.lv))
+  end)
+  if not valid(lv) then return end
+  local L, V = true, true
+  pcall(function() L = lv.bShouldBeLoaded end); pcall(function() V = lv.bShouldBeVisible end)
+  if L == false or V == false then
+    pcall(function() lv:SetShouldBeLoaded(true); lv:SetShouldBeVisible(true) end)
+    K.n = (K.n or 0) + 1
+    if K.n <= 3 then log("точка Моно: игра снимала часть %s (загружать %s, показывать %s) — вернул, пока Моно спит", K.lv, tostring(L), tostring(V)) end
   end
 end
 function antUnhookTick()
@@ -29808,9 +29858,10 @@ function posLockTick()
       end
       log("позиции: Моно после переноса под запретом (только присесть) — снимаю запреты точки возрождения %s (%d)", table.concat(names, ","), n)
     elseif age >= 210 and not L.back then
+      -- v0.9.266: перенос Моно «на место игры» убран (телепорт героя как починка — запрещён; и не помогал: запрет кладёт
+      -- точка, она же его снимает — см. startKeepTick)
       L.back = true
-      pcall(function() m:K2_TeleportTo(L.spawn, m:K2_GetActorRotation()) end)
-      log("позиции: запрет с Моно не снялся — вернул Моно на место игры (точку возрождения)")
+      log("позиции: запрет с Моно не снялся (точка, положившая его, — см. «точка Моно: держу её часть»)")
     elseif age >= 300 then POSE.lock = nil end
   end)
   if not ok then POSE.lock = nil end

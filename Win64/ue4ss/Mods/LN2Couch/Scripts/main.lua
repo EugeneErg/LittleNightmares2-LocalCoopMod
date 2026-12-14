@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.251"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.252"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -858,6 +858,29 @@ local function try(label, f, ...)
 end
 
 local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по умолчанию Шестая под ИИ; Back на 2-м геймпаде — взять управление
+-- v0.9.252: СЛЕД ПЕРЕХВАТОВ. Три фатала 14.12 (13:22, 13:28, 13:32) при пересоздании героев — последняя строка журнала одна и
+-- та же, а в steps.txt перехваты не пишутся. На окно после смерти/появления героев (HOOKTRACE.untilF) каждый перехват пишет
+-- в steps.txt «хук> путь» — следующий фатал покажет, в каком перехвате
+HOOKTRACE = { untilF = -1 }
+if not RH_WRAPPED then
+  RH_WRAPPED = true
+  local rawRH = RegisterHook
+  RegisterHook = function(path, pre, post)
+    local function tr(f, tag)
+      if type(f) ~= "function" then return f end
+      return function(...)
+        if S.frames <= HOOKTRACE.untilF and SPT then
+          -- один и тот же перехват подряд в одном такте пишем один раз (частые — GetHeliosPlayerPawn)
+          local k = tag .. path
+          if HOOKTRACE.last ~= k or HOOKTRACE.lastF ~= S.frames then HOOKTRACE.last = k; HOOKTRACE.lastF = S.frames; pcall(SPT, k) end
+        end
+        return f(...)
+      end
+    end
+    if post == nil then return rawRH(path, tr(pre, "хук> ")) end
+    return rawRH(path, tr(pre, "хук> "), tr(post, "хук< "))
+  end
+end
 
 -- v5.25: «КТО ИГРОК» — ПО ТОМУ, КТО СПРАШИВАЕТ (native/ln2couch_who.dll). Библиотека заменяет
 -- функцию игры GetHeliosPlayerPawn своей прослойкой: вещь в мире (дверь, кресло, гном, зона,
@@ -3895,7 +3918,7 @@ function curtainTick()
   if S.frames % 10 == 3 then pcall(function() if valid(S.mono) then S.monoFCa = S.mono.mFlowControlComponent:GetAddress() end end) end
   -- v0.9.251: адреса героев числами — для перехватов (метки анимации), которые срабатывают в миг удаления героев
   HADDR = { mono = addrOf(S.mono), clone = (AV and AV.state == "on") and addrOf(AV.pawn) or nil, partner = addrOf(LDG and LDG.partner),
-    sixRef = (SIXP and SIXP.on and valid(S.six)) and refOf(S.six) or nil, monoRef = valid(S.mono) and refOf(S.mono) or nil }
+    six = addrOf(S.six), sixRef = valid(S.six) and refOf(S.six) or nil, monoRef = valid(S.mono) and refOf(S.mono) or nil }
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   pcall(p2SpecTick)   -- v0.9.242
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
@@ -15651,8 +15674,10 @@ ABO = ABO or { hooked = false, on = {}, busy = false }
 function aboWho(fc)
   local own = nil; pcall(function() own = fc:GetOwner() end)
   if not valid(own) then return nil end
-  if AV and valid(AV.pawn) and addrOf(own) == addrOf(AV.pawn) then return "c" end
-  if addrOf(own) == addrOf(S.mono) then return "m" end
+  -- v0.9.252: по адресам-числам (перехват срабатывает при появлении героев, когда сохранённые уже удалены)
+  local w = heroWho(own)
+  if w == "клон" then return "c" end
+  if w == "Моно" then return heroesFresh() and "m" or nil end
   return nil
 end
 -- v4.61: снять с героя запрет, положенный предметом caller: тем же набором,
@@ -18895,8 +18920,13 @@ function zoneLogHook()
         local vol = ctx:get(); local other = nil
         pcall(function() other = a2:get() end)
         if not valid(other) then pcall(function() other = a1:get() end) end
-        local who = (valid(other) and addrOf(other) == addrOf(S.six)) and "Шестая" or ((valid(other) and addrOf(other) == addrOf(S.mono)) and "Моно" or nil)
+        -- v0.9.252: ФАТАЛЫ 13:22/13:28/13:32 — новый Моно при появлении входит в зоны, а здесь было addrOf(S.mono) у старого,
+        -- уже удалённого Моно. Кто вошёл — по адресам-числам; дальше код трогает S.six/S.mono — только если оба живы
+        if not valid(other) then return end
+        local who = heroWho(other)
+        if who == "клон" then who = nil end
         if not who then return end
+        if not heroesFresh() then return end
         -- v0.9.233: ЗОНЫ, ПОСЛЕ КОТОРЫХ СЦЕНАРИЙ УДАЛЯЕТ НАПАРНИЦУ. Пользователь: «запретим тут убирать, зачем нам мигание».
         -- LVL_3_260 PawnTriggerVolume10_2: любой вошедший → K2_DestroyActor(GetHeliosPlaypalPawn) (байт-код 20052–20212).
         -- Перехват стоит ДО события зоны (сценарий слушает её событие) — на время входа удаление Шестой игрока 2 пропускает
@@ -25444,6 +25474,7 @@ function playpalBoundsTick()
           end
           pcall(function() local o = ctx:get(); local ow = o:GetOwner(); if ow then t[#t + 1] = "хозяин " .. ow:GetFullName() end end)
           log("СМЕРТЬ/ПЕРЕЗАПУСК: %s", table.concat(t, " | "))
+          HOOKTRACE.untilF = S.frames + 150   -- v0.9.252: след перехватов на 15 с
           -- v8.10: перезапуск с точки и смерть — настоящей перезагрузкой уровня (RestartLevel), а не мягким
           -- перезапуском игры: мягкий убирает контроллер второго игрока (журналы 00:16, 01:02) и ставит «места игры»
           -- v8.11: только «перезапуск с точки» (сценарий BP_RestartFromCheckpoint); смерть — как в игре (пользователь:
@@ -25917,6 +25948,23 @@ function p2AimPick(six)
   end
   return best
 end
+-- v0.9.252: для перехватов, которые срабатывают в миг пересоздания героев. heroesFresh — сохранённые S.mono/S.six ещё живы
+-- (по таблице объектов движка, их самих не трогая). heroWho — кто это из героев, по адресу-числу
+function heroesFresh()
+  local H = HADDR or {}
+  if H.monoRef and not refAlive(H.monoRef) then return false end
+  if H.sixRef and not refAlive(H.sixRef) then return false end
+  return true
+end
+function heroWho(o)
+  local H = HADDR or {}
+  local a = nil; pcall(function() a = o:GetAddress() end)
+  if not a or a == 0 then return nil end
+  if H.six and a == H.six then return "Шестая" end
+  if H.mono and a == H.mono then return "Моно" end
+  if H.clone and a == H.clone then return "клон" end
+  return nil
+end
 function p2AimNotify(w)
   -- v0.9.251: метка удара может прийти в миг пересоздания героев/удаления врага — сохранённые объекты проверяем по таблице
   -- объектов движка (refAlive), не valid(): valid() у удалённого объекта сам роняет игру (UE4SS+0x3E8195)
@@ -26106,6 +26154,7 @@ function trxHook()
       RegisterHook("/Script/Helios.FlowControlComponent:" .. fn, function(ctx, a1, a2, a3)
         pcall(function()
           -- v0.9.86: в сарае с ружьём — и переходы Моно (нет ли его перехода к ружью в очереди за «споткнулся»)
+          if not heroesFresh() then return end   -- v0.9.252: сохранённые герои удалены (пересоздание) — не трогаем
           if SHED and SHED.lvl and S.mono then
             local fc0 = ctx:get(); local o0 = fc0:GetOwner()
             if valid(o0) and addrOf(o0) == addrOf(S.mono) then
@@ -28165,6 +28214,7 @@ end
 -- облик Шестой с рождения у героя игрока 2 (как у своего клона: сетка в образце класса на время создания)
 pcall(function()
   RegisterHook("/Script/Engine.GameModeBase:SpawnDefaultPawnFor", function(ctx, ctl)
+    HOOKTRACE.untilF = math.max(HOOKTRACE.untilF, S.frames + 100)   -- v0.9.252
     pcall(function()
       if not EARLY_P2 then return end
       local id = 0; pcall(function() id = ctl:get().Player.ControllerId or 0 end)

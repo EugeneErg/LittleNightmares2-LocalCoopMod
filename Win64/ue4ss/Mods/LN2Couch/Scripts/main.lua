@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.296"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.297"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19629,7 +19629,12 @@ function propWeaponTick()
     elseif S.coop then
       local pipe = propWpnFind(e.lvl, e.actor, "StaticMeshActor")
       local seq = pipe and propWpnFind(e.lvl, e.after, "LevelSequenceActor")
-      if seq and seqPlayed(seq) then
+      -- v0.9.297: ролик рук сам двигает эту трубу (в привязках SEQ_MorgueHandEnter — SM_PipeKit01_PipeStraight_MediumBent:
+      -- выбивает из двери и роняет). v0.9.296 брал «сыгран» = «стоит не в начале» — это и середина (журнал 00:59:08: 17 кадров):
+      -- оружие встало у двери, ролик дальше тянул прикреплённую трубу — улетела. Нужен КОНЕЦ: сдвинут и уже не идёт
+      local playing = true
+      pcall(function() playing = seq.SequencePlayer:IsPlaying() end)
+      if seq and seqPlayed(seq) and not playing then
         local ok, w, why = pcall(propWpnMake, e, pipe)
         if ok and w then
           PROPWPN.done[key] = { w = w, pipe = pipe }

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.258"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.259"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -28054,12 +28054,18 @@ function sixPlayerTick()
         return
       end
     end
-    local fast = SIXP.reAddFast
-    if (fast and S.frames - (SIXP.pcMadeAt or -1000) > 60) or (S.frames - SIXP.noPcSince > 30 and S.frames - (SIXP.pcMadeAt or -1000) > 120) then
-      local grounded = fast; pcall(function() grounded = grounded or S.mono.CharacterMovement.MovementMode == 1 end)
-      if grounded then
+    -- v0.9.259: БЕЗ ТАЙМЕРОВ. Замер v0.9.258 (14:14:13–22): игра при перезапуске точки сама убирает контроллер игрока 2;
+    -- мод подключал его заново через 6 с — по таймерам «не чаще раза в 6/12 с», «3 с без игрока», «Моно на земле»; Шестая
+    -- столько была у ИИ. Теперь — по факту: игрок 1 правит живым Моно (игра закончила создавать героев, не меню) — сразу.
+    -- Ограничение — только между попытками (раз в 1 с), если прошлая не дала контроллера
+    local nmP1, ctlP1 = monoNameNow()
+    if not ctlP1 then
+      if SIXP.waitP1Said ~= S.frames // 50 then SIXP.waitP1Said = S.frames // 50; log("Шестая — второй игрок: жду, пока игрок 1 получит Моно (сейчас %s)", tostring(nmP1)) end
+      return
+    end
+    if not SIXP.pcMadeAt or S.frames - SIXP.pcMadeAt >= 10 then
+      do
         SIXP.reAddFast = nil
-        SIXP.pcMadeAt = S.frames
         -- v8.60: журнал v8.59 19:58:45–20:00:01 — «подключаю заново: nil; локальных игроков 2» по кругу: игрок 2 движка
         -- остался (перезапуск героев при «игра вдвоём включена»), а его контроллера нашего класса нет — CreatePlayer
         -- отказывает (игрок с этим геймпадом уже есть). Тогда убираем этого игрока через его контроллер (любого класса)
@@ -28090,10 +28096,12 @@ function sixPlayerTick()
               okR = true; stale = "убран"
             end)
           end
+          SIXP.pcMadeAt = nil   -- v0.9.259: убрали старого — создаём в следующем такте, без ожидания
           log("Шестая — второй игрок: игрок движка с геймпадом %s уже есть (%s) — %s", tostring(P2_PAD), what, stale ~= "нет" and (okR and "убрал, создам заново" or "убрать не вышло") or "не могу убрать без контроллера")
           SIXP.reAddFast = true
           return
         end
+        SIXP.pcMadeAt = S.frames
         local ok, r = pcall(function() return UEHelpers.GetGameplayStatics():CreatePlayer(UEHelpers.GetWorld(), P2_PAD, true) end)
         local n = -1; pcall(function() n = countLocalPlayers() end)
         log("Шестая — второй игрок: второго игрока движка нет — подключаю заново (геймпад %s): %s; локальных игроков %s", tostring(P2_PAD), ok and cname(r) or tostring(r), tostring(n))

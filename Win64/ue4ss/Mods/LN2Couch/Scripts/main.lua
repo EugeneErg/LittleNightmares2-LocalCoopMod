@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.253"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.254"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3926,6 +3926,7 @@ function curtainTick()
   -- v0.9.251: адреса героев числами — для перехватов (метки анимации), которые срабатывают в миг удаления героев
   HADDR = { mono = addrOf(S.mono), clone = (AV and AV.state == "on") and addrOf(AV.pawn) or nil, partner = addrOf(LDG and LDG.partner),
     six = addrOf(S.six), sixRef = valid(S.six) and refOf(S.six) or nil, monoRef = valid(S.mono) and refOf(S.mono) or nil }
+  pcall(antUnhookTick)   -- v0.9.254
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   pcall(p2SpecTick)   -- v0.9.242
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
@@ -15297,11 +15298,16 @@ end
 -- v4.49 (разбор): доходят ли до клона метки анимации (OnAnimNotify в
 -- управлении героя) — 2 с после того, как клон начал брать предмет
 ANT = ANT or { hooked = false, untilF = -1, n = 0 }
+-- v0.9.254: ЗАМЕР v0.9.253 (13:41:17): фатал в этом перехвате остался, хотя его код уже выходил сразу, ничего не трогая, —
+-- падает сам UE4SS, обслуживая перехват метки, пришедшей удалённому компоненту старого Моно при пересоздании героев.
+-- Значит, перехват не должен стоять, когда не нужен: ставится только при клоне (метки клона), снимается (UnregisterHook)
+-- после окна разбора, если клона нет. В кооперативе с Шестой игрока 2 не ставится вовсе
 function antHook()
   if ANT.hooked then return end
+  if not (AV and AV.state == "on") then return end
   ANT.hooked = true
   local ok, e = pcall(function()
-    RegisterHook("/Script/Helios.FlowControlComponent:OnAnimNotify", function(ctx, notifier, nm)
+    ANT.pre, ANT.post = RegisterHook("/Script/Helios.FlowControlComponent:OnAnimNotify", function(ctx, notifier, nm)
       SPT("перехват метки анимации")
       -- v0.9.251: ФАТАЛ 14.12 13:28:04 после смерти (UE4SS+0x3E8195, чтение 0x1E31A0A18 — как v8.49): метка анимации пришла
       -- в миг пересоздания героев, а перехват звал valid()/GetAddress у сохранённых AV.pawn/S.mono — их уже удалили.
@@ -15336,6 +15342,14 @@ function antHook()
     end)
   end)
   log("метки анимации: перехват OnAnimNotify — %s", ok and "есть" or tostring(e):sub(1, 100))
+  if not ok then ANT.hooked = false end
+end
+function antUnhookTick()
+  if not ANT.hooked then return end
+  if (AV and AV.state == "on") or S.frames <= (ANT.untilF or -1) + 10 then return end
+  local ok, e = pcall(function() UnregisterHook("/Script/Helios.FlowControlComponent:OnAnimNotify", ANT.pre, ANT.post) end)
+  ANT.hooked = false
+  log("метки анимации: перехват OnAnimNotify снят (клона нет) — %s", ok and "ok" or tostring(e):sub(1, 100))
 end
 -- v5.70: разбор «приземление клона → падение Моно»
 LDG = LDG or { mm = nil, n = 0 }

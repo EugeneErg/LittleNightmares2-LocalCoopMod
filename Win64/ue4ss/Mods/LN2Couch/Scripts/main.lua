@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.263"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.264"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3099,12 +3099,14 @@ function preSpawnPlace(start)
   -- v6.77: точка игры далеко от записанного места Моно (> 15 м) — значит, точку создал не Моно (клон зашёл в зону
   -- контрольной точки: сохранение «чердак», а Моно в сарае). Переносить такую точку нельзя: её «сон/пробуждение»
   -- через ~6 с перезапускает появление (журналы v6.71–v6.76). Моно — где ставит игра; Шестая — на своё место
+  -- v0.9.264: «далеко ли точка от записанного Моно» (порог 15 м, v6.77/v0.9.235) больше не решает: что запись — этой точки,
+  -- проверил posLookup по факту (startPath). Журнал 14:45:37: точку DarknessPuzzle поставила Шестая (Моно в сарае, 54 м),
+  -- её скорректированное место — 16,4 м от точки → «точку создал не Моно», Моно остался на чердаке. Точку переносим всегда
+  -- (как v0.9.235 для «поставила Шестая»: сон/пробуждение у перенесённой точки снят в v6.73 — мод не будит Моно)
   local farM, bySix = false, false
   pcall(function()
     local l = start:K2_GetActorLocation()
-    farM = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2) > 1500
-    -- v0.9.235: точку поставила Шестая игрока 2 (у точки игры записана она) — запись настоящая, Моно — на своё место
-    if farM and p.c and math.sqrt((l.X - p.c.x)^2 + (l.Y - p.c.y)^2 + (l.Z - p.c.z)^2) <= 1500 then farM, bySix = false, true end
+    bySix = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2) > 1500   -- только для журнала
   end)
   if bySix then log("появление: точку %s поставила Шестая игрока 2 (Моно был далеко) — точку возрождения переношу на записанное место Моно", start:GetFName():ToString()) end
   if farM then log("появление: точка %s далеко от записанного места Моно — её создал не Моно; Моно где ставит игра", start:GetFName():ToString())
@@ -17395,7 +17397,7 @@ function deathHooksInit()
         -- а игра была уже на новой — герои вставали в прошлой зоне. Теперь это отсекает posLookup (v6.79/v0.9.235): запись не от
         -- текущей точки игры (ни один записанный герой не ближе 15 м к её точке возрождения) не применяется — тогда места игры
         if COOPCFG and COOPCFG.coop then
-          POS.armed = true; POS_LOAD = nil
+          POS.armed = true; POS_LOAD = nil; POS.snap = nil
           -- v8.15: «20 с после появления Моно» (v5.73) считался от СТАРОГО Моно (он жив до пересоздания героев): журнал v8.14
           -- 01:38:06 — через такт posTick снял POS.armed и вернул точки возрождения, путь загрузки (точка и спаунер Шестой
           -- до появления, части заранее) не сработал; места ставились переносом после появления. Отсчёт — с нового Моно
@@ -25052,7 +25054,7 @@ pcall(function()
   RegisterLoadMapPreHook(function()
     COOPM.items = {}; COOPM.open = nil; COOPM.reenableAt = nil; COOPM.pressed = nil; COOPM.faded = nil; COOPM.pend = {}
     if WHO and WHO.fn then pcall(whoCall, { "untrackall=1" }) end
-    POS.loadAt = S.frames; POS.ring = {}
+    POS.loadAt = S.frames; POS.ring = {}; POS.snap = nil
     -- библиотека «кто игрок» — выключить сразу (объекты героев сейчас удаляются)
     if WHO and WHO.fn and WHO_ON then pcall(whoCall, { "on=0", "mono=0", "clone=0" }); WHO_ON = false; WHO.key = "off" end
   end)
@@ -29106,11 +29108,16 @@ function posLookup()
         if valid(st) and st:IsCurrentCheckpoint() then local fn = st:GetFullName(); curStart = fn:match("^%S+%s+(.+)$") or fn end
       end
     end)
+    -- v0.9.264: игра могла уже поставить НОВУЮ точку после появления героев (журнал 14:46:28–33: возврат к DarknessPuzzle,
+    -- Моно появился в сарае — в зоне точки SideYard, игра сразу сделала её текущей). Загружали мы эту запись — в пределах той же
+    -- загрузки/перезапуска она остаётся нашей (снимок POS.snap, сбрасывается новой загрузкой/RespawnPlayer)
+    if curStart and curStart ~= recStart and POS.snap and POS.snap.hash == hash then return POS.snap.p, hash, POS.snap.why end
     if curStart and curStart ~= recStart then
       if POS.farSaid ~= hash then POS.farSaid = hash; log("позиции: точка %s — запись от другой точки игры (в записи %s, у игры %s): не применяю, герои — где ставит игра", hash:sub(1, 8), recStart:match("[^%.]+$") or recStart, curStart:match("[^%.]+$") or curStart) end
       return nil
     end
   end
+  if recStart then POS.snap = { hash = hash, p = p, why = why } end
   return p, hash, why
 end
 

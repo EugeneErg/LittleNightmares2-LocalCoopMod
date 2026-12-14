@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.275"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.276"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3956,6 +3956,7 @@ function curtainTick()
   pcall(antUnhookTick)   -- v0.9.254
   pcall(p2CtlWatchTick)   -- v0.9.262: разбор
   pcall(startKeepTick)   -- v0.9.266
+  if S.frames % 15 == 7 then pcall(function() local l = FindFirstOf("LVL_GC_570_ToolShed_C"); if valid(l) then shedWallTick(l) end end) end   -- v0.9.276: не только пока дверь есть
   pcall(levelHoldTick)   -- v0.9.267
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   pcall(p2SpecTick)   -- v0.9.242
@@ -22914,28 +22915,46 @@ VISH = VISH or { act = {}, ver = 0 }
 VISH.act = VISH.act or {}
 function vishWant(e, side) if e[side] ~= nil then return e[side] end return e.d end
 function vishWorldHidden(e) return vishWant(e, "Моно") and vishWant(e, "Шестая") end
+-- общий разбор команды «скрыть/показать деталь» (v0.9.276: и SetVisibility компонента — так прячет фасад охотничьего сарая)
+function vishCommand(a, h, setWorldHidden)
+  local cn = cname(a)
+  if cn:find("Pawn") or cn:find("Controller") or cn:find("Camera") or cn:find("Light") then return end
+  local side = TRIGCTX.hero
+  local key = addrOf(a); if not key then return end
+  local e = VISH.act[key]
+  if not e then
+    local d = false; pcall(function() d = a.bHidden == true end)
+    pcall(function() local rc = a:K2_GetRootComponent(); if valid(rc) and rc.bVisible == false then d = true end end)
+    e = { ref = refOf(a), d = d }
+    VISH.act[key] = e
+  end
+  e[side] = h
+  local wh = vishWorldHidden(e)
+  setWorldHidden(wh)
+  VISH.ver = VISH.ver + 1; HVW.sig = {}
+  VISH.logN = (VISH.logN or 0) + 1
+  if VISH.logN <= 60 then log("стены: сценарий %s %s (%s) из-за героя %s — у Моно %s, у Шестой %s (было %s)", h and "прячет" or "показывает", a:GetFName():ToString(), cn, side, vishWant(e, "Моно") and "скрыта" or "видна", vishWant(e, "Шестая") and "скрыта" or "видна", e.d and "скрыта" or "видна") end
+end
 pcall(function()
   RegisterHook("/Script/Engine.Actor:SetActorHiddenInGame", function(ctx, hid)
     if not (HVW.active and TRIGCTX and TRIGCTX.frame == S.frames) then return end
     pcall(function()
       local a = ctx:get()
-      local cn = cname(a)
-      if cn:find("Pawn") or cn:find("Controller") or cn:find("Camera") or cn:find("Light") then return end
-      local h = hid:get()
-      local side = TRIGCTX.hero
-      local key = addrOf(a); if not key then return end
-      local e = VISH.act[key]
-      if not e then
-        local d = false; pcall(function() d = a.bHidden == true end)
-        e = { ref = refOf(a), d = d }
-        VISH.act[key] = e
-      end
-      e[side] = h
-      local wh = vishWorldHidden(e)
-      hid:set(wh)
-      VISH.ver = VISH.ver + 1; HVW.sig = {}
-      VISH.logN = (VISH.logN or 0) + 1
-      if VISH.logN <= 40 then log("стены: сценарий %s %s (%s) из-за героя %s — у Моно %s, у Шестой %s (было %s)", h and "прячет" or "показывает", a:GetFName():ToString(), cn, side, vishWant(e, "Моно") and "скрыта" or "видна", vishWant(e, "Шестая") and "скрыта" or "видна", e.d and "скрыта" or "видна") end
+      vishCommand(a, hid:get() == true, function(wh) hid:set(wh) end)
+    end)
+  end)
+end)
+pcall(function()
+  RegisterHook("/Script/Engine.SceneComponent:SetVisibility", function(ctx, vis)
+    if not (HVW.active and TRIGCTX and TRIGCTX.frame == S.frames) then return end
+    pcall(function()
+      local c = ctx:get()
+      local a = c:GetOwner()
+      if not valid(a) then return end
+      -- только корень детали (вся деталь), не отдельные части героев/предметов
+      local rc = nil; pcall(function() rc = a:K2_GetRootComponent() end)
+      if not (valid(rc) and addrOf(rc) == addrOf(c)) then return end
+      vishCommand(a, vis:get() == false, function(wh) vis:set(not wh) end)
     end)
   end)
 end)
@@ -26767,6 +26786,24 @@ function shedWallTick(lvl)
   pcall(function() if valid(S.six) then inS = trg:IsOverlappingActor(S.six) end end)
   local any = inM or inS
   local now = S.frames
+  -- v0.9.276: ПО КАЖДОМУ ГЕРОЮ. Пользователь (18:02, ToolShed): «Моно снаружи, Шестая внутри — стену видно обоим». Вместо общего
+  -- «внутри хоть один» — событие уровня проигрывается для каждого героя отдельно (TRIGCTX — его герой), а команды показа/скрытия
+  -- деталей перехват переводит на экран этого героя (vishCommand). Работает, когда экраны свои (HVW.active)
+  if HVW and HVW.active then
+    SHEDWALL.per = SHEDWALL.per or {}
+    for side, inside in pairs({ ["Моно"] = inM, ["Шестая"] = inS }) do
+      if SHEDWALL.per[side] ~= inside then
+        SHEDWALL.per[side] = inside
+        TRIGCTX = { hero = side, frame = S.frames, zone = "Trigger_PlayerInShed (мод)" }
+        local ok = pcall(function() lvl:SetShedWallHidden(not inside) end)
+        TRIGCTX = nil
+        log("сарай: %s %s — фасад на его экране %s (%s)", side, inside and "внутри" or "снаружи", inside and "скрыт" or "виден", ok and "ok" or "ошибка")
+      end
+    end
+    SHEDWALL.any = nil
+    return
+  end
+  SHEDWALL.per = nil
   -- смена «кто-то внутри» — или раз в секунду, пока внутри только Шестая (сценарий мог показать фасад по Моно)
   if any ~= SHEDWALL.any or (any and not inM and now - (SHEDWALL.at or 0) >= 30) then
     local ok = pcall(function() lvl:SetShedWallHidden(not any) end)

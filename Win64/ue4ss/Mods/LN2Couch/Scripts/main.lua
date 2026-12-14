@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.277"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.278"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -27618,7 +27618,8 @@ function duoGateTick()
                 local w = key .. (vin[side] and "in" or "out")
                 if DUOG.vper[side] ~= w then
                   DUOG.vper[side] = w
-                  local arg = vin[side] and g.view.inArg or g.view.outArg
+                  -- не «a and x or y»: inArg = false — такое выражение всегда давало outArg (v0.9.277, мост sh4)
+                  local arg = g.view.outArg; if vin[side] then arg = g.view.inArg end
                   TRIGCTX = { hero = side, frame = S.frames, zone = g.view.inside .. " (мод)" }
                   local ok, e = pcall(function() lsa[g.view.fn](lsa, arg) end)
                   TRIGCTX = nil

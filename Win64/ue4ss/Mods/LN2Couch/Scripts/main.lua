@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.295"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.296"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19562,6 +19562,86 @@ function pfeCast(v)
   for _, z in ipairs(PFE_CAST[lv] or {}) do if z == nm then return true end end
   return false
 end
+-- v0.9.296: ТРУБА ИЗ ДВЕРИ — ОРУЖИЕ (кооперативный морг). Пользователь: «вторая палка, которая выпала из двери, тоже
+-- станет игровой» и «чтоб выглядела как та, что задумана там лежать». Опыты pp2–pp6 (мост): BP_ItemWeapon_C из класса
+-- образца, родная сетка SM_ItemWeapon_Pipe01 остаётся (хват, удар, физика) и невидима; к ней прикреплена сама труба
+-- уровня. Длинная ось у сеток разная (оружие — X, труба — Z): оружие ставится осью X по оси Z трубы (MakeRotFromX),
+-- труба крепится KeepWorld и сдвигается назад так, чтобы её передний конец совпал с концом родной (иначе уходит в пол,
+-- держат за кончик). Включается, когда ролик рук сыгран (руки уже идут). Уровень выгружен — труба пропала — оружие
+-- убираю (иначе висело бы невидимое без трубы). Таблица — данные: новая труба = новая строка
+PROPWPN_LIST = {
+  { lvl = "LVL_3_355_MorgueHandRoom", actor = "SM_PipeKit01_PipeStraight_MediumBent_5", after = "SEQ_MorgueHandEnter", like = "SM_ItemWeapon_Pipe01" },
+}
+PROPWPN = PROPWPN or { done = {} }
+function propWpnFind(lvl, name, cls)
+  for _, a in ipairs(FindAllOf(cls) or {}) do
+    if valid(a) then
+      local full = a:GetFullName()
+      if full:find("/" .. lvl .. ".", 1, true) and full:match("PersistentLevel%.([^%.]+)$") == name then return a end
+    end
+  end
+end
+function propWpnTemplate(like)
+  for _, o in ipairs(FindAllOf("BP_ItemWeapon_C") or {}) do
+    local ok, m = pcall(function() return o.SM_Weapon.StaticMesh end)
+    if ok and valid(m) and m:GetFName():ToString() == like then return o, m end
+  end
+end
+function propWpnMake(e, pipe)
+  local tpl, nat = propWpnTemplate(e.like)
+  if not tpl then return nil, "нет образца " .. e.like end
+  local gs = UEHelpers.GetGameplayStatics()
+  local km = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+  local pc = pipe.StaticMeshComponent
+  local l = pipe:K2_GetActorLocation()
+  local rot = km:MakeRotFromX(pipe:GetActorUpVector())
+  local t = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = l.X, Y = l.Y, Z = l.Z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+  local a = gs:BeginDeferredActorSpawnFromClass(S.pc1, tpl:GetClass(), t, 1, S.pc1)
+  local w = gs:FinishSpawningActor(a, t)
+  if not valid(w) then return nil, "оружие не создалось" end
+  local c = w.SM_Weapon
+  pcall(function() c:SetStaticMesh(nat) end)
+  pcall(function() w.CurrentWeaponMesh = nat end)
+  w:K2_SetActorLocationAndRotation({ X = l.X, Y = l.Y, Z = l.Z }, { Pitch = rot.Pitch, Yaw = rot.Yaw, Roll = rot.Roll }, false, {}, true)
+  pc:SetMobility(2)
+  pc:SetCollisionEnabled(0)
+  pc:K2_AttachToComponent(c, FName("None"), 1, 1, 1, false)
+  local b = pc.StaticMesh:GetBounds()
+  local nb = nat:GetBounds()
+  local len = (b.Origin.Z + b.BoxExtent.Z) * pc.RelativeScale3D.Z
+  local tip = nb.Origin.X + nb.BoxExtent.X
+  pc:K2_SetRelativeLocation({ X = tip - len, Y = 0, Z = 0 }, false, {}, true)
+  pcall(function() pipe:SetActorHiddenInGame(false) end)
+  pcall(function() pc:SetVisibility(true, false) end)
+  c:SetVisibility(false, false)
+  return w, string.format("длина трубы %.0f, конец родной %.0f, сдвиг %.0f", len, tip, len - tip)
+end
+function propWeaponTick()
+  for _, e in ipairs(PROPWPN_LIST) do
+    local key = e.lvl .. ":" .. e.actor
+    local d = PROPWPN.done[key]
+    if d then
+      if not valid(d.pipe) then
+        if valid(d.w) then pcall(function() d.w:K2_DestroyActor() end) end
+        PROPWPN.done[key] = nil
+        log("труба-оружие %s: уровень выгружен — оружие убрано", e.actor)
+      end
+    elseif S.coop then
+      local pipe = propWpnFind(e.lvl, e.actor, "StaticMeshActor")
+      local seq = pipe and propWpnFind(e.lvl, e.after, "LevelSequenceActor")
+      if seq and seqPlayed(seq) then
+        local ok, w, why = pcall(propWpnMake, e, pipe)
+        if ok and w then
+          PROPWPN.done[key] = { w = w, pipe = pipe }
+          log("труба-оружие %s: стала оружием (%s)", e.actor, why)
+        else
+          PROPWPN.done[key] = { pipe = pipe }  -- не повторять каждый такт до выгрузки уровня
+          log("труба-оружие %s: не вышло — %s", e.actor, tostring(ok and why or w))
+        end
+      end
+    end
+  end
+end
 function pawnFilterTick()
   local on = SIX_PLAYER and S.coop
   if not on then
@@ -28572,6 +28652,7 @@ function sixPlayerTick()
   if not ORL.cur and ORDR and ORDR.cur and valid(ORDR.cur.o) then pcall(orlAdopt, ORDR.cur.o, "ИИ уже исполняет") end
   if S.frames % 150 == 40 then local okQ, eQ = pcall(squeezeGapTick); if not okQ then log("щели: ошибка %s", tostring(eQ)) end end
   if S.frames % 30 == 7 then local okF, eF = pcall(pawnFilterTick); if not okF then log("зоны: равноправие — ошибка %s", tostring(eF)) end end
+  if S.frames % 30 == 17 then local okW, eW = pcall(propWeaponTick); if not okW then log("труба-оружие: ошибка %s", tostring(eW)) end end
   if S.frames % 5 == 2 then local okM, eM = pcall(moveOrderTick); if not okM then log("иди в место: ошибка %s", tostring(eM)) end end
   if S.frames % 10 == 3 then local okC, eC = pcall(spChainTick); if not okC then log("цепочка точек: ошибка %s", tostring(eC)) end end
   if S.frames % 5 == 1 then local okT, eT = pcall(orlTick); if not okT then log("эстафета приказа: ошибка %s", tostring(eT)); local rr = ORL.cur; if rr then pcall(orlUnrootAll, rr) end; ORL.cur = nil end end

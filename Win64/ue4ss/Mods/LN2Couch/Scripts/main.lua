@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.284"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.285"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2026,6 +2026,46 @@ function refAlive(r)
     return PK_u64(it[1], 0) == r.a and (PK_u32(it[1], 8) & 0x30000000) == 0
   end)
   return ok and res == true
+end
+-- v0.9.285: ССЫЛКИ ПАЧКОЙ — одним чтением памяти на всю пачку (детали части уровня: их тысячи; refOf/refAlive по одной —
+-- по 1–4 обращения к библиотеке на каждую)
+function refsMake(objs)
+  local reqs, addrs = {}, {}
+  for i, o in ipairs(objs) do local a = nil; pcall(function() a = o:GetAddress() end); addrs[i] = a; if a then reqs[#reqs + 1] = { a + 0xC, 4 } end end
+  local q = peekRun(reqs)
+  if not q then return {} end
+  local out, k = {}, 0
+  for i, o in ipairs(objs) do
+    local a = addrs[i]
+    if a then k = k + 1; local h = q[k]; if h and h ~= "ERR" then out[#out + 1] = { o = o, a = a, i = PK_i32(h, 0) } end end
+  end
+  return out
+end
+function refsAlive(refs)
+  local res = {}
+  if not (WHO and WHO.uoaAddr) or #refs == 0 then return res end
+  local q = peekRun({ { WHO.uoaAddr + 0x10, 8 }, { WHO.uoaAddr + 0x24, 4 } })
+  if not q or q[1] == "ERR" or q[2] == "ERR" then return res end
+  local chunks, num = PK_u64(q[1], 0), PK_i32(q[2], 0)
+  if chunks == 0 then return res end
+  local need, cidx = {}, {}
+  for _, r in ipairs(refs) do
+    if r.i and r.i >= 0 and r.i < num then local c = r.i // 65536; if not need[c] then need[c] = true; cidx[#cidx + 1] = c end end
+  end
+  local creq = {}; for _, c in ipairs(cidx) do creq[#creq + 1] = { chunks + c * 8, 8 } end
+  local cq = peekRun(creq); if not cq then return res end
+  local cptr = {}; for j, c in ipairs(cidx) do local h = cq[j]; if h and h ~= "ERR" then cptr[c] = PK_u64(h, 0) end end
+  local ireq, iref = {}, {}
+  for _, r in ipairs(refs) do
+    local cp = r.i and r.i >= 0 and r.i < num and cptr[r.i // 65536]
+    if cp and cp ~= 0 then ireq[#ireq + 1] = { cp + (r.i % 65536) * 0x18, 12 }; iref[#iref + 1] = r end
+  end
+  local iq = peekRun(ireq); if not iq then return res end
+  for j, r in ipairs(iref) do
+    local h = iq[j]
+    if h and h ~= "ERR" and PK_u64(h, 0) == r.a and (PK_u32(h, 8) & 0x30000000) == 0 then res[r] = true end
+  end
+  return res
 end
 function camPeekNames()
   PK.idx, PK.poi = {}, {}
@@ -22838,14 +22878,14 @@ function monoStreamHooks()
 end
 -- v5.61: невидимое — для каждого экрана своё (PlayerController.HiddenActors)
 HVW = HVW or { vols = nil, volsAt = -9999, lvc = {}, sig = {}, active = false }
-function hvwLevelActors(name)
+function hvwLevelActors(name, countOnly)
   local gs = UEHelpers.GetGameplayStatics()
   local lv = nil; pcall(function() lv = gs:GetStreamingLevel(S.pc1, FName(name)) end)
   local L = nil; pcall(function() if lv and lv:IsValid() then L = lv:GetLoadedLevel() end end)
-  if not (L and L:IsValid()) then return {} end
+  if not (L and L:IsValid()) then if countOnly then return 0 end; return {} end
   local la = L:GetAddress()
   local c = HVW.lvc[name]
-  if c and c.la == la then return c.list end
+  if c and c.la == la and c.refs then if countOnly then return #c.refs end; return hvwAliveOf(name) end
   -- v0.9.275: ВСЕ детали части уровня — по принадлежности (владелец — сама часть). Было: сначала ActorCluster (кластер сборки
   -- мусора — лишь часть деталей), полный перебор — только если кластер пуст. Замер rf6 (17:45): между камерой Шестой и ней —
   -- BP_BlackBorderPlane23 из LVL_GC_142_Cabin_Front, не попавший ни в один список скрытого (крыша/чёрная плоскость у обоих).
@@ -22856,9 +22896,25 @@ function hvwLevelActors(name)
       if a:IsValid() and a:GetOuter():GetAddress() == la then list[#list + 1] = a end
     end)
   end
-  HVW.lvc[name] = { la = la, list = list }
-  log("экраны: в части уровня %s — %d предметов (прячу их на экране героя в зоне)", name, #list)
-  return list
+  -- v0.9.285: храним ССЫЛКИ (адрес + индекс), не объекты. Фатал 21:35:47 (больница, LVL_3_260_Prosthetics_HandIntro, 1514
+  -- деталей): список был собран раньше, часть деталей игра с тех пор удалила — их адреса ушли в HiddenActors Моно, движок при
+  -- отрисовке перебрал части удалённой детали (exe+0x12154E0, GetComponents, чтение 0x20000000D). Живость — при каждой выдаче
+  local refs = refsMake(list)
+  HVW.lvc[name] = { la = la, refs = refs }
+  log("экраны: в части уровня %s — %d предметов (прячу их на экране героя в зоне)", name, #refs)
+  if countOnly then return #refs end
+  return hvwAliveOf(name)
+end
+-- живые детали части из запомненного списка (умершие выбрасываются из списка насовсем)
+function hvwAliveOf(name)
+  local c = HVW.lvc[name]
+  if not (c and c.refs) then return {} end
+  local alive = refsAlive(c.refs)
+  local keep, out = {}, {}
+  for _, r in ipairs(c.refs) do if alive[r] then keep[#keep + 1] = r; out[#out + 1] = r.o end end
+  if #keep ~= #c.refs then log("экраны: в части уровня %s удалено %d деталей — не прячу их", name, #c.refs - #keep) end
+  c.refs = keep
+  return out
 end
 function hvwApply(pc, names, tag)
   if not valid(pc) then return end
@@ -22951,7 +23007,7 @@ pcall(function()
         local st0 = sub:get()
         local nm0 = "?"; pcall(function() nm0 = st0.mLevelName:ToString() end)
         local canView = HVW.appendOk ~= false
-        if canView then local okA, n0 = pcall(function() return #hvwLevelActors(nm0) end); canView = okA and n0 > 0 end
+        if canView then local okA, n0 = pcall(function() return hvwLevelActors(nm0, true) end); canView = okA and n0 > 0 end
         if canView then
           st0.mLevelName = FName("None")
           HVW.blocked = (HVW.blocked or 0) + 1
@@ -23082,7 +23138,7 @@ function hvwTick()
       local canView = false
       if reqs > 0 and inM then
         canView = HVW.appendOk ~= false
-        if canView then for _, nm in ipairs(e.names) do if #hvwLevelActors(nm) == 0 then canView = false end end end
+        if canView then for _, nm in ipairs(e.names) do if hvwLevelActors(nm, true) == 0 then canView = false end end end
       end
       local cloneNeed = false
       if reqs > 0 and inM then
@@ -23095,7 +23151,7 @@ function hvwTick()
       end
       -- v0.9.272: общее «спрятать» снимаем всегда, когда его можно заменить своим на экране (у Моно — тоже)
       local canAny = HVW.appendOk ~= false
-      if canAny then for _, nm in ipairs(e.names) do if #hvwLevelActors(nm) == 0 then canAny = false end end end
+      if canAny then for _, nm in ipairs(e.names) do if hvwLevelActors(nm, true) == 0 then canAny = false end end end
       if reqs > 0 and canAny then
         pcall(function() v:UnhideSublevels() end)
         HVW.rel = (HVW.rel or 0) + 1

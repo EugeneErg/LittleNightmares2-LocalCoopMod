@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.268"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.269"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17226,6 +17226,28 @@ function sixWakeTick()
   SIXWAKE.orig = {}
   if n > 0 then log("возрождение: спаунеры Шестой — «сразу проснуться» как было (%d)", n) end
 end
+-- v0.9.269: КОРЕНЬ «игра убирает контроллер игрока 2 при перезапуске» (exe, execDespawnAI 0x1301B40): спаунер, убирая
+-- своего героя, уничтожает и его КОНТРОЛЛЕР — `if (pawn->Controller) Destroy(Controller); Destroy(pawn)`. При перезапуске
+-- спаунер убирает Шестую, а её контроллер — контроллер игрока 2. (Совпадает с v8.01: с клоном, когда игрок 2 правил клоном, а
+-- Шестой — ИИ, перезапуск игрок 2 переживал.) Поэтому перед пересозданием героев контроллер игрока 2 отцепляется от Шестой
+-- (живую — ИИ, неживую — просто отпустить): спаунер уничтожит её ИИ-контроллер, а не игрока 2
+function p2DetachForReload(why)
+  local pc = SIXP and SIXP.pc
+  local had = SIXP and SIXP.on
+  pcall(sixPlayerRelease, why)
+  local un = false
+  pcall(function()
+    if valid(pc) then
+      local pw = nil; pcall(function() pw = pc.Pawn end)
+      if valid(pw) and cname(pw):find("Six") then pc:UnPossess(); un = true end
+    end
+  end)
+  if had or un then log("второй игрок: перед пересозданием героев (%s) отцеплен от Шестой — спаунер убирает её вместе с контроллером%s", tostring(why), un and " (была неживая — отпустил)" or "") end
+end
+function reloadPendingSet(why)
+  RSPW = { pending = S.frames, why = why, monoName = monoNameNow() }
+  pcall(p2DetachForReload, why)
+end
 P2DEATH = P2DEATH or {}
 -- v0.9.268: время затемнения после подтверждённой смерти игрока — из настроек игры (CDO SpawningAndDeathSystemsProjectSettings,
 -- +0x2C; так читает его execConfirmKill). Плюс соседние поля в журнал — один раз, для базы знаний
@@ -17415,7 +17437,7 @@ function deathHooksInit()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
       -- v0.9.255/256: игра начала пересоздавать героев; имя Моно до пересоздания — если смерть его уже запомнила, оставляем
       -- v0.9.261: всегда заново — каждый RespawnPlayer начинает своё пересоздание; имя — Моно в этот миг (старый)
-      RSPW = { pending = S.frames, why = "RespawnPlayer", monoName = monoNameNow() }
+      pcall(reloadPendingSet, "RespawnPlayer")
       pcall(p2SpecSet, true, "возрождение")   -- v0.9.242
       pcall(sixWakeArm, "перезапуск с точки")
       pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end)
@@ -25637,6 +25659,12 @@ function playpalBoundsTick()
           -- LocalPlayer), потом подключает заново (v7.62). Без этого игра уничтожала контроллер второго, а LocalPlayer id=1
           -- оставался пустым (мост bk22) — CreatePlayer после этого nil. RestartLevel (v8.10/8.11) убран: полная
           -- перезагрузка, опыт bk42 — фатал. Места — как после загрузки (POS.restart, v5.79, перехват RespawnPlayer)
+          -- v0.9.269: смерть Моно — игра сама перезапустит точку (без RespawnPlayer): игрока 2 отцепить заранее
+          if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and not nmOf(ctx):find("RestartFromCheckpoint") then
+            local monoVictim = false
+            pcall(function() monoVictim = valid(S.mono) and nmOf(ctx):find(S.mono:GetFName():ToString(), 1, true) ~= nil end)
+            if monoVictim then pcall(reloadPendingSet, "смерть Моно") end
+          end
           if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and not nmOf(ctx):find("RestartFromCheckpoint") then
             -- v0.9.62: игра подтвердила смерть — перезапуск с точки её путём; своё возрождение Шестой (p2DeathTick) отменяем.
             -- Журнал 21:48:34–40: зона смерти убила Шестую-игрока → ConfirmKill → игра пересоздала героев (38.6), а через 2,5 с
@@ -28211,6 +28239,17 @@ function sixPlayerTick()
     return
   end
   SIXP.noPcSince = nil
+  -- v0.9.269: контроллер игрока 2 пережил перезапуск — Шестую не брать, пока игра не пересоздала героев (новый Моно у игрока 1)
+  if RSPW and RSPW.pending then
+    local nm, ctl = monoNameNow()
+    if nm and nm ~= RSPW.monoName and ctl then
+      log("Шестая — второй игрок: игра пересоздала героев (%s, %.1f с), контроллер игрока 2 на месте — беру новую Шестую", RSPW.why or "?", (S.frames - RSPW.pending) / 10)
+      RSPW.pending = nil
+    else
+      if (S.frames - RSPW.pending) % 50 == 0 then log("Шестая — второй игрок: жду, пока игра пересоздаст героев (%s, %.0f с): Моно сейчас %s, был %s", RSPW.why or "?", (S.frames - RSPW.pending) / 10, tostring(nm), tostring(RSPW.monoName)) end
+      return
+    end
+  end
   local need = nil; pcall(function() need = sixNeeded() end)
   -- из причин «нужна» — только сюжетные (приказ сценария, особая подсадка, сцена у точки); остальные — про клона
   if need and not (need:find("^приказ") or need:find("^особая подсадка") or need:find("^сцена у точки")) then need = nil end

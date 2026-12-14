@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.280"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.281"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1346,6 +1346,27 @@ end
 -- больше не создаётся (он «только зритель»), v0.9.78 запретил создавать Шестую «на всякий случай». Здесь не на всякий: в записи
 -- точки (pos.txt) Шестая есть и её место известно — значит, вернуть её: ближайший к её месту спаунер Шестой (не переодевание и не
 -- тот, кого слушает сценарий) встаёт на её место (как preSpawnPlace) и создаёт её; дальше — обычное включение кооператива
+-- v0.9.281: части уровня, в которых лежит деталь под точкой (пол): рамка детали накрывает точку по X/Y и по высоте от 2,5 м ниже
+-- до 0,6 м выше. Только загруженные (деталь существует); видимость — дело вызывающего (держание LVHOLD)
+function levelsUnderPoint(c)
+  local found, list = {}, {}
+  for _, a in ipairs(FindAllOf("StaticMeshActor") or {}) do
+    pcall(function()
+      local o, e = {}, {}
+      a:GetActorBounds(false, o, e, false)
+      if not (o.X and e.X) then return end
+      if math.abs(c.x - o.X) <= e.X and math.abs(c.y - o.Y) <= e.Y and o.Z + e.Z >= c.z - 250 and o.Z - e.Z <= c.z + 60 then
+        local n = a:GetFullName():match("/([%w_]+)%.[%w_]+:PersistentLevel")
+        if n and not n:find("^PLVL_") and not found[n] then found[n] = a:GetFName():ToString(); list[#list + 1] = n end
+      end
+    end)
+  end
+  if #list > 0 then
+    local t = {}; for _, n in ipairs(list) do t[#t + 1] = n .. " (" .. found[n] .. ")" end
+    log("части под местом (%.0f, %.0f): %s", c.x, c.y, table.concat(t, ", "))
+  end
+  return list
+end
 SIXREST = SIXREST or {}
 function sixRestoreTick()
   if not (SIX_PLAYER and S.coopWant and not S.coop and POS and POS.armed) then return end
@@ -1371,6 +1392,14 @@ function sixRestoreTick()
     if SIXREST.lvFor ~= (POS.loadAt or 0) .. ":" .. tostring(SIXREST.since) then
       SIXREST.lvFor = (POS.loadAt or 0) .. ":" .. tostring(SIXREST.since)
       local got = {}; pcall(function() got = preSpawnLevels({ X = c.x, Y = c.y, Z = c.z }) end)
+      -- v0.9.281: И ЧАСТИ, ГДЕ ЛЕЖИТ САМ ПОЛ. Мост fl11 (больница, 18:47): пол под её местом — SM_HospitalFloor_800x893_4 из
+      -- LVL_3_375_PatientFuseRoom; часть загружена, но невидима (видимой её делает игра, когда рядом Моно), а зоны подгрузки
+      -- у этого места её не называют (они — «где стоит игрок»). Ждали пол 315 с, пока Моно не подошёл. По факту: загруженные
+      -- части, чья деталь накрывает место по вертикали, — держим видимыми вместе с частями зон
+      pcall(function()
+        local have = {}; for _, n in ipairs(got) do have[n] = true end
+        for _, n in ipairs(levelsUnderPoint(c)) do if not have[n] then have[n] = true; got[#got + 1] = n end end
+      end)
       -- v0.9.267: журнал 15:07:32–51 — заказ один раз, игра тут же снимает части (Моно в сарае, части выбираются по нему).
       -- Держим каждый такт (levelHoldTick), пока Шестая не создана или загрузка не кончилась
       LVHOLD.six = { names = got or {}, ctx = m, why = "место Шестой из записи" }

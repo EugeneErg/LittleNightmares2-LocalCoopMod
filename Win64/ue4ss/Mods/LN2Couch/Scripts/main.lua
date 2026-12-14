@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.264"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.265"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1365,8 +1365,17 @@ function sixRestoreTick()
   local c = p.c
   local fz = nil; pcall(function() fz = floorZAt(c.x, c.y, c.z, { m }) end)
   if not fz then
-    if S.frames - SIXREST.since < 160 then return end
-    SIXREST.mono = addrOf(m); log("Шестая из записи: у её места (%.0f, %.0f) пола нет за 10 с — не создаю", c.x, c.y); return
+    -- v0.9.265: журнал 14:50:41–51 (Моно в сарае, Шестая записана на чердаке): «пола нет за 10 с — не создаю». Части уровня у
+    -- её места никто не заказывал (спаунера у точки нет, держание частей — только у существующей Шестой) — пол и не мог
+    -- появиться. Заказываем части у её места сами и ждём пол без срока (пока идёт эта загрузка — POS.armed)
+    if SIXREST.lvFor ~= POS.loadAt then
+      SIXREST.lvFor = POS.loadAt
+      local got = {}; pcall(function() got = preSpawnLevels({ X = c.x, Y = c.y, Z = c.z }) end)
+      log("Шестая из записи: у её места (%.0f, %.0f) пола пока нет — заказал части: %s", c.x, c.y, table.concat(got or {}, ",") ~= "" and table.concat(got, ",") or "не нашёл")
+    elseif (S.frames - SIXREST.since) % 50 == 0 then
+      log("Шестая из записи: жду пол у её места (%.0f, %.0f), %.0f с", c.x, c.y, (S.frames - SIXREST.since) / 10)
+    end
+    return
   end
   SIXREST.mono = addrOf(m)
   local best, bd = nil, 1e12

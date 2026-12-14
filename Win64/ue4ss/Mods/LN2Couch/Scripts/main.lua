@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.271"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.272"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -22858,6 +22858,22 @@ pcall(function()
       -- v5.78: мешаем только «спрятать» из-за клона: клона в зоне нет — прячет игра
       -- v6.67: герой второго игрока — «игрок» для игры с момента, как его переносят на место Шестой, ещё ДО AV.state=="on"
       -- (журнал v6.65/v6.66: клон встал на чердак, InCabin/155_Attic спрятали сарай для всех, Моно провалился)
+      -- v0.9.272: В КООПЕРАТИВЕ ЗОНЫ-ПРЯТКИ ПРЯЧУТ ТОЛЬКО НА ЭКРАНЕ СВОЕГО ГЕРОЯ (опыт hv2 17:04: 151 предмет FuseRoom спрятан
+      -- только у Моно — у Шестой стена видна). Общее «спрятать для всех» не даём никогда, если часть можно спрятать на экране
+      -- (её предметы найдены). Раньше — только «из-за клона», а экрану Моно мод всегда давал пустой список: часть, нужную
+      -- Шестой, не прятали ни для всех, ни у Моно (стена загораживала Моно; журнал врал «прячу только на экране Моно»)
+      do
+        local st0 = sub:get()
+        local nm0 = "?"; pcall(function() nm0 = st0.mLevelName:ToString() end)
+        local canView = HVW.appendOk ~= false
+        if canView then local okA, n0 = pcall(function() return #hvwLevelActors(nm0) end); canView = okA and n0 > 0 end
+        if canView then
+          st0.mLevelName = FName("None")
+          HVW.blocked = (HVW.blocked or 0) + 1
+          if HVW.blocked <= 20 or HVW.blocked % 100 == 0 then log("экраны: %s хотела спрятать %s для всех — прячу только на экране героя в зоне", cname(w), nm0) end
+          return
+        end
+      end
       local cloneIn = false
       pcall(function()
         for _, pw in ipairs({ AV and AV.pawn, EP and EP.hidPawn }) do
@@ -22927,7 +22943,10 @@ function hvwTick()
         if sg ~= "" and e.needSig ~= sg then cloneNeed = true end
         e.needSig = sg
       end
-      if reqs > 0 and ((inC and not inM) or (inM and cloneNeed)) then   -- v5.78: только из-за клона
+      -- v0.9.272: общее «спрятать» снимаем всегда, когда его можно заменить своим на экране (у Моно — тоже)
+      local canAny = HVW.appendOk ~= false
+      if canAny then for _, nm in ipairs(e.names) do if #hvwLevelActors(nm) == 0 then canAny = false end end end
+      if reqs > 0 and canAny then
         pcall(function() v:UnhideSublevels() end)
         HVW.rel = (HVW.rel or 0) + 1
         if HVW.rel <= 20 or HVW.rel % 100 == 0 then log("экраны: %s спрятала для всех — снял (%s)", e.nm, inM and "прячу только на экране Моно" or "Моно не в ней") end
@@ -22941,7 +22960,7 @@ function hvwTick()
   end
   table.sort(listM); table.sort(listC)
   if S.frames % 10 == 0 then
-    hvwApply(S.pc1, {}, "Моно")
+    hvwApply(S.pc1, listM, "Моно")   -- v0.9.272: было {} — экран Моно не прятал ничего
     hvwApply((SPL and valid(SPL.pc)) and SPL.pc or S.pc2, listC, "Шестой")
   end
 end

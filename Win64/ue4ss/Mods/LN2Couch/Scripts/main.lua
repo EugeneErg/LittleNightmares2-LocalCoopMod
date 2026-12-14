@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.269"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.270"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17280,6 +17280,23 @@ function deathFadeStart(ft)
   end
   log("смерть: затемнение, как у игры после смерти игрока, — %.2f с (камер %d)", ft or 3.5, n)
 end
+-- v0.9.270: журнал 15:45:52–58 — после первой смерти вид Шестой чёрный. Затемнение смерти (deathFadeStart) кладётся на камеры
+-- обоих игроков; камеру игрока 1 после перезапуска игра очищает сама, а камера игрока 2 теперь переживает перезапуск
+-- (v0.9.269 — раньше погибала вместе с контроллером, и затемнение уходило с ней). Снимаем его у игрока 2, когда игра
+-- пересоздала героев — тем же вызовом, что кладёт (цвет с A = 0, без перехода)
+function p2OverlayClear(why)
+  local n = 0
+  for _, pc in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+    pcall(function()
+      local id = -1; pcall(function() id = pc.Player.ControllerId end)
+      if id ~= 0 then
+        local cm = pc.PlayerCameraManager
+        if valid(cm) then cm:SetOverlayColorFade({ R = 0, G = 0, B = 0, A = 0 }, 0.0, 0.0, 0); n = n + 1 end
+      end
+    end)
+  end
+  log("смерть: затемнение с камеры игрока 2 снято (%s, камер %d)", tostring(why), n)
+end
 function p2DeathTick()
   if not P2DEATH.cf or os.clock() < P2DEATH.cf then return end
   P2DEATH.cf = nil
@@ -28245,6 +28262,7 @@ function sixPlayerTick()
     if nm and nm ~= RSPW.monoName and ctl then
       log("Шестая — второй игрок: игра пересоздала героев (%s, %.1f с), контроллер игрока 2 на месте — беру новую Шестую", RSPW.why or "?", (S.frames - RSPW.pending) / 10)
       RSPW.pending = nil
+      pcall(p2OverlayClear, "герои пересозданы")
     else
       if (S.frames - RSPW.pending) % 50 == 0 then log("Шестая — второй игрок: жду, пока игра пересоздаст героев (%s, %.0f с): Моно сейчас %s, был %s", RSPW.why or "?", (S.frames - RSPW.pending) / 10, tostring(nm), tostring(RSPW.monoName)) end
       return

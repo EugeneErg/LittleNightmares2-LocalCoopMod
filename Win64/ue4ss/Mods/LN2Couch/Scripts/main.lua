@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.289"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.290"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18869,7 +18869,30 @@ function spGeneral(sp)
   end
   return cat, table.concat(why, ", ")
 end
+-- v0.9.290: КАТЕГОРИЯ ПРИКАЗА — ПО ВСЕЙ ЕГО ЦЕПОЧКЕ. Пользователь (морг): «Шестая не начала держать дверь, руки не появились».
+-- Журнал 23:41:01–23: приказ игры к SmartPointActor_1 (реакция на Моно: Wait, SixReactToMonoL, ShockReactL) засчитан как
+-- «декор» (sp_overrides), а следующий шаг того же приказа — SmartPointActor4_SixBlocksMorgueDoor (ANIM_Six_BlockMorgueDoorFall,
+-- сюжет). Мод сам выдал новый приказ ко второй точке — сценарий его не ждал, руки не пошли. Если цепочка точки (next в данных
+-- из пака) приводит к сюжетной — весь приказ сюжетный: игрок 2 добегает, у точки ИИ играет приказ игры целиком
+function spCatChainStory(nextPath, depth)
+  if not nextPath or nextPath == "" or (depth or 0) > 6 then return nil end
+  local lvl = nextPath:match("/([%w_]+)%.[%w_]+:PersistentLevel"); local act = nextPath:match("PersistentLevel%.([%w_]+)")
+  if not (lvl and act) then return nil end
+  local k2 = lvl .. ":" .. act
+  local ov2 = SPCAT.ov[k2]; local d2 = SPCAT.t[k2]
+  local c2 = (ov2 and ov2.cat) or (d2 and d2.cat)
+  if c2 == "сюжет" then return k2 end
+  return spCatChainStory(d2 and d2.next, (depth or 0) + 1)
+end
 function spCat(sp)
+  local c, w, k, nx = spCatOwn(sp)
+  if c == "декор" or c == "путь" then
+    local st = nil; pcall(function() st = spCatChainStory(nx, 0) end)
+    if st then return "сюжет", w .. "; цепочка приказа ведёт к сюжетной " .. st, k, nx end
+  end
+  return c, w, k, nx
+end
+function spCatOwn(sp)
   if not SPCAT.t then spCatLoad() end
   local k = spKey(sp)
   local data = k and SPCAT.t[k]

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.259"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.260"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2694,13 +2694,15 @@ function streamKeepTick(fromHook)
   local dead = false
   pcall(function() if S.mono:IsAlive() == false then dead = true end end)
   if not early then pcall(function() if P2PAWN():IsAlive() == false then dead = true end end) end
+  -- v0.9.260: КОРЕНЬ «Шестая с чердака оказалась у Моно после возврата к точке» (журнал 14:20:36–46): после смерти/перезапуска
+  -- держание частей Шестой стояло на паузе 15 с по таймеру (v6.41). Спаунер поставил её на чердак (записанное место), а
+  -- через 3 с игра выгрузила чердак (LVL_GC_155_Cabin_Attic_02 → L-, 14:20:42) — её части никто не держал, она оказалась у
+  -- Моно. Теперь без таймера: пока герой мёртв — отпускаем; как только живы новые — держим сразу
   if dead then
     if STRN.sig and STRN.sig ~= "" then pcall(streamKeepNative, {}) end
-    SKEEP.pauseUntil = S.frames + 150
     if next(SKEEP.forced) then pcall(skeepReleaseAll, "смерть") end
     return
   end
-  if S.frames < SKEEP.pauseUntil then return end
   if not SKEEP.saidHook then SKEEP.saidHook = true; log("подгрузка: перехват зон подгрузки — %s", table.concat(SKEEP.hookRes or {}, ", ")) end
   -- v6.68: подгрузка для ОБОИХ. Игра грузит части по последней зоне, в которую вошёл «игрок»; герой игрока 2
   -- для неё тоже игрок (класс Моно). Встал на чердак — игра выгрузила сарай под Моно (журнал v6.67: LVL_GC_161_Shed LVs→--).
@@ -22672,7 +22674,10 @@ function hvwCloneNeeds()
   local tgt = nil
   if SIXP and SIXP.on and valid(P2PAWN()) then tgt = P2PAWN()
   elseif AV and valid(AV.pawn) and not AV.sixOut then tgt = AV.pawn
-  elseif COOPCFG and COOPCFG.coop and AV and AV.state ~= "on" then pcall(function() local x = FindFirstOf("BP_SixPawn_C"); if valid(x) then tgt = x end end) end
+  -- v0.9.260: Шестая у ИИ (до взятия игроком 2, в т.ч. сразу после перезапуска) — её части держим так же: это та же
+  -- Шестая игрока 2, равноправие не зависит от того, кто ею правит. Живая S.six, не первая попавшаяся (FindFirstOf мог
+  -- вернуть удалённую прежнюю)
+  elseif COOPCFG and COOPCFG.coop and valid(S.six) then pcall(function() if S.six:IsAlive() ~= false then tgt = S.six end end) end
   if not tgt then return N.set end
   if not N.vols or S.frames - N.volsAt > 600 then
     N.vols = {}; N.volsAt = S.frames

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.285"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.286"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3213,13 +3213,16 @@ function preSpawnPlace(start)
   -- проверил posLookup по факту (startPath). Журнал 14:45:37: точку DarknessPuzzle поставила Шестая (Моно в сарае, 54 м),
   -- её скорректированное место — 16,4 м от точки → «точку создал не Моно», Моно остался на чердаке. Точку переносим всегда
   -- (как v0.9.235 для «поставила Шестая»: сон/пробуждение у перенесённой точки снят в v6.73 — мод не будит Моно)
-  local farM, bySix = false, false
-  pcall(function()
-    local l = start:K2_GetActorLocation()
-    bySix = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2) > 1500   -- только для журнала
-  end)
-  if bySix then log("появление: точку %s поставила Шестая игрока 2 (Моно был далеко) — точку возрождения переношу на записанное место Моно", start:GetFName():ToString()) end
-  if farM then log("появление: точка %s далеко от записанного места Моно — её создал не Моно; Моно где ставит игра", start:GetFName():ToString())
+  -- v0.9.286: МОНО — НА СВОЁ ЗАПИСАННОЕ МЕСТО, ТОЛЬКО ЕСЛИ ТОЧКУ ВЗЯЛА ШЕСТАЯ. Пользователь (больница): «прошёл комнату с
+  -- креслом, погиб в следующей — вернуло в эту, манекен в кресле не встаёт, головоломку не пройти». Точка PatientCrowd
+  -- (8A929171) сохранена, когда Моно ещё был в комнате с креслом (rawmono LVL_3_370, на высоте 3 м); игра ставит героя,
+  -- взявшего точку, на её начало (за комнатой) — мир восстановлен «комната пройдена». Мод переносил начало на место Моно
+  -- (v0.9.264: всегда) — Моно в пройденной комнате. «Где был в миг точки» — для второго героя (точку взял другой). Был
+  -- «bySix» по расстоянию (> 15 м) — только для журнала, теперь факт: строка by в записи (checkpointSixTick)
+  local farM = p.by ~= "six"
+  if farM then log("появление: точку %s взял Моно — он появляется на её начале, как в игре (записанное место — только для второго героя)", start:GetFName():ToString())
+  else log("появление: точку %s взяла Шестая игрока 2 — точку возрождения переношу на записанное место Моно", start:GetFName():ToString()) end
+  if farM then
   else
     pcall(function() dm = move(start, p.m, "Моно") end)
     -- v0.9.266: ЗАМЕР mi3 (15:01): Моно навсегда под запретом «только присесть» от BP_HeliosPlayerStart_DarknessPuzzle —
@@ -17214,6 +17217,9 @@ function checkpointSixTick()
       CKS.said[k] = S.frames
       local ok, er = pcall(function() v:OnOverlap(v, S.mono) end)
       local now = "?"; pcall(function() now = tostring(v:HasAlreadyTriggered()) end)
+      -- v0.9.286: ЧЬЯ ТОЧКА — ФАКТ. Игра засчитывает точку только от героя игрока 1; за Шестую — только этот вызов. Запоминаем
+      -- начало её точки (mPlayerStart) — запись мест этой точки получит «взяла Шестая»
+      pcall(function() if now == "true" then local fn = v.mPlayerStart:GetFullName(); CKS.bySix = CKS.bySix or {}; CKS.bySix[fn:match("^%S+%s+(.+)$") or fn] = true end end)
       log("контрольные точки: Шестая (игрок 2) вошла в %s — точка игры: %s (сработала %s)", v:GetFName():ToString(), ok and "ok" or tostring(er), now)
     end)
   end
@@ -25428,6 +25434,7 @@ function posDeferMonoGo(why)
   if not p then pcall(function() p = posLookup() end) end
   local m = nil; pcall(function() m = findHeroes() end)
   if not (p and valid(m)) then return end
+  if not posMonoFromRecord(p, "отложенный перенос") then return end
   local ok1 = pcall(function() m:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
   heroGuardAgain("mono")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
   pcall(function() local c = m.Controller; if valid(c) then c:SetControlRotation({ Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end end)
@@ -25467,7 +25474,8 @@ function posRestartTick()
   local dm = g and math.sqrt((g.x - p.m.x)^2 + (g.y - p.m.y)^2 + (g.z - p.m.z)^2) or 0
   local dc = (g and p.c) and math.sqrt((g.x - p.c.x)^2 + (g.y - p.c.y)^2 + (g.z - p.c.z)^2) or 1e9
   local ok1 = false
-  if dm > 500 and dc < dm then
+  if not posMonoFromRecord(p, "возврат к точке") then ok1 = true
+  elseif dm > 500 and dc < dm then
     POS.deferMono = { hash = hash, at = S.frames }; ok1 = true
     log("позиции: возврат к точке — игра поставила Моно на место Шестой, он перейдёт, когда клон встанет туда")
   else
@@ -29309,6 +29317,7 @@ function posTick()
       local d = math.sqrt((cm.x - p.m.x)^2 + (cm.y - p.m.y)^2 + (cm.z - p.m.z)^2)
       if d > 5000 then log("позиции: точка %s — Моно появился в %.0f м от записанного места, это другое место — не переставляю", hash:sub(1, 8), d / 100); return end
       POS.cur = { p = p, hash = hash, why = why }
+      if not posMonoFromRecord(p, "такт мест") then return end
       if POS.deferMono then log("позиции: точка %s — Моно пока стоит, где его поставила игра: перейдёт, когда клон встанет на его место", hash:sub(1, 8)); return end
       local ok1 = pcall(function() S.mono:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
       pcall(function() S.pc1:SetControlRotation({ Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
@@ -29383,8 +29392,18 @@ function posReqTick()
           for path in pairs(best.ip or {}) do o:write("step\t" .. path .. "\n"); stl[#stl + 1] = path end
           local arl = {}
           for _, a in ipairs(best.ar or {}) do o:write("arm\t" .. a .. "\n"); arl[#arl + 1] = a end
+          -- v0.9.286: кто взял точку: Шестая — только если её взял за неё мод (checkpointSixTick), иначе — Моно (игра засчитывает
+          -- только героя игрока 1)
+          local by = "mono"
+          pcall(function()
+            for _, st in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
+              if valid(st) and st:IsCurrentCheckpoint() then local fn = st:GetFullName(); if CKS and CKS.bySix and CKS.bySix[fn:match("^%S+%s+(.+)$") or fn] then by = "six" end end
+            end
+          end)
+          o:write("by\t" .. by .. "\n")
           o:close()
-          POS.last = { hash = hash, m = best.m, c = best.c, steps = stl, arms = arl }
+          POS.last = { hash = hash, m = best.m, c = best.c, steps = stl, arms = arl, by = by }
+          log("позиции: точка %s — взял(а) %s", hash:sub(1, 8), by == "six" and "Шестая" or "Моно")
           if #arl > 0 then log("шаги сценариев: в миг точки %s взведено — %s (после загрузки взведу снова)", hash:sub(1, 8), table.concat(arl, ", ")) end
           if #stl > 0 then log("шаги сценариев: в миг точки %s в работе — %s (после загрузки доведу до конца)", hash:sub(1, 8), table.concat(stl, ", ")) end
           log("позиции: точка %s — Моно (%.0f, %.0f, %.0f), Шестая (%.0f, %.0f, %.0f) [расхождение по времени %.2f с]",
@@ -29396,6 +29415,16 @@ function posReqTick()
     end
   end
 end
+-- v0.9.286: Моно ставится на записанное место, только если точку взяла Шестая (строка by записи). Точку, взятую Моно, игра
+-- начинает с её начала — там его и ставит; мир восстановлен под это место. Одна проверка для всех путей переноса Моно
+function posMonoFromRecord(p, where)
+  if p and p.by == "six" then return true end
+  if POS.monoGameSaid ~= tostring(where) .. tostring(p and p.m and p.m.x) then
+    POS.monoGameSaid = tostring(where) .. tostring(p and p.m and p.m.x)
+    log("позиции: точку взял Моно — %s: Моно там, где его ставит игра (начало точки)", tostring(where))
+  end
+  return false
+end
 function posRead(path)
   local f = io.open(path, "r"); if not f then return nil end
   local r = {}
@@ -29404,6 +29433,7 @@ function posRead(path)
     if who == "mono" or who == "clone" then r[who == "mono" and "m" or "c"] = { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw) } end
     local sp = l:match("^step\t(.+)$"); if sp then r.steps = r.steps or {}; r.steps[#r.steps + 1] = sp:gsub("\r$", "") end
     local ap = l:match("^arm\t(.+)$"); if ap then r.arms = r.arms or {}; r.arms[#r.arms + 1] = ap:gsub("\r$", "") end
+    local by = l:match("^by\t(%a+)"); if by then r.by = by end
   end
   f:close()
   if r.m and r.c then return r end
@@ -29439,7 +29469,7 @@ function posLookup()
   local hash, why = posCurrent()
   if not hash or hash == "" then log("позиции: какая точка загружена — неизвестно"); return nil end
   local p = nil
-  if POS.last and POS.last.hash == hash then p = { m = POS.last.m, c = POS.last.c, steps = POS.last.steps, arms = POS.last.arms }
+  if POS.last and POS.last.hash == hash then p = { m = POS.last.m, c = POS.last.c, steps = POS.last.steps, arms = POS.last.arms, by = POS.last.by }
   elseif POS.root then p = posRead(POS.root .. "\\" .. hash .. "\\pos.txt") end
   if not p then log("позиции: у точки %s (%s) позиций нет — герои там, где их ставит игра", hash:sub(1, 8), why); return nil end
   -- v0.9.263: ЧЬЯ ЗАПИСЬ — ПО ФАКТУ, НЕ ПО РАССТОЯНИЮ. Было (v6.79, v0.9.235): запись не применять, если ни один записанный герой
@@ -29727,6 +29757,7 @@ function posStartMove(why, ctlId)
   end
   -- v5.92: игроку 2 — место Шестой (если игра вдвоём с первого кадра)
   local toC = EARLY_P2 and (ctlId or 0) > 0 and p.c ~= nil
+  if not toC and not posMonoFromRecord(p, "точка возрождения") then return end
   if toC then p = { m = p.c, c = p.c } end
   for _, ps in ipairs(FindAllOf("PlayerStart") or {}) do
     pcall(function()
@@ -29827,6 +29858,7 @@ function posEarlyTick()
           local l = o:K2_GetActorLocation()
           local d = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2)
           if d > 5000 then log("позиции: точка %s — Моно появился в %.0f м от записанного места, это другое место — не переставляю", hash:sub(1, 8), d / 100); return end
+          if not posMonoFromRecord(p, "появление") then return end
           local ok1 = POS.deferMono ~= nil
           if not POS.deferMono then
             ok1 = pcall(function() o:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)

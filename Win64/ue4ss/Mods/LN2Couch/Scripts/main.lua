@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.252"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.253"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1933,6 +1933,13 @@ function PK_f32(h, off) return string.unpack("<f", string.pack("<I4", PK_u32(h, 
 function refOf(o)
   local ok, r = pcall(function() local a = o:GetAddress(); local q = peekRun({ { a + 0xC, 4 } }); return { o = o, a = a, i = PK_i32(q[1], 0) } end)
   return ok and r or nil
+end
+-- v0.9.253: жив ли объект по сырому адресу, не трогая его через UE4SS: индекс читается библиотекой (безопасное чтение), затем
+-- таблица объектов движка. У удалённого объекта индекс — мусор, и запись в таблице не совпадёт
+function objAliveRaw(a)
+  local q = peekRun({ { a + 0xC, 4 } })
+  if not q or q[1] == nil or q[1] == "ERR" then return false end
+  return refAlive({ a = a, i = PK_i32(q[1], 0) })
 end
 function refAlive(r)
   if not (r and r.a and r.i and r.i >= 0 and WHO and WHO.uoaAddr) then return false end
@@ -15299,6 +15306,13 @@ function antHook()
       -- v0.9.251: ФАТАЛ 14.12 13:28:04 после смерти (UE4SS+0x3E8195, чтение 0x1E31A0A18 — как v8.49): метка анимации пришла
       -- в миг пересоздания героев, а перехват звал valid()/GetAddress у сохранённых AV.pawn/S.mono — их уже удалили.
       -- В перехвате — только адреса-числа, снятые в такте (HADDR), и владелец, которого даёт сам движок
+      -- v0.9.253: ЗАМЕР (след перехватов v0.9.252, 13:37:20): фатал внутри ЭТОГО перехвата — игра шлёт метку анимации
+      -- компоненту уже удалённого Моно (сама не падает — ничего не проверяет), а UE4SS при обращении к нему читает
+      -- мусорный индекс. Компонент не трогаем вовсе, пока перехват не нужен (клона нет и разбор не идёт), а когда нужен —
+      -- сперва живость по таблице объектов движка, по сырому адресу
+      if not ((AV and AV.state == "on") or S.frames <= ANT.untilF) then return end
+      local ca = nil; pcall(function() ca = ctx:get():GetAddress() end)
+      if not (ca and objAliveRaw(ca)) then return end
       local oa = nil; pcall(function() oa = ctx:get():GetOwner():GetAddress() end)
       if not oa then return end
       local H = HADDR or {}
@@ -26002,6 +26016,10 @@ function p2AimNotify(w)
 end
 pcall(function()
   RegisterHook("/Script/Helios.WeaponComponentCode:OnWeaponAnimNotify", function(ctx)
+    -- v0.9.253: как OnAnimNotify — компонент оружия может быть уже удалён; без Шестой игрока 2 не трогаем, иначе — живость
+    if not (SIXP and SIXP.on) then return end
+    local ca = nil; pcall(function() ca = ctx:get():GetAddress() end)
+    if not (ca and objAliveRaw(ca)) then return end
     pcall(function() p2AimNotify(ctx:get()) end)
   end)
 end)

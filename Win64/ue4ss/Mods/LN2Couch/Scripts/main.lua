@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.249"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.250"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3891,6 +3891,8 @@ function curtainTick()
   pcall(gapFadeTick)
   pcall(sixWakeTick)
   SPT("ct: p2TraitTick"); pcall(p2TraitTick)
+  -- v0.9.250: адрес FlowControl живого Моно — для перехватов, которые срабатывают в миг его удаления
+  if S.frames % 10 == 3 then pcall(function() if valid(S.mono) then S.monoFCa = S.mono.mFlowControlComponent:GetAddress() end end) end
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   pcall(p2SpecTick)   -- v0.9.242
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
@@ -29203,7 +29205,7 @@ function posEarlyTick()
             end)
             if here then
               done = true
-              pcall(function() local l0 = o:K2_GetActorLocation(); POSE.lock = { mono = o, at = S.frames, spawn = { X = l0.X, Y = l0.Y, Z = l0.Z }, here = true } end)
+              pcall(function() local l0 = o:K2_GetActorLocation(); POSE.lock = { mono = o, at = S.frames, spawn = { X = l0.X, Y = l0.Y, Z = l0.Z }, here = true }; POSE.lock.fca = o.mFlowControlComponent:GetAddress(); POSE.lock.ref = refOf(o) end)
               pcall(function() local p0, h0, w0 = posLookup(); POS.preset = { p = p0, hash = h0, why = w0, monoA = addrOf(o) }; POSE.sixWant = { p = p0, at = S.frames } end)
               log("позиции: Моно появился сразу на записанном месте (точка возрождения перенесена заранее) — не трогаю")
               return
@@ -29229,6 +29231,7 @@ function posEarlyTick()
           else log("позиции: точка %s — Моно ждёт клона на месте игры", hash:sub(1, 8)) end
           POS.preset = { p = p, hash = hash, why = why, monoA = addrOf(o) }
           POSE.lock = { mono = o, at = S.frames, spawn = { X = l.X, Y = l.Y, Z = l.Z } }
+          pcall(function() POSE.lock.fca = o.mFlowControlComponent:GetAddress(); POSE.lock.ref = refOf(o) end)   -- v0.9.250
           POSE.sixWant = { p = p, at = S.frames }
           log("позиции: точка %s (%s) — Моно на месте, как только появился (кадр %d после появления, был в %.0f см) %s", hash:sub(1, 8), why, age, d, ok1 and "" or "— НЕ переставлен")
         elseif cn:find("^BP_SixPawn") then
@@ -29455,8 +29458,11 @@ pcall(function()
             local on = "?"; pcall(function() on = cname(own) end)
             local fa = fc:GetAddress()
             local isMono = on:find("PlayerPawn") ~= nil and not on:find("Six")
-            pcall(function() if S.mono and S.mono.mFlowControlComponent:GetAddress() == fa then isMono = true end end)
-            pcall(function() if POSE.lock and POSE.lock.mono.mFlowControlComponent:GetAddress() == fa then isMono = true end end)
+            -- v0.9.250: ФАТАЛ 14.12 13:22:32 (UE4SS+0x3E8195, на v0.9.248): перехват срабатывает в миг пересоздания героев — старый
+            -- Моно (S.mono, POSE.lock.mono) уже удалён, чтение его mFlowControlComponent роняло игру (pcall не спасает).
+            -- Только числа: адреса компонента, запомненные, пока герой был жив
+            if S.monoFCa and S.monoFCa == fa then isMono = true end
+            if POSE.lock and POSE.lock.fca and POSE.lock.fca == fa then isMono = true end
             local havePos = POSE.lock ~= nil or (POS and POS.preset ~= nil)
             if not havePos then pcall(function() havePos = posLookup() ~= nil end) end
             local lk = POSE.lock or {}
@@ -29477,6 +29483,8 @@ function posLockTick()
   local L = POSE.lock; if not L then return end
   local age = S.frames - L.at
   if age < 60 or age % 30 ~= 0 then return end
+  -- v0.9.250: Моно, державший запрет, мог быть удалён (перезапуск) — живость по таблице объектов, не IsValid у ссылки
+  if L.ref and WHO and WHO.uoaAddr and not refAlive(L.ref) then POSE.lock = nil; return end
   local ok = pcall(function()
     local m = L.mono
     if not m:IsValid() then POSE.lock = nil; return end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.279"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.280"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17444,6 +17444,43 @@ function p2TraitTick()
     P2TRAIT.a, P2TRAIT.pp, P2TRAIT.orig = nil, nil, nil
   end
 end
+-- v0.9.280: НАЧАЛО ПЕРЕЗАПУСКА — ОДНО ДЛЯ ВСЕХ ПУТЕЙ. Журнал v0.9.279 18:29:26–30 (больница, Моно схватил пациент): смерть Моно —
+-- игра перезапускает точку сама, RespawnPlayer зовёт из кода движка, перехват Lua его не видит (v0.9.269 знал — добавил только
+-- отцепление игрока 2). Подготовка («герои встанут, где были в миг точки», POS.armed) не делалась — Шестую, которую создавал мод
+-- по записи («Шестая из записи», у игры спаунера тут нет), никто не вернул: после смерти только Моно. Теперь и перехват
+-- RespawnPlayer, и подтверждение смерти Моно зовут это; один раз на одного (старого) Моно
+function respawnBegin(why)
+  local mn = monoNameNow()
+  if RSPB and RSPB.name and RSPB.name == mn then return end
+  RSPB = { name = mn, why = why, at = S.frames }
+    -- v0.9.255/256: игра начала пересоздавать героев; имя Моно до пересоздания — если смерть его уже запомнила, оставляем
+    -- v0.9.261: всегда заново — каждый RespawnPlayer начинает своё пересоздание; имя — Моно в этот миг (старый)
+    pcall(reloadPendingSet, why)
+    pcall(p2SpecSet, true, "возрождение")   -- v0.9.242
+    pcall(sixWakeArm, "перезапуск с точки")
+    pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end)
+    pcall(gapFadeArm)
+    pcall(function()
+      local recentKill = S.killAt and S.frames - S.killAt < 900
+      -- v0.9.240: И ПОСЛЕ СМЕРТИ — КАК ПРИ ВОЗВРАТЕ К ТОЧКЕ. Пользователь: «давай при смерти такой же способ загрузиться, как при
+      -- возврате к контрольной точке». v5.72 (эпоха клона) отключал записанные места после смерти: мод брал запись прежней точки,
+      -- а игра была уже на новой — герои вставали в прошлой зоне. Теперь это отсекает posLookup (v6.79/v0.9.235): запись не от
+      -- текущей точки игры (ни один записанный герой не ближе 15 м к её точке возрождения) не применяется — тогда места игры
+      if COOPCFG and COOPCFG.coop then
+        POS.armed = true; POS_LOAD = nil; POS.snap = nil
+        -- v8.15: «20 с после появления Моно» (v5.73) считался от СТАРОГО Моно (он жив до пересоздания героев): журнал v8.14
+        -- 01:38:06 — через такт posTick снял POS.armed и вернул точки возрождения, путь загрузки (точка и спаунер Шестой
+        -- до появления, части заранее) не сработал; места ставились переносом после появления. Отсчёт — с нового Моно
+        POS.monoA = nil; POS.monoAt = nil
+        if STEPS then STEPS.armed = {} end   -- v8.18: мягкий перезапуск сбрасывает взведённое у тайников
+        POS.restart = { at = S.frames }
+        S.noSixFor = nil
+        log("позиции: %s — герои встанут, где были в миг точки", S.modRespawn and "возрождение (мод)" or (recentKill and "после смерти" or "начать с контрольной точки"))
+      else
+        log("позиции: возрождение (%s) — места игры", S.modRespawn and "мод" or (recentKill and "после смерти" or "кооператив выключен"))
+      end
+    end)
+end
 function deathHooksInit()
   if TNSW.killHooked then return end
   TNSW.killHooked = true
@@ -17451,33 +17488,8 @@ function deathHooksInit()
   pcall(function()
     RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
-      -- v0.9.255/256: игра начала пересоздавать героев; имя Моно до пересоздания — если смерть его уже запомнила, оставляем
-      -- v0.9.261: всегда заново — каждый RespawnPlayer начинает своё пересоздание; имя — Моно в этот миг (старый)
-      pcall(reloadPendingSet, "RespawnPlayer")
-      pcall(p2SpecSet, true, "возрождение")   -- v0.9.242
-      pcall(sixWakeArm, "перезапуск с точки")
-      pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end)
-      pcall(gapFadeArm)
-      pcall(function()
-        local recentKill = S.killAt and S.frames - S.killAt < 900
-        -- v0.9.240: И ПОСЛЕ СМЕРТИ — КАК ПРИ ВОЗВРАТЕ К ТОЧКЕ. Пользователь: «давай при смерти такой же способ загрузиться, как при
-        -- возврате к контрольной точке». v5.72 (эпоха клона) отключал записанные места после смерти: мод брал запись прежней точки,
-        -- а игра была уже на новой — герои вставали в прошлой зоне. Теперь это отсекает posLookup (v6.79/v0.9.235): запись не от
-        -- текущей точки игры (ни один записанный герой не ближе 15 м к её точке возрождения) не применяется — тогда места игры
-        if COOPCFG and COOPCFG.coop then
-          POS.armed = true; POS_LOAD = nil; POS.snap = nil
-          -- v8.15: «20 с после появления Моно» (v5.73) считался от СТАРОГО Моно (он жив до пересоздания героев): журнал v8.14
-          -- 01:38:06 — через такт posTick снял POS.armed и вернул точки возрождения, путь загрузки (точка и спаунер Шестой
-          -- до появления, части заранее) не сработал; места ставились переносом после появления. Отсчёт — с нового Моно
-          POS.monoA = nil; POS.monoAt = nil
-          if STEPS then STEPS.armed = {} end   -- v8.18: мягкий перезапуск сбрасывает взведённое у тайников
-          POS.restart = { at = S.frames }
-          S.noSixFor = nil
-          log("позиции: %s — герои встанут, где были в миг точки", S.modRespawn and "возрождение (мод)" or (recentKill and "после смерти" or "начать с контрольной точки"))
-        else
-          log("позиции: возрождение (%s) — места игры", S.modRespawn and "мод" or (recentKill and "после смерти" or "кооператив выключен"))
-        end
-      end)
+      pcall(reloadPendingSet, "RespawnPlayer")   -- v0.9.261: каждый RespawnPlayer — заново
+      pcall(respawnBegin, "RespawnPlayer")
     end)
   end)
   pcall(function()
@@ -25778,7 +25790,7 @@ function playpalBoundsTick()
           if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and not nmOf(ctx):find("RestartFromCheckpoint") then
             local monoVictim = false
             pcall(function() monoVictim = valid(S.mono) and nmOf(ctx):find(S.mono:GetFName():ToString(), 1, true) ~= nil end)
-            if monoVictim then pcall(reloadPendingSet, "смерть Моно") end
+            if monoVictim then pcall(respawnBegin, "смерть Моно") end   -- v0.9.280: вся подготовка перезапуска, не только отцепление
           end
           if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and not nmOf(ctx):find("RestartFromCheckpoint") then
             -- v0.9.62: игра подтвердила смерть — перезапуск с точки её путём; своё возрождение Шестой (p2DeathTick) отменяем.

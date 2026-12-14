@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.273"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.274"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -22802,8 +22802,11 @@ function hvwApply(pc, names, tag)
     if HVW.selfHide and HVW.selfHide[key] and valid(HVW.selfHide[key]) then n = n + 1; arr[n] = HVW.selfHide[key] end
     -- v0.9.273: стены, которые сценарий спрятал из-за ЭТОГО героя (VISH), — тоже только на его экране
     local side = (tag == "Моно" or tag:find("^Моно")) and "Моно" or "Шестая"
-    for a, r in pairs(VISH and VISH[side] or {}) do
-      if refAlive(r) then n = n + 1; arr[n] = r.o else VISH[side][a] = nil end
+    for a, e in pairs(VISH and VISH.act or {}) do
+      if refAlive(e.ref) then
+        local want = vishWant(e, side)
+        if want and not vishWorldHidden(e) then n = n + 1; arr[n] = e.ref.o end
+      else VISH.act[a] = nil end
     end
     if n > 0 then HVW.appendOk = arr:GetArrayNum() == n end
   end)
@@ -22908,7 +22911,15 @@ end)
 -- StaticMeshActor (стены CabinWall, балки) — общее на весь мир. Если команда пришла в том же такте, что вход/выход героя в
 -- зону (TRIGCTX, zoneLogHook), стена остаётся видимой в мире, а прячется только на экране этого героя (HiddenActors).
 -- Только детали уровня (не пешки и не их части): сценарии прячут и героев (FixInvisibleSix) — их не трогаем
-VISH = VISH or { ["Моно"] = {}, ["Шестая"] = {}, ver = 0 }
+-- v0.9.274: видимость детали — ДЛЯ КАЖДОГО ЭКРАНА ПО СВОЕМУ ГЕРОЮ. v0.9.273 считал «в мире всё видно»: чёрные рамки
+-- BP_BlackBorderPlane (видны, пока герой внутри; снаружи скрыты) после выхода Шестой оставались в мире видимыми — у Моно
+-- лишняя плоскость (журнал 17:21:23). Теперь у детали: d — как было до первой команды сценария (bHidden), [герой] — что велел
+-- сценарий по входу/выходу этого героя. Экран героя: его команда, иначе d. В мире скрыта, только если скрыта на обоих экранах;
+-- иначе в мире видна, а скрыта — в списке скрытого экрана, где должна быть скрыта
+VISH = VISH or { act = {}, ver = 0 }
+VISH.act = VISH.act or {}
+function vishWant(e, side) if e[side] ~= nil then return e[side] end return e.d end
+function vishWorldHidden(e) return vishWant(e, "Моно") and vishWant(e, "Шестая") end
 pcall(function()
   RegisterHook("/Script/Engine.Actor:SetActorHiddenInGame", function(ctx, hid)
     if not (HVW.active and TRIGCTX and TRIGCTX.frame == S.frames) then return end
@@ -22919,11 +22930,18 @@ pcall(function()
       local h = hid:get()
       local side = TRIGCTX.hero
       local key = addrOf(a); if not key then return end
-      hid:set(false)
-      if h then VISH[side][key] = refOf(a) else VISH[side][key] = nil end
+      local e = VISH.act[key]
+      if not e then
+        local d = false; pcall(function() d = a.bHidden == true end)
+        e = { ref = refOf(a), d = d }
+        VISH.act[key] = e
+      end
+      e[side] = h
+      local wh = vishWorldHidden(e)
+      hid:set(wh)
       VISH.ver = VISH.ver + 1; HVW.sig = {}
       VISH.logN = (VISH.logN or 0) + 1
-      if VISH.logN <= 30 then log("стены: сценарий %s %s (%s, зона %s) — в мире видна, %s только на экране героя %s", h and "прячет" or "показывает", a:GetFName():ToString(), cn, tostring(TRIGCTX.zone), h and "спрятана" or "снова видна", side) end
+      if VISH.logN <= 40 then log("стены: сценарий %s %s (%s) из-за героя %s — у Моно %s, у Шестой %s (было %s)", h and "прячет" or "показывает", a:GetFName():ToString(), cn, side, vishWant(e, "Моно") and "скрыта" or "видна", vishWant(e, "Шестая") and "скрыта" or "видна", e.d and "скрыта" or "видна") end
     end)
   end)
 end)
@@ -22931,7 +22949,8 @@ function hvwOff()
   for _, pc in ipairs({ S.pc1, S.pc2, SPL and SPL.pc }) do pcall(function() if valid(pc) then pc.HiddenActors:Empty() end end) end
   HVW.sig = {}; HVW.active = false
   -- v0.9.273: стены, спрятанные «на экране героя» сценарием, — вернуть игре как спрятанные, если герой ещё там: не знаем — оставляем видимыми
-  VISH = { ["Моно"] = {}, ["Шестая"] = {}, ver = 0 }
+  -- детали, видимость которых вёл мод: вернуть миру «как велел последний» нельзя знать — оставляем, как есть в мире
+  VISH = { act = {}, ver = 0 }
   log("экраны: кооператив выключен — зоны, прячущие части уровня, снова как в игре")
 end
 function hvwTick()

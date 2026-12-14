@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.290"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.291"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -26122,6 +26122,30 @@ function fadeDiagHooks()
   end))
   log("затемнение (разбор): перехваты — %s", table.concat(r, ", "))
 end
+-- v0.9.291 (разбор): СОБЫТИЯ УМНЫХ ТОЧЕК. Байт-код LVL_3_355_MorgueHandRoom (пак через мост pk2): руки запускает событие
+-- SmartPointActor_1 с mProgress = Start (1) — сразу ролик SEQ_MorgueHandEnter. В кооперативе (v0.9.290) рук нет — дошло ли
+-- событие и когда, журнал не знает. Пишем каждое событие прогресса (у компонента звука героя — он подписан на события ИИ)
+SPPROG = SPPROG or { hooked = false, n = 0 }
+SPPROG_NAMES = { [0] = "Unspecified", "Start", "Arrival", "ActionStarted", "ActionFinished", "Succeeded", "Aborted" }
+function spProgDiagHooks()
+  if SPPROG.hooked then return end
+  SPPROG.hooked = true
+  local ok = pcall(function()
+    RegisterHook("/Script/Helios.CharacterAudioComponent:OnAISmartPointProgressEvent", function(ctx, ev)
+      pcall(function()
+        SPPROG.n = SPPROG.n + 1
+        if SPPROG.n > 400 then return end
+        local e = ev:get()
+        local pr = -1; pcall(function() pr = e.mProgress end)
+        local sp = "?"; pcall(function() sp = e.mSmartPoint:GetOuter():GetFName():ToString() end)
+        local who = "?"; pcall(function() who = cname(ctx:get():GetOwner()) end)
+        local ctl = "?"; pcall(function() ctl = cname(ctx:get():GetOwner().Controller) end)
+        log("умные точки (разбор): %s — %s у %s (контроллер %s)", sp, SPPROG_NAMES[pr] or tostring(pr), who, ctl)
+      end)
+    end)
+  end)
+  log("умные точки (разбор): перехват событий прогресса — %s", ok and "есть" or "нет")
+end
 function fadeHooks()
   if FADEM.hooked then return end
   FADEM.hooked = true
@@ -28755,6 +28779,7 @@ function earlyTick()
   pcall(sixSpawnGuard)
   pcall(fadeHooks)
   pcall(fadeDiagHooks)   -- v0.9.283: разбор
+  pcall(spProgDiagHooks)   -- v0.9.291: разбор событий умных точек
   pcall(fadeMirrorTick)
   pcall(playpalBoundsTick)
   pcall(checkpointVolTick)

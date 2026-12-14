@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.276"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.277"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3956,7 +3956,6 @@ function curtainTick()
   pcall(antUnhookTick)   -- v0.9.254
   pcall(p2CtlWatchTick)   -- v0.9.262: разбор
   pcall(startKeepTick)   -- v0.9.266
-  if S.frames % 15 == 7 then pcall(function() local l = FindFirstOf("LVL_GC_570_ToolShed_C"); if valid(l) then shedWallTick(l) end end) end   -- v0.9.276: не только пока дверь есть
   pcall(levelHoldTick)   -- v0.9.267
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   pcall(p2SpecTick)   -- v0.9.242
@@ -22953,7 +22952,12 @@ pcall(function()
       if not valid(a) then return end
       -- только корень детали (вся деталь), не отдельные части героев/предметов
       local rc = nil; pcall(function() rc = a:K2_GetRootComponent() end)
-      if not (valid(rc) and addrOf(rc) == addrOf(c)) then return end
+      if not (valid(rc) and addrOf(rc) == addrOf(c)) then
+        VISH.nr = VISH.nr or {}
+        local k = addrOf(c)
+        if k and not VISH.nr[k] then VISH.nr[k] = true; log("стены: сценарий меняет видимость части %s у %s (не корень — на экран героя не перевожу)", c:GetFName():ToString(), a:GetFName():ToString()) end
+        return
+      end
       vishCommand(a, vis:get() == false, function(wh) vis:set(not wh) end)
     end)
   end)
@@ -26776,41 +26780,7 @@ end
 -- Сценарий уровня: SetShedWallHidden(visible) — фасад (актёры с тегом 95_HuntersToolshedHutFacade) виден/скрыт и чёрная
 -- рамка BP_BlackBorderPlane3_2 наоборот; зовёт его зона снаружи (PawnTriggerVolume3_2 «showShed») на вход игрока — Моно.
 -- В кооперативе, пока внутри (Trigger_PlayerInShed) хоть один герой, фасад скрыт; оба снаружи — виден
-SHEDWALL = SHEDWALL or {}
-function shedWallTick(lvl)
-  if not (S.coop and valid(lvl)) then return end
-  local trg = nil; pcall(function() trg = lvl.Trigger_PlayerInShed end)
-  if not valid(trg) then return end
-  local inM, inS = false, false
-  pcall(function() if valid(S.mono) then inM = trg:IsOverlappingActor(S.mono) end end)
-  pcall(function() if valid(S.six) then inS = trg:IsOverlappingActor(S.six) end end)
-  local any = inM or inS
-  local now = S.frames
-  -- v0.9.276: ПО КАЖДОМУ ГЕРОЮ. Пользователь (18:02, ToolShed): «Моно снаружи, Шестая внутри — стену видно обоим». Вместо общего
-  -- «внутри хоть один» — событие уровня проигрывается для каждого героя отдельно (TRIGCTX — его герой), а команды показа/скрытия
-  -- деталей перехват переводит на экран этого героя (vishCommand). Работает, когда экраны свои (HVW.active)
-  if HVW and HVW.active then
-    SHEDWALL.per = SHEDWALL.per or {}
-    for side, inside in pairs({ ["Моно"] = inM, ["Шестая"] = inS }) do
-      if SHEDWALL.per[side] ~= inside then
-        SHEDWALL.per[side] = inside
-        TRIGCTX = { hero = side, frame = S.frames, zone = "Trigger_PlayerInShed (мод)" }
-        local ok = pcall(function() lvl:SetShedWallHidden(not inside) end)
-        TRIGCTX = nil
-        log("сарай: %s %s — фасад на его экране %s (%s)", side, inside and "внутри" or "снаружи", inside and "скрыт" or "виден", ok and "ok" or "ошибка")
-      end
-    end
-    SHEDWALL.any = nil
-    return
-  end
-  SHEDWALL.per = nil
-  -- смена «кто-то внутри» — или раз в секунду, пока внутри только Шестая (сценарий мог показать фасад по Моно)
-  if any ~= SHEDWALL.any or (any and not inM and now - (SHEDWALL.at or 0) >= 30) then
-    local ok = pcall(function() lvl:SetShedWallHidden(not any) end)
-    if any ~= SHEDWALL.any then log("сарай: внутри %s — фасад %s (%s)", any and ((inM and inS) and "оба" or (inM and "Моно" or "Шестая")) or "никого", any and "скрыт" or "виден", tostring(ok)) end
-    SHEDWALL.any, SHEDWALL.at = any, now
-  end
-end
+-- v0.9.277: shedWallTick (v0.9.155/276) удалён — у LVL_GC_570_ToolShed_C нет поля Trigger_PlayerInShed (мост sh2), функция всегда выходила молча
 DPUSH = DPUSH or {}
 function doorPushAnim(p, nm, pushing, moving)
   if not valid(p) then return end
@@ -26875,7 +26845,7 @@ function shedDoorTick()
     log("дверь сарая: на месте, точка Шестой %s, клип закрытия %s (длина %.3f)", DOORP.sp and "есть" or "нет", DOORP.ok and "найден" or "НЕ найден — управление выключено", len)
   end
   if PSCENE and S.frames % 30 == 17 then pcall(playerSceneFixSix, "проверка в такте") end
-  if S.frames % 15 == 7 then pcall(shedWallTick, lvl) end
+  -- v0.9.277: shedWallTick снят — у уровня нет поля Trigger_PlayerInShed (мост sh2), он никогда не работал; вид ведёт «сцена для двоих»
   if not DOORP.ok then return end
   local m = door.SKM_WoodDoorDestruct
   local ab = door.ANIM_BP
@@ -27630,20 +27600,41 @@ function duoGateTick()
           -- а сцена теперь ждёт обоих. Пока ждёт — вид ведёт мод тем же событием уровня: внутри кто-то — как вошедшему (фасад
           -- прочь, рамка), внутри никого — как снаружи
           if g.view then
-            local anyIn = false
+            local anyIn, vin = false, { ["Моно"] = false, ["Шестая"] = false }
             for _, v in ipairs(vols) do
               pcall(function()
                 if valid(v) and v:GetFName():ToString() == g.view.inside and v:GetFullName():find("/" .. g.lvl .. ".", 1, true) then
-                  if v:IsOverlappingActor(S.mono) or v:IsOverlappingActor(S.six) then anyIn = true end
+                  if valid(S.mono) and v:IsOverlappingActor(S.mono) then vin["Моно"] = true; anyIn = true end
+                  if valid(S.six) and v:IsOverlappingActor(S.six) then vin["Шестая"] = true; anyIn = true end
                 end
               end)
             end
+            -- v0.9.277: СВОИ ЭКРАНЫ — ВИД ДЛЯ КАЖДОГО ГЕРОЯ. Мост sh2: у уровня сарая нет поля Trigger_PlayerInShed, shedWallTick
+            -- (v0.9.155/276) выходил молча — фасад вёл только этот блок, «внутри хоть один» → на весь мир. Теперь событие вида
+            -- проигрывается отдельно для каждого героя (TRIGCTX — он), перехваты (vishCommand) переводят на его экран
+            if HVW and HVW.active then
+              DUOG.vper = DUOG.vper or {}
+              for _, side in ipairs({ "Моно", "Шестая" }) do
+                local w = key .. (vin[side] and "in" or "out")
+                if DUOG.vper[side] ~= w then
+                  DUOG.vper[side] = w
+                  local arg = vin[side] and g.view.inArg or g.view.outArg
+                  TRIGCTX = { hero = side, frame = S.frames, zone = g.view.inside .. " (мод)" }
+                  local ok, e = pcall(function() lsa[g.view.fn](lsa, arg) end)
+                  TRIGCTX = nil
+                  log("сцена для двоих: %s ждёт — %s %s, вид на его экране %s (%s): %s", g.lvl, side, vin[side] and "внутри" or "снаружи", vin[side] and "как внутри" or "как снаружи", g.view.fn, ok and "ok" or tostring(e))
+                end
+              end
+              DUOG.view = nil
+            else
+            DUOG.vper = nil
             local want = anyIn and "in" or "out"
             if DUOG.view ~= key .. want then
               local arg = g.view.outArg; if anyIn then arg = g.view.inArg end
               local ok, e = pcall(function() lsa[g.view.fn](lsa, arg) end)
               if DUOG.view or anyIn then log("сцена для двоих: %s ждёт — вид %s (%s): %s", g.lvl, anyIn and "как внутри" or "как снаружи", g.view.fn, ok and "ok" or tostring(e)) end
               DUOG.view = key .. want
+            end
             end
           end
           local n = 0

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.267"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.268"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -5340,43 +5340,14 @@ function splitOff()
 end
 ------------------------------------------------------------------ включение / выключение
 -- v4.16: убрать лишних игроков движка (всех, кроме игрока с геймпадом 0)
--- v0.9.244 опыт; v0.9.248: ВЫКЛЮЧЕН. Журнал 14.12 13:00:51–13:01:22: Шестая убита охотником без ConfirmKill, игрок 2 оставлен —
--- RespawnPlayer мода (13:00:58) героев не пересоздал («тьма», ради которой правило и было). В 01:38 сработало при смерти от дротика
--- (игра сама подтвердила). Не включать без разбора, почему игра не возрождает при живом игроке 2
-P2_KEEP_ON_DEATH = false
--- v0.9.257: ОПЫТ «БЕЗ ЗАГЛУШЕК В СМЕРТИ» (пользователь: «давай пока вообще без заглушек, иначе можем не понять, что причина
--- решена»). Выключено всё, чем мод подменял игру при смерти: снятие игрока 2 (+ возврат и ожидание пересоздания v0.9.255–256),
--- возрождение героев самим модом (RespawnPlayer мода после гибели Шестой). Смерть и возрождение ведёт только игра — видно,
--- где именно она не справляется со вторым игроком. Смертность Шестой (SIX_MORTAL) оставлена: это равноправие, не заглушка
-NO_DEATH_STUBS = true
-if NO_DEATH_STUBS then P2_KEEP_ON_DEATH = true end
+-- v0.9.268: снятие игрока 2 при смерти отменено насовсем (замер v0.9.258: «тьмы» с двумя игроками нет; снятие/возврат и были
+-- причиной серии фаталов 14.12). Переключатели опытов P2_KEEP_ON_DEATH / NO_DEATH_STUBS и их ветки удалены
 function removeExtraPlayers(tag)
   if SIXP and SIXP.exp then return end   -- v6.92: опыт «Шестая — второй игрок» (мост): второго игрока не убирать
   if SIXP and SIXP.on then pcall(sixPlayerRelease, "второй игрок убирается: " .. tostring(tag)) end
   if S.keepP2 then return end
   -- v5.92: игра вдвоём включена — второй игрок остаётся (он нужен до загрузки); после смерти — как раньше
-  -- v0.9.244 (ОПЫТ, P2_KEEP_ON_DEATH): и при смерти героя второго игрока не убираем. Журнал 14.12 01:13:52–01:14:28: после смерти
-  -- Шестая 12 с у ИИ — почти всё время уходит на снятие второго игрока (01:14:16) и его подключение заново (01:14:19–25).
-  -- Правило «иначе игра не возрождает (тьма)» — времён клона и постоянного «только зрителя»; проверяем, нужно ли оно сейчас
-  if EARLY_P2 and COOPCFG and COOPCFG.coop and tag ~= "кооператив выключен" and (not S.tdDeath or P2_KEEP_ON_DEATH) then
-    if S.tdDeath then
-      -- тело погибшей Шестой — отцепить от контроллера игрока 2 (как ниже, v0.9.169): лежит до возрождения
-      for _, cn in ipairs({ "BP_PlayerPawnController_C" }) do
-        for _, c in ipairs(FindAllOf(cn) or {}) do
-          pcall(function()
-            if valid(c) and pcId(c) and pcId(c) > 0 then
-              local pw = c.Pawn
-              if valid(pw) and valid(S.six) and addrOf(pw) == addrOf(S.six) and pw:IsAlive() == false then
-                c:UnPossess(); CORPSE = { a = addrOf(pw), o = pw, at = S.frames }
-                log("%s: тело погибшей Шестой отцеплено от второго игрока (игрок 2 остаётся)", tag)
-              end
-            end
-          end)
-        end
-      end
-      log("второй игрок: %s после смерти — оставляю (опыт P2_KEEP_ON_DEATH)", tag)
-      return
-    end
+  if EARLY_P2 and COOPCFG and COOPCFG.coop and tag ~= "кооператив выключен" then
     if EP.keepSaid ~= tag then EP.keepSaid = tag; log("второй игрок: %s — оставляю (игра вдвоём включена)", tag) end
     return
   end
@@ -5559,9 +5530,6 @@ local function setCoop(on, allowNoSix)
   else
     S.coop = false
     S.noSix = nil
-    -- v0.9.64→65: отложенное «убрать второго игрока» (S.deathTDAt) исполняется только при включённом кооперативе; взведённое,
-    -- когда он уже выключен, сработало бы ПОСЛЕ нового включения и сняло бы игрока 2 ещё раз (журнал 22:08:32 → 37.31)
-    if S.deathTDAt then log("смерть: отложенное снятие второго игрока отменено — кооператив выключен"); S.deathTDAt = nil end
     if SN and SN.state == "on" then pcall(snOff, "кооператив выключен") end
     if MODE == "drive" and valid(S.anim) then pcall(function() S.anim:ClearMoveInput() end) end
     if valid(S.six) and valid(S.ai) then
@@ -8069,18 +8037,8 @@ local function hpWatch(h, who)
   local prev = S[key]
   if prev and (prev.hp ~= hp or prev.al ~= al) then
     log("смерть: %s — здоровье %.0f → %.0f, жив %s → %s", who, prev.hp, hp, tostring(prev.al), tostring(al))
-    -- v8.34: СМЕРТЬ БЕЗ DeathSystem.Kill (выстрел охотника, 04:31:27): путь смерти (снять второго игрока до пересоздания
-    -- героев) не запускался — игра пересоздала героев и уничтожила контроллер второго игрока, а его LocalPlayer остался
-    -- (мост bk70: LocalPlayer id 1 без контроллера). CreatePlayer для геймпада 1 после этого даёт nil — Шестая осталась у ИИ
-    -- до конца. Теперь гибель любого героя по здоровью в кооперативе — тот же путь, что Kill
-    if prev.al and not al and who == "Шестая" and SIXP and SIXP.on and P2DEATH and not P2DEATH.at then
-      P2DEATH.at = S.frames; P2DEATH.mono = addrOf(S.mono); P2DEATH.respawns = PRESPN or 0
-      log("смерть: погибла Шестая игрока 2 (урон) — возрождение у точки через 2.5 с")
-    end
-    if prev.al and not al and S.coop and not S.deathTDAt then
-      S.deathTDAt = S.frames + 20
-      log("смерть: %s погиб(ла) без Kill — убираю второго игрока до пересоздания героев (как при Kill)", who)
-    end
+    -- v0.9.268: перезапуск при гибели Шестой — только по ConfirmKill её обработчика смерти (факт: игра подтвердила смерть).
+    -- Пути «по здоровью» (v8.34) и снятие игрока 2 удалены
   end
   S[key] = { hp = hp, al = al }
 end
@@ -8267,21 +8225,10 @@ function sixDeathTick()
   if not valid(S.sixHD) then pcall(sixMortalApply); return end
   if S.sixHD.mImmuneToDamage then pcall(sixMortalApply) end   -- игра могла вернуть
   local alive = true; pcall(function() alive = S.sixHD:IsAlive() end)
+  -- v0.9.268: свой перезапуск через 2,5 с убран — один путь: ConfirmKill обработчика смерти Шестой (p2DeathTick)
   if not alive and not S.sixDeadAt then
     S.sixDeadAt = os.clock()
-    log("смерть: Шестая погибла (здоровье %.0f) — возрождение через 2.5 с", (function() local h = -1; pcall(function() h = S.sixHD:RemainingHealth() end); return h end)())
-  elseif S.sixDeadAt and S.sixDeadAt > 0 and os.clock() - S.sixDeadAt > 2.5 then
-    S.sixDeadAt = -1
-    local monoAlive = true; pcall(function() monoAlive = S.mono:IsAlive() end)
-    if monoAlive then
-      if NO_DEATH_STUBS then HOOKTRACE.untilF = S.frames + 300 end   -- v0.9.258: опыт — тот же перезапуск, след 30 с
-      S.modRespawn = true
-      local ok, err = pcall(function() StaticFindObject("/Script/Helios.Default__SpawningSystemsLibrary"):RespawnPlayer(S.pc1) end)
-      S.modRespawn = nil
-      log("смерть: возрождение у точки сохранения — %s", ok and "запущено" or ("ошибка " .. tostring(err)))
-    else
-      log("смерть: Моно тоже погиб — возрождением занимается игра")
-    end
+    log("смерть: Шестая погибла (здоровье %.0f) — перезапуск по подтверждению смерти игрой (ConfirmKill)", (function() local h = -1; pcall(function() h = S.sixHD:RemainingHealth() end); return h end)())
   elseif alive and S.sixDeadAt then
     S.sixDeadAt = nil; log("смерть: Шестая снова жива")
   end
@@ -15406,30 +15353,7 @@ function p2CtlWatchInit()
     for i = math.max(1, #(P2CW.ring or {}) - 5), #(P2CW.ring or {}) do t[#t + 1] = P2CW.ring[i] end
     return table.concat(t, " ← ")
   end
-  local okE = pcall(function()
-    RegisterHook("/Script/Engine.Actor:ReceiveEndPlay", function(ctx, reason)
-      pcall(function()
-        local o = ctx:get()
-        local cn = cname(o)
-        if not cn:find("Controller") then return end
-        local id = -1; pcall(function() id = o.Player.ControllerId end)
-        local rs = -1; pcall(function() rs = reason:get() end)
-        log("второй игрок (разбор): EndPlay у %s (%s), игрок %s, причина %s (%s) | RespawnPlayer %s кадров назад | до этого: %s",
-          o:GetFName():ToString(), cn, tostring(id), tostring(rs), P2CW_REASONS[rs] or "?",
-          RSPW and RSPW.pending and tostring(S.frames - RSPW.pending) or "-", lastHooks())
-      end)
-    end)
-  end)
-  r[#r + 1] = "EndPlay " .. (okE and "есть" or "нет")
-  local okL = pcall(function()
-    RegisterHook("/Script/Engine.GameModeBase:K2_OnLogout", function(ctx, ex)
-      pcall(function()
-        local c = ex:get(); local id = -1; pcall(function() id = c.Player.ControllerId end)
-        log("второй игрок (разбор): режим игры %s — Logout контроллера %s (%s), игрок %s", cname(ctx:get()), c:GetFName():ToString(), cname(c), tostring(id))
-      end)
-    end)
-  end)
-  r[#r + 1] = "Logout " .. (okL and "есть" or "нет")
+  -- v0.9.268: перехваты EndPlay и K2_OnLogout в UE4SS 3.0.1 не ставятся (журнал 14.12) — убраны
   local okR = pcall(function()
     RegisterHook("/Script/Engine.GameplayStatics:RemovePlayer", function(ctx, pc, dest)
       pcall(function() local c = pc:get(); log("второй игрок (разбор): RemovePlayer(%s, %s) — %s", c:GetFName():ToString(), tostring(dest:get()), S.p2RemoveByMod and "мод" or "НЕ мод (игра?)") end)
@@ -17303,15 +17227,40 @@ function sixWakeTick()
   if n > 0 then log("возрождение: спаунеры Шестой — «сразу проснуться» как было (%d)", n) end
 end
 P2DEATH = P2DEATH or {}
-function p2DeathTick()
-  if P2DEATH.cf then
-    if os.clock() < P2DEATH.cf then return end
-    P2DEATH.cf = nil
-  else
-    if not P2DEATH.at then return end
-    if S.frames - P2DEATH.at < 75 then return end
-    P2DEATH.at = nil
+-- v0.9.268: время затемнения после подтверждённой смерти игрока — из настроек игры (CDO SpawningAndDeathSystemsProjectSettings,
+-- +0x2C; так читает его execConfirmKill). Плюс соседние поля в журнал — один раз, для базы знаний
+function deathFadeTime()
+  local v = nil
+  pcall(function()
+    local cdo = StaticFindObject("/Script/Helios.Default__SpawningAndDeathSystemsProjectSettings")
+    if not valid(cdo) then return end
+    local a = cdo:GetAddress()
+    local q = peekRun({ { a + 0x28, 0x20 } })
+    if not q or not q[1] or q[1] == "ERR" then return end
+    v = PK_f32(q[1], 4)
+    if not P2DEATH.ftSaid then
+      P2DEATH.ftSaid = true
+      local t = {}
+      for k = 0, 7 do t[#t + 1] = string.format("+%X=%.3f", 0x28 + k * 4, PK_f32(q[1], k * 4)) end
+      log("смерть: настройки смерти игры (SpawningAndDeathSystemsProjectSettings): %s", table.concat(t, " "))
+    end
+  end)
+  if type(v) ~= "number" or v ~= v or v <= 0 or v > 30 then log("смерть: время затемнения из настроек игры не прочитано (%s) — 3,5 с", tostring(v)); return nil end
+  return v
+end
+function deathFadeStart(ft)
+  local n = 0
+  for _, pc in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+    pcall(function()
+      local cm = pc.PlayerCameraManager
+      if valid(cm) then cm:SetOverlayColorFade({ R = 0, G = 0, B = 0, A = 1 }, 1.0, ft or 3.5, 6); n = n + 1 end
+    end)
   end
+  log("смерть: затемнение, как у игры после смерти игрока, — %.2f с (камер %d)", ft or 3.5, n)
+end
+function p2DeathTick()
+  if not P2DEATH.cf or os.clock() < P2DEATH.cf then return end
+  P2DEATH.cf = nil
   local monoAlive = true; pcall(function() monoAlive = S.mono:IsAlive() ~= false end)
   if not monoAlive then log("смерть: Моно тоже погиб — возрождением занимается игра"); return end
   local pc = nil
@@ -17321,8 +17270,9 @@ function p2DeathTick()
   -- BP_Hunter_CloseKill_DeathHandler — игра перезапустила точку в 05:21:26). Второй RespawnPlayer поверх только что
   -- созданных героев (05:21:28.87) — фатал 05:21:29 (исполнение по адресу 0x3DCCCCCD: вызов у разобранного объекта).
   -- Возрождаем, только если с момента гибели не было ни одного возрождения и Моно тот же
-  local curMono = nil; pcall(function() curMono = addrOf(pc.Pawn) end)
-  if (PRESPN or 0) ~= (P2DEATH.respawns or 0) or (P2DEATH.mono and curMono ~= P2DEATH.mono) then
+  -- v0.9.268: «тот же Моно» — по уникальному имени (адрес нового Моно бывает тем же)
+  local curMono = monoNameNow()
+  if (PRESPN or 0) ~= (P2DEATH.respawns or 0) or (P2DEATH.monoName and curMono ~= P2DEATH.monoName) then
     log("смерть: игра уже возродила героев сама — не возрождаю второй раз"); return
   end
   -- v0.9.43: ВОЗРОЖДЕНИЕ ПОСЛЕ СМЕРТИ — У ТОЧЕК ИГРЫ. Пользователь: «после смерти возрождаются у наших контрольных точек».
@@ -17334,18 +17284,11 @@ function p2DeathTick()
   -- НЕ запускает — у бессмертной в игре напарницы продолжения смерти нет; во всех прошлых смертях RespawnPlayer был мода.
   -- Перезапуск при гибели Шестой — наша функция равноправия. Делаем его, как при гибели Моно, — RespawnPlayer игрока 1 — и
   -- БЕЗ заглушек: игрок 2 остаётся, кооператив не разбираем. След перехватов 30 с: справится ли игра с двумя игроками
-  if NO_DEATH_STUBS then
-    HOOKTRACE.untilF = S.frames + 300
-    S.modRespawn = true
-    local okE, errE = pcall(function() StaticFindObject("/Script/Helios.Default__SpawningSystemsLibrary"):RespawnPlayer(pc) end)
-    S.modRespawn = nil
-    log("смерть: Шестая игрока 2 погибла — перезапуск с точки, как при гибели Моно (опыт: игрок 2 остаётся): %s", okE and "запущен" or ("ошибка " .. tostring(errE)))
-    return
-  end
+  HOOKTRACE.untilF = S.frames + 300
   S.modRespawn = true
   local ok, err = pcall(function() StaticFindObject("/Script/Helios.Default__SpawningSystemsLibrary"):RespawnPlayer(pc) end)
   S.modRespawn = nil
-  log("смерть: Шестая игрока 2 погибла — возрождение у точки: %s", ok and "запущено" or ("ошибка " .. tostring(err)))
+  log("смерть: Шестая игрока 2 погибла — перезапуск с точки, как при гибели Моно (игрок 2 остаётся): %s", ok and "запущен" or ("ошибка " .. tostring(err)))
 end
 -- v8.27: ВРАГ НЕ ЗАМЕЧАЕТ ШЕСТУЮ, ПОКА МОНО НЕ ПОКАЖЕТСЯ. Журнал/пользователь 03:14–03:15: Шестая бегала и прыгала у
 -- мясника — ноль внимания; Моно дал о себе знать — мясник ударил Шестую (она ближе). Маска типов (v8.21) снята, но
@@ -17509,11 +17452,10 @@ function deathHooksInit()
         pcall(function() if S.coop then RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end end)
         -- v8.13: герой второго игрока (Шестая) равен Моно: её смерть — тот же путь
         local p2hero = SIXP and SIXP.on and valid(S.six) and addrOf(p) == addrOf(S.six)
-        if ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero) and S.coop then S.deathTDAt = S.frames + 45 end
         -- v8.27: Шестая игрока 2 «бессмертна» (неуязвима, без обработчиков смерти): Kill по ней игра делает, но
         -- никто не умирает и возрождения нет (журнал 03:15:32 — мясник ударил, Шестая стала ИИ и вернулась).
         -- Смерть героя 2 = смерть героя: через 2.5 с (анимация) — возрождение у точки, как после смерти Моно
-        if p2hero then P2DEATH.at = S.frames; P2DEATH.mono = addrOf(S.mono); P2DEATH.respawns = PRESPN or 0; log("смерть: погибла Шестая игрока 2 — возрождение у точки через 2.5 с") end
+        if p2hero then log("смерть: игра убивает Шестую игрока 2 — перезапуск будет по подтверждению смерти (ConfirmKill)") end
         -- v5.72: смерть героя — следующее появление на местах игры
         if S.coop and ((valid(S.mono) and addrOf(p) == addrOf(S.mono)) or p2hero or (AV and valid(AV.pawn) and addrOf(p) == addrOf(AV.pawn))) then
           POS.armed = false; POS_LOAD = nil
@@ -25695,12 +25637,7 @@ function playpalBoundsTick()
           -- LocalPlayer), потом подключает заново (v7.62). Без этого игра уничтожала контроллер второго, а LocalPlayer id=1
           -- оставался пустым (мост bk22) — CreatePlayer после этого nil. RestartLevel (v8.10/8.11) убран: полная
           -- перезагрузка, опыт bk42 — фатал. Места — как после загрузки (POS.restart, v5.79, перехват RespawnPlayer)
-          if SIX_PLAYER and COOPCFG and COOPCFG.coop and S.coop and short:find("ConfirmKill") and nmOf(ctx):find("RestartFromCheckpoint") and not S.deathTDAt then
-            S.deathTDAt = S.frames + 2
-            log("перезапуск с точки: как смерть — убираю второго игрока до пересоздания героев, потом подключу заново")
-          -- v8.83: и когда отсчёт не был взведён вовсе (журнал 21:51:28: смерть от дротика, Kill не пойман, hpWatch не
-          -- успел — ConfirmKill без S.deathTDAt, второй игрок остался без контроллера, Шестая у ИИ)
-          elseif SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and not nmOf(ctx):find("RestartFromCheckpoint") and (not S.deathTDAt or S.deathTDAt > S.frames + 2) then
+          if SIX_PLAYER and COOPCFG and COOPCFG.coop and short:find("ConfirmKill") and not nmOf(ctx):find("RestartFromCheckpoint") then
             -- v0.9.62: игра подтвердила смерть — перезапуск с точки её путём; своё возрождение Шестой (p2DeathTick) отменяем.
             -- Журнал 21:48:34–40: зона смерти убила Шестую-игрока → ConfirmKill → игра пересоздала героев (38.6), а через 2,5 с
             -- мод ещё раз позвал RespawnPlayer (40.7) — второй игрок пропал, «Шестая остаётся под ИИ»
@@ -25716,17 +25653,15 @@ function playpalBoundsTick()
             -- из самого ConfirmKill: обработчик смерти — часть её пешки
             local sixVictim = false
             pcall(function() sixVictim = SIXP and SIXP.on and valid(S.six) and nmOf(ctx):find(S.six:GetFName():ToString(), 1, true) ~= nil end)
-            if P2DEATH and (P2DEATH.at or sixVictim) then
-              if not P2DEATH.at then P2DEATH.mono = addrOf(S.mono); P2DEATH.respawns = PRESPN or 0 end
-              P2DEATH.at = nil; P2DEATH.cf = os.clock() + 3.5
+            if P2DEATH and sixVictim then
+              P2DEATH.monoName = monoNameNow(); P2DEATH.respawns = PRESPN or 0
+              -- v0.9.268: как игра после ConfirmKill игрока (exe: execConfirmKill 0x1322E50 → SetOverlayColorFade(камера игрока,
+              -- чёрный, 1.0, время из SpawningAndDeathSystemsProjectSettings+0x2C, 6)): то же затемнение и то же время —
+              -- из настроек игры, не подобранное. Нет значения — 3,5 с (прежнее) и запись в журнал
+              local ft = deathFadeTime()
+              pcall(deathFadeStart, ft)
+              P2DEATH.cf = os.clock() + (ft or 3.5)
               log("смерть: игра подтвердила смерть Шестой-игрока%s — напарницу игра не возрождает; перезапуск с точки через 3,5 с", sixVictim and " (по обработчику смерти)" or "")
-            end
-            -- v8.61: смерть — тоже сразу в ConfirmKill. Отсчёт от Kill (+45 тактов ≈ 4 с) опоздал: журнал v8.60 20:02 —
-            -- Kill 42.57, ConfirmKill 44.44, герои пересозданы в 47.2, второй игрок не убран → его контроллер уничтожен,
-            -- LocalPlayer id=1 остался пустым, CreatePlayer — nil, Шестая у ИИ до конца (то же 19:58)
-            if S.coop then
-              S.deathTDAt = S.frames + 2
-              log("смерть: подтверждена — убираю второго игрока до пересоздания героев, потом подключу заново")
             end
           end
         end)
@@ -30581,12 +30516,7 @@ local function Tick()
     local wn = valid(hero) and worldName(hero) or nil
     local mismatch = (wn ~= S.worldName)
     if mismatch then S.wnBad = (S.wnBad or 0) + 1 else S.wnBad = 0 end
-    local deathTD = S.deathTDAt and S.frames >= S.deathTDAt
-    -- v0.9.257: опыт без заглушек — при смерти кооператив не разбираем и игрока 2 не снимаем (разбор — только когда игра
-    -- сама пересоздаст героев: «Моно пропал» / «герой пропал» ниже)
-    if deathTD and NO_DEATH_STUBS then S.deathTDAt = nil; deathTD = false; log("смерть героя: опыт без заглушек — кооператив и игрока 2 не трогаю, возрождение ведёт игра") end
-    if deathTD then S.deathTDAt = nil; RSPW = { pending = S.frames, why = "смерть", monoName = monoNameNow() or (valid(S.mono) and S.mono:GetFName():ToString() or nil) }; log("смерть героя: убираю второго игрока до пересоздания героев — иначе игра не возрождает (тьма)") end
-    S.tdDeath = deathTD
+    local deathTD = false   -- v0.9.268: снятие игрока 2 при смерти удалено (переменная оставлена для условий ниже)
     -- v7.60: и Моно. Журнал 19:50:49 (загрузка у чердака): игра пересоздала Моно, Шестая осталась той же —
     -- проверка смотрела только на Шестую: кооператив «включён» со старым (удалённым) Моно, sixPlayerTick отдал Шестую
     -- ИИ («кооператив выключен») и больше не брал, само-включение кооператива не срабатывало (S.coop = true).
@@ -30610,8 +30540,7 @@ local function Tick()
       S.coop = false; S.prev = {}; S.driving = false; S.noSix = nil
       S.mono, S.six, S.ai, S.sixHD, S.monoHD = nil, nil, nil, nil, nil   -- v4.11: старые герои удаляются с уровнем
       LSN.helperA = nil
-      if valid(S.pc2) and not (EARLY_P2 and COOPCFG and COOPCFG.coop and not S.tdDeath) then removePC2() end
-      S.tdDeath = nil
+      if valid(S.pc2) and not (EARLY_P2 and COOPCFG and COOPCFG.coop) then removePC2() end
       return
     end
     SPT("такт: разбор ввода")

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.266"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.267"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1371,13 +1371,17 @@ function sixRestoreTick()
     if SIXREST.lvFor ~= (POS.loadAt or 0) .. ":" .. tostring(SIXREST.since) then
       SIXREST.lvFor = (POS.loadAt or 0) .. ":" .. tostring(SIXREST.since)
       local got = {}; pcall(function() got = preSpawnLevels({ X = c.x, Y = c.y, Z = c.z }) end)
-      log("Шестая из записи: у её места (%.0f, %.0f) пола пока нет — заказал части: %s", c.x, c.y, table.concat(got or {}, ",") ~= "" and table.concat(got, ",") or "не нашёл")
+      -- v0.9.267: журнал 15:07:32–51 — заказ один раз, игра тут же снимает части (Моно в сарае, части выбираются по нему).
+      -- Держим каждый такт (levelHoldTick), пока Шестая не создана или загрузка не кончилась
+      LVHOLD.six = { names = got or {}, ctx = m, why = "место Шестой из записи" }
+      log("Шестая из записи: у её места (%.0f, %.0f) пола пока нет — держу части: %s", c.x, c.y, table.concat(got or {}, ",") ~= "" and table.concat(got, ",") or "не нашёл")
     elseif (S.frames - SIXREST.since) % 50 == 0 then
       log("Шестая из записи: жду пол у её места (%.0f, %.0f), %.0f с", c.x, c.y, (S.frames - SIXREST.since) / 10)
     end
     return
   end
   SIXREST.mono = addrOf(m)
+  LVHOLD.six = nil   -- v0.9.267: пол есть — Шестую создаём, держание её частей дальше — streamKeepTick (её S.six)
   local best, bd = nil, 1e12
   for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do
     pcall(function()
@@ -3963,6 +3967,7 @@ function curtainTick()
   pcall(antUnhookTick)   -- v0.9.254
   pcall(p2CtlWatchTick)   -- v0.9.262: разбор
   pcall(startKeepTick)   -- v0.9.266
+  pcall(levelHoldTick)   -- v0.9.267
   SPT("ct: checkpointSixTick"); pcall(checkpointSixTick)
   pcall(p2SpecTick)   -- v0.9.242
   SPT("ct: noSixOwnTick"); pcall(noSixOwnTick)
@@ -15449,6 +15454,29 @@ function p2CtlWatchTick()
     log("второй игрок (разбор): контроллер %s%s, LocalPlayer %s | кадр %d, RespawnPlayer %s кадров назад, Моно у игрока 1: %s",
       have and "есть " or "НЕТ", nm or "", lp and "есть" or "НЕТ", S.frames, RSPW and RSPW.pending and tostring(S.frames - RSPW.pending) or "-", tostring((monoNameNow())))
     P2CW.key = key
+  end
+end
+-- v0.9.267: держание частей уровня по факту: пока запись в LVHOLD — каждый такт просим «загружать+показывать» (игра сама
+-- выбирает части по Моно и снимает чужие). Ничего не выгружаем и не прячем (v6.61)
+LVHOLD = LVHOLD or {}
+function levelHoldTick()
+  for key, h in pairs(LVHOLD) do
+    if not (POS and POS.armed) or not valid(h.ctx) then LVHOLD[key] = nil
+    else
+      SKEEP.gs = valid(SKEEP.gs) and SKEEP.gs or StaticFindObject("/Script/Engine.Default__GameplayStatics")
+      for _, n in ipairs(h.names) do
+        pcall(function()
+          local lv = SKEEP.gs:GetStreamingLevel(h.ctx, FName(n))
+          if not valid(lv) then return end
+          local L, V = lv.bShouldBeLoaded, lv.bShouldBeVisible
+          if L == false or V == false then
+            lv:SetShouldBeLoaded(true); lv:SetShouldBeVisible(true)
+            h.n = (h.n or 0) + 1
+            if h.n <= 3 then log("части (%s): игра снимала %s — вернул", h.why, n) end
+          end
+        end)
+      end
+    end
   end
 end
 function startKeepTick()

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.288"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.289"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18219,7 +18219,7 @@ function seqPlayed(a)
   return false
 end
 NEED.played = NEED.played or {}
-function sceneAtPoint(sp)
+function sceneAtPoint(sp, needSix)
   if not valid(sp) then return false end
   local full = sp:GetFullName()
   local pname = full:match("PersistentLevel%.([^%.]+)") or "?"
@@ -18239,7 +18239,7 @@ function sceneAtPoint(sp)
   for _, a in ipairs(FindAllOf("LevelSequenceActor") or {}) do
     local hit = false
     pcall(function()
-      if valid(a) and not seqPlayed(a) and a:GetFullName():find("/" .. lv .. ".", 1, true) then
+      if valid(a) and not seqPlayed(a) and a:GetFullName():find("/" .. lv .. ".", 1, true) and (not needSix or seqBindsSix(a) ~= false) then
         hit = true; STAGE.sceneSeq = a:GetFName():ToString()
       end
     end)
@@ -19748,7 +19748,13 @@ function orlTick()
       if lv and PFE_CAST[lv] then inCast = true end
       if lv and not inCast then for _, pth in ipairs(PFE_CASTACT) do if pth:find("/" .. lv .. ".", 1, true) then inCast = true; break end end end
     end)
-    if inCast then pcall(function() scene = sceneAtPoint(spl) end) end
+    -- v0.9.289: ПОСТАНОВКА — ТОЛЬКО ДЛЯ РОЛИКА С ШЕСТОЙ. Пользователь (морг с руками): «тут Моно вообще не надо блокировать, а
+    -- Шестая не добегает и не возвращается игроку, когда перестаёт держать дверь». Мост sq1: ролик MourgeDoorLoop привязывает
+    -- только крышку люка (SM_Morgue_Hatch40); пак (pk1): ролик похищения SEQ_2_115_BulliesTakeSix — SKM_Six_Jumper,
+    -- ANIM_Six_DraggedAwayByBully. Сцена «про Шестую» — та, где ролик её двигает; иначе — обычная эстафета (v7.21): игрок 2
+    -- добегает сам, у точки ИИ доигрывает, кончилось действие — Шестая снова у игрока 2
+    if inCast then pcall(function() scene = sceneAtPoint(spl, true) end) end
+    if inCast and not scene then log("эстафета приказа: %s — в подуровне нет несыгранного ролика с Шестой — не постановка, обычная эстафета", nm) end
     -- v0.9.199: постановка (сбор/ведение) — только для сцены рядом с Моно. В школе (14:43) приказ SmartPointActor_4 (точка
     -- за 490 м, ролик 11_2) попал в постановку: сбор ждал «Шестая ≤6 м» вечно, мозг игрока 2 без приказов сценария
     local dm = 1e9

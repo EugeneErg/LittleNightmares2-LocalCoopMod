@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.278"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.279"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18599,6 +18599,17 @@ function orlHandToAi(r, why)
     if orlOAlive(r) then pcall(orlNative, string.format("status %X 4", r.oa)) end
     pcall(function() local sp = orlLiveSp(r); if sp then sp:SetEnabled(false) end end)
     orlEnd(r, "%s: особое место (люк) ведут игроки — точка выключена, Шестая у игрока 2", why)
+    return
+  end
+  -- v0.9.279: СЦЕНЫ, КОТОРЫЕ ВЕДУТ ИГРОКИ (v0.9.112), — ОДНА ПРОВЕРКА ДЛЯ ЛЮБОГО ПУТИ ЭСТАФЕТЫ. Журнал v0.9.278 18:18:55–19:03
+  -- (сарай охотника): приказ SixShed при выдаче засчитан и точка выключена, но эстафету начала «цепочка точек» (ИИ ещё вёл
+  -- Шестую к точке) — у точки (122 см) Шестую отдали ИИ, приказ создан заново, ИИ встал в HoldDoorOpen навсегда; без
+  -- игрока 2 выключились и свои экраны. Проверка стояла только при выдаче приказа — теперь здесь, где Шестую отдают ИИ
+  if SIX_PLAYER and S.coop and playerScenePoint(tostring(r.name)) then
+    if orlOAlive(r) then pcall(orlNative, string.format("status %X 4", r.oa)) end
+    pcall(function() local sp = orlLiveSp(r); if sp then sp:SetEnabled(false) end end)
+    pcall(function() aiLibG():StopActiveAIOrders(S.six) end)
+    orlEnd(r, "%s: сцену в кооперативе ведут игроки — приказ засчитан, точка выключена, Шестая у игрока 2", why)
     return
   end
   if SIXP.on then sixPlayerRelease("эстафета приказа: " .. why) end

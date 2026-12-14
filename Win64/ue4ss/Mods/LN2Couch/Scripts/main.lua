@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.262"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.263"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -29084,26 +29084,32 @@ function posLookup()
   if POS.last and POS.last.hash == hash then p = { m = POS.last.m, c = POS.last.c, steps = POS.last.steps, arms = POS.last.arms }
   elseif POS.root then p = posRead(POS.root .. "\\" .. hash .. "\\pos.txt") end
   if not p then log("позиции: у точки %s (%s) позиций нет — герои там, где их ставит игра", hash:sub(1, 8), why); return nil end
-  -- v6.79: запись не от этой контрольной точки — Моно записан дальше 15 м от точки игры (точку создал не Моно,
-  -- а клон: сохранение «чердак», Моно в сарае). Такую запись не применяем НИГДЕ (все пути переноса идут через
-  -- posLookup): герои — где ставит игра. Иначе Моно переносили в незагруженный сарай → смерть / перезапуск
-  local far, sn, sd = false, "-", 0
-  pcall(function()
-    for _, st in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
-      if valid(st) and st:IsCurrentCheckpoint() then
-        local full = st:GetFullName()
-        local o = POSST and POSST.orig and POSST.orig[full]
-        local l = o and o.loc or st:K2_GetActorLocation()
-        local d = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2)
-        -- v0.9.235: точку ставит и Шестая игрока 2 (v8.26) — тогда у точки игры записана она, а Моно может быть далеко
-        local dc = p.c and math.sqrt((l.X - p.c.x)^2 + (l.Y - p.c.y)^2 + (l.Z - p.c.z)^2) or 1e9
-        if d > 1500 and dc > 1500 then far, sn, sd = true, st:GetFName():ToString(), d end
+  -- v0.9.263: ЧЬЯ ЗАПИСЬ — ПО ФАКТУ, НЕ ПО РАССТОЯНИЮ. Было (v6.79, v0.9.235): запись не применять, если ни один записанный герой
+  -- не ближе 15 м к точке игры. Журнал 14:41:16: точка 15764E2B (чердак, DarknessPuzzle), Шестая записана в 4,7 м от точки
+  -- игры, но её «ближайшее допустимое место» (clone) — в 16,4 м → запись отброшена, Шестая не появилась, Моно на чердаке.
+  -- Хранитель точек пишет в info.json точку игры в миг сохранения (startPath). Запись — этой точки, если её startPath — та
+  -- точка, что игра сейчас считает текущей (IsCurrentCheckpoint). Нет info или startPath — запись принимаем (её имя —
+  -- хеш самого файла сохранения)
+  local recStart = POS.infoStart and POS.infoStart[hash]
+  if recStart == nil and POS.root then
+    recStart = false
+    pcall(function()
+      local f = io.open(POS.root .. "\\" .. hash .. "\\info.json", "r")
+      if f then local t = f:read("*a"); f:close(); local sp = t:match('"startPath"%s*:%s*"([^"]+)"'); if sp and sp ~= "" then recStart = sp end end
+    end)
+    POS.infoStart = POS.infoStart or {}; POS.infoStart[hash] = recStart
+  end
+  if recStart then
+    local curStart = nil
+    pcall(function()
+      for _, st in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
+        if valid(st) and st:IsCurrentCheckpoint() then local fn = st:GetFullName(); curStart = fn:match("^%S+%s+(.+)$") or fn end
       end
+    end)
+    if curStart and curStart ~= recStart then
+      if POS.farSaid ~= hash then POS.farSaid = hash; log("позиции: точка %s — запись от другой точки игры (в записи %s, у игры %s): не применяю, герои — где ставит игра", hash:sub(1, 8), recStart:match("[^%.]+$") or recStart, curStart:match("[^%.]+$") or curStart) end
+      return nil
     end
-  end)
-  if far then
-    if POS.farSaid ~= hash then POS.farSaid = hash; log("позиции: точка %s — запись не от этой контрольной точки (%s в %.0f м от записанного Моно): не применяю, герои — где ставит игра", hash:sub(1, 8), sn, sd / 100) end
-    return nil
   end
   return p, hash, why
 end

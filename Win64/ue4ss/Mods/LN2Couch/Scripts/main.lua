@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.270"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.271"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3130,18 +3130,7 @@ function preSpawnPlace(start)
     -- (0,0,0)). Запрет кладёт точка при появлении и сама снимает при пробуждении — выгруженная точка не проснётся никогда.
     -- Так же было и раньше при переносе точки «поставила Шестая» (v0.9.235) — нестабильное «Моно не ходит». Часть уровня
     -- перенесённой точки держим загруженной и видимой, пока её запрет на Моно не снят
-    pcall(function()
-      local fn = start:GetFullName()
-      local lvn = fn:match("/([^/%.]+)%.[^:]+:PersistentLevel") 
-      -- перенесена модом (здесь или раньше — в FindPlayerStart, posStartMove): исходное место в POSST.orig
-      local o = POSST.orig and POSST.orig[fn]
-      local moved = dm > 0
-      if o then local l = start:K2_GetActorLocation(); moved = moved or math.sqrt((l.X - o.loc.X)^2 + (l.Y - o.loc.Y)^2 + (l.Z - o.loc.Z)^2) > 100 end
-      if lvn and not lvn:find("^PLVL_") and moved then
-        PRESP.keepStart = { a = addrOf(start), o = start, ref = refOf(start), lv = lvn, at = S.frames, name = start:GetFName():ToString() }
-        log("точка Моно: %s перенесена из своей части %s — держу эту часть, пока точка не снимет с Моно запрет «сна»", PRESP.keepStart.name, lvn)
-      end
-    end)
+    -- (v0.9.266 держание по объекту точки заменено в v0.9.271 держанием по запрету — startKeepTick)
   end
   -- v6.71: части у места Моно — тоже заранее (точка игры может быть далеко: чердак, а Моно записан в сарае)
   local lvm = {}
@@ -15403,34 +15392,44 @@ function levelHoldTick()
     end
   end
 end
+-- v0.9.271: ДЕРЖАНИЕ ЧАСТИ ТОЧКИ ВОЗРОЖДЕНИЯ — ПО ЗАПРЕТУ, НЕ ПО ОБЪЕКТУ ТОЧКИ. Журнал 15:57:19 (возврат к точке E0F61553):
+-- v0.9.266 следил за объектом перенесённой точки (refAlive) — при перезапуске он сменился, держание снялось в ту же секунду
+-- («точки больше нет»), игра выгрузила LVL_PreOrderDLC_HatRoom, точка пропала, запрет «сна» на Моно остался навсегда.
+-- Теперь: пока на Моно игрока 1 висит неснятый запрет от точки возрождения (POSE.abo, его ведёт перехват запретов), часть
+-- уровня, где эта точка лежит (имя из полного имени точки в миг запрета), держим загруженной и видимой. Снят — отпускаем
 function startKeepTick()
-  local K = PRESP and PRESP.keepStart; if not K then return end
-  if not (K.ref and refAlive(K.ref)) then log("точка Моно: %s больше нет (новый мир) — не держу %s", K.name, K.lv); PRESP.keepStart = nil; return end
-  -- запрет этой точки на Моно игрока 1: есть ли (по списку POSE.abo, который ведёт перехват запретов)
-  local has = false
+  local pawn = nil
   pcall(function()
     for _, pc in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
       local id = -1; pcall(function() id = pc.Player.ControllerId end)
-      if id == 0 and valid(pc.Pawn) then
-        local k = string.format("%x", pc.Pawn.mFlowControlComponent:GetAddress())
-        for _, e in ipairs(POSE.abo[k] or {}) do if e.a == K.a then has = true end end
-      end
+      if id == 0 and valid(pc.Pawn) then pawn = pc.Pawn end
     end
   end)
-  if has then K.seen = true end
-  if K.seen and not has then log("точка Моно: %s сняла запрет (Моно проснулся) — часть %s больше не держу", K.name, K.lv); PRESP.keepStart = nil; return end
-  local lv = nil
+  if not pawn then return end
+  local want = {}
   pcall(function()
-    SKEEP.gs = valid(SKEEP.gs) and SKEEP.gs or StaticFindObject("/Script/Engine.Default__GameplayStatics")
-    lv = SKEEP.gs:GetStreamingLevel(K.o, FName(K.lv))
+    local k = string.format("%x", pawn.mFlowControlComponent:GetAddress())
+    for _, e in ipairs(POSE.abo[k] or {}) do
+      if e.lv and tostring(e.n):find("PlayerStart") and not e.lv:find("^PLVL_") then want[e.lv] = e.n end
+    end
   end)
-  if not valid(lv) then return end
-  local L, V = true, true
-  pcall(function() L = lv.bShouldBeLoaded end); pcall(function() V = lv.bShouldBeVisible end)
-  if L == false or V == false then
-    pcall(function() lv:SetShouldBeLoaded(true); lv:SetShouldBeVisible(true) end)
-    K.n = (K.n or 0) + 1
-    if K.n <= 3 then log("точка Моно: игра снимала часть %s (загружать %s, показывать %s) — вернул, пока Моно спит", K.lv, tostring(L), tostring(V)) end
+  SKH = SKH or { on = {} }
+  for lv in pairs(SKH.on) do
+    if not want[lv] then SKH.on[lv] = nil; log("точка Моно: запрет «сна» снят (Моно проснулся) — часть %s больше не держу", lv) end
+  end
+  for lv, who in pairs(want) do
+    if not SKH.on[lv] then SKH.on[lv] = { n = 0 }; log("точка Моно: на Моно запрет «сна» от точки (%s) в части %s — держу её, пока запрет не снят", who, lv) end
+    pcall(function()
+      SKEEP.gs = valid(SKEEP.gs) and SKEEP.gs or StaticFindObject("/Script/Engine.Default__GameplayStatics")
+      local l = SKEEP.gs:GetStreamingLevel(pawn, FName(lv))
+      if not valid(l) then return end
+      local L, V = l.bShouldBeLoaded, l.bShouldBeVisible
+      if L == false or V == false then
+        l:SetShouldBeLoaded(true); l:SetShouldBeVisible(true)
+        local h = SKH.on[lv]; h.n = h.n + 1
+        if h.n <= 3 then log("точка Моно: игра снимала часть %s (загружать %s, показывать %s) — вернул, пока Моно спит", lv, tostring(L), tostring(V)) end
+      end
+    end)
   end
 end
 function antUnhookTick()
@@ -29777,7 +29776,9 @@ pcall(function()
           for i = #L, 1, -1 do if L[i].a == ca then table.remove(L, i) end end
         else
           local nm = cname(caller)
-          L[#L + 1] = { a = ca, o = caller, f = S.frames, n = nm }
+          -- v0.9.271: часть уровня того, кто положил запрет (точки возрождения держим по запрету, не по объекту точки)
+          local lv = nil; pcall(function() lv = caller:GetFullName():match("/([^/%.]+)%.[^:]+:PersistentLevel") end)
+          L[#L + 1] = { a = ca, o = caller, f = S.frames, n = nm, lv = lv }
           while #L > 12 do table.remove(L, 1) end
           -- Моно переставлен на записанное место — запрет точки возрождения снимаем сразу (тем же запретом)
           if nm:find("PlayerStart") and (S.coop or COOPCFG.coop or S.coopWant) then

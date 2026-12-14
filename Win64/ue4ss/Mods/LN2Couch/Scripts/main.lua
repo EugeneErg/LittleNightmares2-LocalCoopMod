@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.255"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.256"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17293,7 +17293,8 @@ function deathHooksInit()
   pcall(function()
     RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
-      RSPW = { pending = S.frames, why = "RespawnPlayer" }   -- v0.9.255: игра начала пересоздавать героев
+      -- v0.9.255/256: игра начала пересоздавать героев; имя Моно до пересоздания — если смерть его уже запомнила, оставляем
+      if not (RSPW and RSPW.pending) then RSPW = { pending = S.frames, why = "RespawnPlayer", monoName = monoNameNow() } end
       pcall(p2SpecSet, true, "возрождение")   -- v0.9.242
       pcall(sixWakeArm, "перезапуск с точки")
       pcall(function() RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end)
@@ -25979,6 +25980,20 @@ function p2AimPick(six)
 end
 -- v0.9.252: для перехватов, которые срабатывают в миг пересоздания героев. heroesFresh — сохранённые S.mono/S.six ещё живы
 -- (по таблице объектов движка, их самих не трогая). heroWho — кто это из героев, по адресу-числу
+-- v0.9.256: имя (FName с номером) героя, которым правит игрок 1, и правит ли. Ищем у контроллера игрока 1, не по сохранённому
+function monoNameNow()
+  local nm, ctl = nil, false
+  pcall(function()
+    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
+      local id = -1; pcall(function() id = pc.Player.ControllerId end)
+      if id == 0 then
+        local p = pc.Pawn
+        if valid(p) and cname(p):find("^BP_PlayerPawn") then nm = p:GetFName():ToString(); ctl = true end
+      end
+    end
+  end)
+  return nm, ctl
+end
 function heroesFresh()
   local H = HADDR or {}
   if H.monoRef and not refAlive(H.monoRef) then return false end
@@ -28005,11 +28020,21 @@ function sixPlayerTick()
     -- взята) → RespawnPlayer → через 2–5 с SpawnDefaultPawnFor — игра удаляет героев, которыми мод уже правит, все перехваты и
     -- ссылки мода — на удалённых (UE4SS+0x3E8195 в любом перехвате, пропажа училки, тьма). Возвращаем игрока 2 только после
     -- того, как игра создала нового Моно (SpawnDefaultPawnFor после смерти/RespawnPlayer) + 1 с; не дождались за 25 с — как раньше
-    if RSPW and RSPW.pending and S.frames - RSPW.pending < 250 then
-      if RSPW.said ~= RSPW.pending then RSPW.said = RSPW.pending; log("Шестая — второй игрок: жду, пока игра пересоздаст героев (%s), потом подключаю второго игрока", RSPW.why or "?") end
-      return
+    -- v0.9.256: без таймеров (пользователь: «решение опять в угадывании? а если создаст позже?»). Признак конца пересоздания —
+    -- факт: игроком 1 управляется живой Моно с ДРУГИМ уникальным именем (FName с номером), чем Моно в миг смерти. Пока его нет —
+    -- ждём сколько угодно и раз в 5 с пишем, чего ждём
+    if RSPW and RSPW.pending then
+      local nm, ctl = monoNameNow()
+      if nm and nm ~= RSPW.monoName and ctl then
+        log("Шестая — второй игрок: игра пересоздала героев (%s, %.1f с) — новый Моно %s под игроком 1, подключаю второго игрока", RSPW.why or "?", (S.frames - RSPW.pending) / 10, nm)
+        RSPW.pending = nil
+      else
+        if (S.frames - RSPW.pending) % 50 == 0 then
+          log("Шестая — второй игрок: жду, пока игра пересоздаст героев (%s, %.0f с): Моно сейчас %s%s, был %s", RSPW.why or "?", (S.frames - RSPW.pending) / 10, tostring(nm), ctl and " (под игроком 1)" or " (без игрока 1)", tostring(RSPW.monoName))
+        end
+        return
+      end
     end
-    if RSPW and RSPW.doneAt and S.frames - RSPW.doneAt < 10 then return end
     local fast = SIXP.reAddFast
     if (fast and S.frames - (SIXP.pcMadeAt or -1000) > 60) or (S.frames - SIXP.noPcSince > 30 and S.frames - (SIXP.pcMadeAt or -1000) > 120) then
       local grounded = fast; pcall(function() grounded = grounded or S.mono.CharacterMovement.MovementMode == 1 end)
@@ -28262,7 +28287,6 @@ pcall(function()
       if not EARLY_P2 then return end
       local id = 0; pcall(function() id = ctl:get().Player.ControllerId or 0 end)
       if id == 0 then pcall(preSpawnCurrent, "появление Моно (SpawnDefaultPawnFor)") end   -- v6.60
-      if id == 0 and RSPW and RSPW.pending then RSPW.doneAt = S.frames; RSPW.pending = nil end   -- v0.9.255
       -- v0.9.67: и при загрузке Шестая-игрок появляется проснувшейся (пользователь: «при загрузке в начале стала управляться ИИ»;
       -- журнал 22:15:42–54: после загрузки ИИ Шестой спал SleepOnSpawn 9 с + WakeUp 1,5 с, игроку 2 — в 54.40). Моно
       -- появляется раньше спаунера Шестой (22:15:41.89 → 42.93) — здесь же включаем «сразу проснуться» (окно 20 с)
@@ -30353,7 +30377,7 @@ local function Tick()
     local mismatch = (wn ~= S.worldName)
     if mismatch then S.wnBad = (S.wnBad or 0) + 1 else S.wnBad = 0 end
     local deathTD = S.deathTDAt and S.frames >= S.deathTDAt
-    if deathTD then S.deathTDAt = nil; RSPW = { pending = S.frames, why = "смерть" }; log("смерть героя: убираю второго игрока до пересоздания героев — иначе игра не возрождает (тьма)") end
+    if deathTD then S.deathTDAt = nil; RSPW = { pending = S.frames, why = "смерть", monoName = monoNameNow() or (valid(S.mono) and S.mono:GetFName():ToString() or nil) }; log("смерть героя: убираю второго игрока до пересоздания героев — иначе игра не возрождает (тьма)") end
     S.tdDeath = deathTD
     -- v7.60: и Моно. Журнал 19:50:49 (загрузка у чердака): игра пересоздала Моно, Шестая осталась той же —
     -- проверка смотрела только на Шестую: кооператив «включён» со старым (удалённым) Моно, sixPlayerTick отдал Шестую

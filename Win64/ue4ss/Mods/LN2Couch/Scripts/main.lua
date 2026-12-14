@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.298"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.299"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19637,12 +19637,26 @@ function propWpnMake(e, pipe)
   pcall(function() pc:SetCollisionEnabled(0) end)
   return w, { copy = cp, col = col }, string.format("длина трубы %.0f, конец родной %.0f, сдвиг %.0f", len, tip, len - tip)
 end
--- Ролик ДОИГРАН сейчас: стоит не в начале и не идёт. Без памяти NEED.played — сброс после смерти возвращает ролик к 0
-function seqDoneNow(a)
+-- Состояние ролика СЕЙЧАС (без памяти NEED.played): кадр и идёт ли
+function seqStateNow(a)
   local frame, playing = 0, true
   pcall(function() frame = a.SequencePlayer:GetCurrentTime().Time.FrameNumber.Value end)
   pcall(function() playing = a.SequencePlayer:IsPlaying() end)
-  return type(frame) == "number" and frame > 0 and not playing
+  if type(frame) ~= "number" then frame = 0 end
+  return frame, playing
+end
+-- ДОИГРАН: не в начале и не идёт
+function seqDoneNow(a) local f, p = seqStateNow(a); return f > 0 and not p end
+-- v0.9.299: СБРОШЕН: на кадре 0 и не идёт (мост pv3: так его оставляет SEQ_MorgueHandRoom_ResetSEQ_2 после смерти).
+-- «Не доигран» ≠ «сброшен»: ролик рук запускается снова, когда герой опять входит в зону рук (журнал 01:12:38 и 01:15:05
+-- без смерти). v0.9.298 по «не доигран» уничтожал оружие в руке у Шестой (01:15:03 Pickup=2) — пусто в руке и через 5 с
+-- фатал exe+0x11A4623 (чтение null+0xBEC в такте игры)
+function seqResetNow(a) local f, p = seqStateNow(a); return f == 0 and not p end
+-- Оружие в руке: корень прикреплён к кому-то (лежит — родителя нет, мост pv1)
+function propWpnHeld(w)
+  local held = false
+  pcall(function() held = w.RootComponent.AttachParent ~= nil and w.RootComponent.AttachParent:IsValid() end)
+  return held
 end
 function propWpnUndo(d, why, e)
   if valid(d.w) then pcall(function() d.w:K2_DestroyActor() end) end
@@ -19660,8 +19674,12 @@ function propWeaponTick()
     if d then
       if not valid(d.pipe) then
         propWpnUndo(d, "уровень выгружен", e); PROPWPN.done[key] = nil
-      elseif d.seq and valid(d.seq) and not seqDoneNow(d.seq) then
-        propWpnUndo(d, "ролик " .. e.after .. " снова не сыгран (сброс после смерти)", e); PROPWPN.done[key] = nil
+      elseif d.seq and valid(d.seq) and seqResetNow(d.seq) then
+        if valid(d.w) and propWpnHeld(d.w) then
+          if not d.heldLogged then d.heldLogged = true; log("труба-оружие %s: ролик %s сброшен, но оружие в руке — не трогаю, жду", e.actor, e.after) end
+        else
+          propWpnUndo(d, "ролик " .. e.after .. " сброшен (кадр 0, не идёт)", e); PROPWPN.done[key] = nil
+        end
       end
     elseif S.coop then
       local pipe = propWpnFind(e.lvl, e.actor, "StaticMeshActor")

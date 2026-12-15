@@ -4,7 +4,10 @@
 
 **Играйте в Little Nightmares II Enhanced вдвоём на одном компьютере: один экран, два геймпада.**
 
-[![Смотреть видео](https://img.youtube.com/vi/QTNjY0iAIcU/hqdefault.jpg)](https://www.youtube.com/watch?v=QTNjY0iAIcU)
+<p>
+<a href="https://www.youtube.com/watch?v=QTNjY0iAIcU"><img src="media/video1.jpg" width="49%" alt="Смотреть видео"></a>
+<a href="https://www.youtube.com/watch?v=O4pxR_3Duz0"><img src="media/video2.jpg" width="49%" alt="Смотреть: двое игроков, 10 минут"></a>
+</p>
 
 В игре Шестой всегда управляет компьютер. С LN2Couch второй человек за тем же компьютером берёт Шестую под управление со своего геймпада, а экран делится, только когда герои далеко друг от друга.
 

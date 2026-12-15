@@ -4,7 +4,10 @@
 
 **Play Little Nightmares II Enhanced with two players on one PC: one screen, two gamepads.**
 
-[![Watch the video](https://img.youtube.com/vi/QTNjY0iAIcU/hqdefault.jpg)](https://www.youtube.com/watch?v=QTNjY0iAIcU)
+<p>
+<a href="https://www.youtube.com/watch?v=QTNjY0iAIcU"><img src="media/video1.jpg" width="49%" alt="Watch the video"></a>
+<a href="https://www.youtube.com/watch?v=O4pxR_3Duz0"><img src="media/video2.jpg" width="49%" alt="Watch: two players, 10 minutes"></a>
+</p>
 
 In the game Six is always the AI companion. With LN2Couch a second person on the same PC takes over Six with their own gamepad, and the screen splits only when the heroes are apart.
 

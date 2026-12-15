@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.299"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.300"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -19583,7 +19583,8 @@ function propWpnFind(lvl, name, cls)
 end
 function propWpnTemplate(like)
   for _, o in ipairs(FindAllOf("BP_ItemWeapon_C") or {}) do
-    local ok, m = pcall(function() return o.SM_Weapon.StaticMesh end)
+    local ok, m = false, nil
+    if valid(o) then ok, m = pcall(function() return o.SM_Weapon.StaticMesh end) end
     if ok and valid(m) and m:GetFName():ToString() == like then return o, m end
   end
 end
@@ -19658,24 +19659,33 @@ function propWpnHeld(w)
   pcall(function() held = w.RootComponent.AttachParent ~= nil and w.RootComponent.AttachParent:IsValid() end)
   return held
 end
+-- v0.9.300: ДЕРЖИМ ССЫЛКИ, А НЕ ОБЪЕКТЫ (урок v0.9.285). Оружие, копия, труба и ролик живут между тактами; после выгрузки
+-- уровня или загрузки точки их память освобождена, и даже IsValid на ней роняет UE4SS (фатал 03:07:34 UE4SS.dll+0x3E635E,
+-- чтение 0xFFFF…, сразу после второй подряд загрузки точки). Жив ли — по таблице объектов движка (refAlive), только потом трогать
+function propRef(o) if valid(o) then return refOf(o) end end
+function propLive(r) if r and refAlive(r) then return r.o end end
 function propWpnUndo(d, why, e)
-  if valid(d.w) then pcall(function() d.w:K2_DestroyActor() end) end
-  if d.x and valid(d.x.copy) then pcall(function() d.x.copy:K2_DestroyActor() end) end
-  if valid(d.pipe) then
-    pcall(function() d.pipe:SetActorHiddenInGame(false) end)
-    if d.x and d.x.col ~= nil then pcall(function() d.pipe.StaticMeshComponent:SetCollisionEnabled(d.x.col) end) end
+  local w, cp, pipe = propLive(d.rw), d.x and propLive(d.x.rcopy), propLive(d.rpipe)
+  if w then pcall(function() w:K2_DestroyActor() end) end
+  if cp then pcall(function() cp:K2_DestroyActor() end) end
+  if pipe then
+    pcall(function() pipe:SetActorHiddenInGame(false) end)
+    if d.x and d.x.col ~= nil then pcall(function() pipe.StaticMeshComponent:SetCollisionEnabled(d.x.col) end) end
   end
-  log("труба-оружие %s: %s — оружие убрано, труба возвращена роликам", e.actor, why)
+  log("труба-оружие %s: %s — оружие %s, труба %s", e.actor, why, w and "убрано" or "уже удалено игрой", pipe and "возвращена роликам" or "уже выгружена")
 end
 function propWeaponTick()
+  if not (WHO and WHO.uoaAddr) then return end  -- без таблицы объектов не проверить, живы ли ссылки — не начинаю
   for _, e in ipairs(PROPWPN_LIST) do
     local key = e.lvl .. ":" .. e.actor
     local d = PROPWPN.done[key]
     if d then
-      if not valid(d.pipe) then
+      local pipe, seq = propLive(d.rpipe), propLive(d.rseq)
+      if not pipe then
         propWpnUndo(d, "уровень выгружен", e); PROPWPN.done[key] = nil
-      elseif d.seq and valid(d.seq) and seqResetNow(d.seq) then
-        if valid(d.w) and propWpnHeld(d.w) then
+      elseif seq and seqResetNow(seq) then
+        local w = propLive(d.rw)
+        if w and propWpnHeld(w) then
           if not d.heldLogged then d.heldLogged = true; log("труба-оружие %s: ролик %s сброшен, но оружие в руке — не трогаю, жду", e.actor, e.after) end
         else
           propWpnUndo(d, "ролик " .. e.after .. " сброшен (кадр 0, не идёт)", e); PROPWPN.done[key] = nil
@@ -19688,10 +19698,10 @@ function propWeaponTick()
       if seq and seqDoneNow(seq) then
         local ok, w, x, why = pcall(propWpnMake, e, pipe)
         if ok and w then
-          PROPWPN.done[key] = { w = w, x = x, pipe = pipe, seq = seq }
+          PROPWPN.done[key] = { rw = propRef(w), x = { rcopy = propRef(x.copy), col = x.col }, rpipe = propRef(pipe), rseq = propRef(seq) }
           log("труба-оружие %s: стала оружием (%s)", e.actor, why)
         else
-          PROPWPN.done[key] = { pipe = pipe, seq = seq }  -- не повторять каждый такт: до выгрузки уровня или сброса ролика
+          PROPWPN.done[key] = { rpipe = propRef(pipe), rseq = propRef(seq) }  -- не повторять каждый такт: до выгрузки уровня или сброса ролика
           log("труба-оружие %s: не вышло — %s", e.actor, tostring(ok and why or w))
         end
       end

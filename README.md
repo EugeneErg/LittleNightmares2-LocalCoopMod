@@ -4,6 +4,8 @@
 
 **Play Little Nightmares II Enhanced with two players on one PC: one screen, two gamepads.**
 
+[![Watch the video](https://img.youtube.com/vi/QTNjY0iAIcU/hqdefault.jpg)](https://www.youtube.com/watch?v=QTNjY0iAIcU)
+
 In the game Six is always the AI companion. With LN2Couch a second person on the same PC takes over Six with their own gamepad, and the screen splits only when the heroes are apart.
 
 **One game, one Steam account.** No second copy of the game and no second window: the mod adds Player 2 inside a single running game.

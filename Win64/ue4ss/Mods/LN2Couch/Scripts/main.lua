@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.300"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.301"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1094,6 +1094,9 @@ pcall(whoInstall)
 -- строк, прошлый круг — steps_prev.txt): после фатала последняя строка
 -- покажет, на каком шаге мода упала игра
 STEPS = { f = nil, n = 0 }
+-- v0.9.301: отметки такта после «после клона» — только 30 с после нового мира (загрузка точки): два фатала подряд
+-- UE4SS.dll+0x3E635E сразу после загрузки, последний шаг «такт: после клона» — дальше ~60 вызовов без отметок
+function SPTW(s) if S.newWorldF and S.frames - S.newWorldF < 900 then SPT(s) end end
 function SPT(s)
   if not LOGS_ON then return end
   if not STEPS.f or STEPS.n >= 4000 then
@@ -7380,6 +7383,7 @@ function p2SpecHook()
         if cid == 0 then
           -- v0.9.20: игрок 1 начинает только в новом мире (загрузка, выход в меню) — ссылки на прежний мир забыть сразу,
           -- не дожидаясь такта: перехваты (затемнение и др.) срабатывают раньше него
+          S.newWorldF = S.frames
           S.pc1 = nil; local okF, eF = pcall(forgetLevelRefs, "новый мир (игрок 1 начал)")
           log("новый мир: игрок 1 начал — ссылки на прежний мир забыты (%s)", okF and "ok" or tostring(eF))
           return
@@ -30809,27 +30813,40 @@ local function Tick()
   SPT("такт: клон")
   local okAv, eAv = pcall(avatarTick)
   SPT("такт: после клона"); if not okAv and not S.avErr then S.avErr = true; log("опыт: ошибка %s", tostring(eAv)) end
+  SPTW("т30812")
   if S.frames % 15 == 0 then pcall(stageGuard) end
+  SPTW("т30813")
   if HIDING_DUMP and S.frames % 300 == 150 then pcall(hidingDump, "раз в 10 с") end
+  SPTW("т30814")
   if S.frames % 6 == 0 then pcall(rehidePoll) end
+  SPTW("т30815")
   if S.frames % 10 == 5 then pcall(listenerTick) end
   -- v4.15: у Моно всегда есть слушатель звука (после кооператива — тоже)
   -- v4.20: у Моно всегда есть слушатель звука; вспомогательная камера ходит за его камерой
+  SPTW("т30818")
   if S.coopEver and S.frames % 30 == 11 then pcall(ensureMonoListener, S.coop and "кооператив" or "после кооператива") end
+  SPTW("т30819")
   if S.coopEver and S.frames % 2 == 0 then pcall(listenerFollow) end
   -- v4.16: без кооператива локальный игрок один (второй мог уехать в новый уровень)
+  SPTW("т30821")
   if S.coopEver and not S.coop and S.frames % 30 == 11 then
     pcall(function() local n = countLocalPlayers(); if n > 1 then removeExtraPlayers("без кооператива") end end)
   end
+  SPTW("т30824")
   if not AKD and S.frames > 600 and valid(S.pc1) then pcall(akDump) end
   -- v4.07 (разбор): особая подсадка и без кооператива — сравнить с игрой
+  SPTW("т30826")
   if COOP_TRACE and not COOPTR.base and not COOPTR.before and S.frames > 300 and not S.coop and S.frames % 30 == 3 and (function() local m, x = findHeroes(); return valid(m) and valid(x) end)() then
     local ok, sn = pcall(ctSnap); if ok then COOPTR.base = sn; COOPTR.ctrlAt = S.frames + 600 end
   end
+  SPTW("т30829")
   if COOP_TRACE then pcall(ctTick) end
+  SPTW("т30830")
   if HIDING_DUMP and S.coop and not S.hdOnAt then S.hdOnAt = S.frames + 90 elseif not S.coop then S.hdOnAt = nil end
+  SPTW("т30831")
   if S.hdOnAt and S.hdOnAt > 0 and S.frames >= S.hdOnAt then S.hdOnAt = -1; pcall(hidingDump, "кооператив включён 3 с") end
   -- v3.36 (сравнение): и без кооператива пишем, что делает Шестая и какие ролики идут
+  SPTW("т30833")
   if not S.coop and S.frames % 10 == 0 then
     pcall(function()
       -- героев берём заново каждый раз (после смены уровня старые уже удалены)
@@ -30845,34 +30862,44 @@ local function Tick()
       if SOLO_RECON then sixNeedWatch() end
     end)
   end
+  SPTW("т30848")
   local okSn, eSn = pcall(sixNativeTick); if not okSn and not S.snErr then S.snErr = true; log("Шестая (игрок 2): ошибка %s", tostring(eSn)) end
+  SPTW("т30849")
   if recon and LOGS_ON then
     pcall(hangDataWatch)
     pcall(catchRecon)
     pcall(jumpMeasure)
   end
+  SPTW("т30854")
   if GT and GT.viaLoop and not GT.hooked and S.frames % 60 == 0 then local ok, e = pcall(GT.try); if not ok then log("перехват такта: ошибка %s", tostring(e)) end end
   -- страховка: управление игрока 1 всегда на контроллере 0 (после смерти/загрузки
   -- игра могла перепутать игроков — тогда ни геймпад, ни клавиатура не работают)
+  SPTW("т30857")
   if S.frames % 30 == 0 and not S.swap then fixP1Controller() end
   -- F10 в Windows занята (системное меню), поэтому опыт — на F7
+  SPTW("т30859")
   if EXPERIMENTS and pressed(S.pc1, "F7") then local ok, e = pcall(playerCtrlTest, not S.pcTest); if not ok then log("опыт F7: ошибка %s", tostring(e)) end end
+  SPTW("т30860")
   if pressed(S.pc1, "F9") or S.keyF9 then S.keyF9 = nil
     if AVATAR_TEST then log("F9: кооператив теперь включается и выключается только в меню «%s» (главное меню или пауза)", coopT("item"))
     elseif S.coop then toggleP2AI() else S.userOff = false; setCoop(true) end
   end
   -- разбор: доходят ли нажатия до мода (раз в 5 с, первые 2 минуты)
+  SPTW("т30865")
   if S.frames % 300 == 0 and S.frames < 7200 then
     log("проверка: игрок 1 %s (контроллер %s, пешка %s) | F9 %s, пробел %s, A %s",
       cname(S.pc1), tostring(pcId(S.pc1)), cname(valid(S.pc1) and S.pc1.Pawn or nil),
       tostring(isDown(S.pc1, "F9")), tostring(isDown(S.pc1, "SpaceBar")), tostring(isDown(S.pc1, "Gamepad_FaceButton_Bottom")))
   end
   -- включаемся сами, когда оба героя на месте (если игрок не выключил F9)
+  SPTW("т30871")
   if WATCH_AI and SOLO_RECON and not S.coop then watchTick() end
+  SPTW("т30872")
   if aiwOn() then if not AIW.hooked and S.frames > 300 then pcall(aiwHooks) end; local okA, eA = pcall(aiWatchTick); if not okA and not AIW.err then AIW.err = true; aiwLog("ошибка наблюдения: %s", tostring(eA)) end end
   -- v3.14: кооператив с клоном включается «-» на втором геймпаде (или F9)
   -- ОДИН раз: желание помнится через смерти, перезапуски точек и уровни —
   -- мод сам включает кооператив снова, как только оба героя на месте
+  SPTW("т30876")
   if AVATAR_TEST and not S.coop and S.frames % 3 == 0 then
     -- v3.15: чтец геймпадов (pad_reader.ps1) запускался только при включении
     -- кооператива — до этого «-» никто не слышал. Запускаем сразу; «-» с
@@ -30895,8 +30922,10 @@ local function Tick()
     end
   end
   -- v4.80 (разбор): ждём Шестую — раз в 5 с пишем всё, что похоже на неё
+  SPTW("т30898")
   if AVATAR_TEST and not S.coop and S.coopWant and S.frames % 150 == 75 then pcall(sixSearchDump) end
   -- v5.80: загрузка / возврат к точке с записанными местами — Шестую сразу (не ждём 2–10 с)
+  SPTW("т30900")
   if AVATAR_TEST and not WATCH_AI and not S.coop and S.coopWant and POS and POS.armed and S.frames % 3 == 0 then
     local m, s6 = findHeroes()
     if rstpBlocks(m) then m = nil; S.seenBoth = nil end
@@ -30923,11 +30952,14 @@ local function Tick()
       end
     end
   end
+  SPTW("т30926")
   pcall(sixRestoreTick)   -- v0.9.235
   -- v0.9.66: после смерти/перезапуска (окно SIXWAKE, 20 с) — проверка каждые 3 такта и выдержка 0,6 с вместо 30 тактов (≈2 с).
   -- Журнал v0.9.65 22:12:46–49: Шестая встала в 47.81, кооператив включён в 48.69 (выдержка), ИИ успел повести её к умной точке —
   -- игрок 2 взял в 49.36 («всё равно чуть бежит»). Выдержка нужна от двойного пересоздания героев (v8.54: 0,4 с между ними)
+  SPTW("т30930")
   local fastBoth = SIXWAKE and SIXWAKE.untilT and os.clock() < SIXWAKE.untilT
+  SPTW("т30931")
   if AVATAR_TEST and not WATCH_AI and not S.coop and S.coopWant and S.frames % (fastBoth and 3 or 15) == 0 then
     local m, s6 = findHeroes()
     -- v0.9.68: ПЕРЕЗАПУСК ЕЩЁ НЕ ДОШЁЛ ДО ПЕРЕСОЗДАНИЯ ГЕРОЕВ — не включаем. Журнал v0.9.67 22:20:30–38: «Начать с точки» →
@@ -30970,6 +31002,7 @@ local function Tick()
       if S.frames - S.monoOnly >= 90 then S.monoOnly = nil; setCoop(true, true) end
     else S.seenBoth = nil; S.monoOnly = nil end
   end
+  SPTW("т30973")
   if not AVATAR_TEST and not WATCH_AI and not S.coop and not S.userOff and S.frames % 30 == 0 then
     local m, s6 = findHeroes()
     if valid(m) and valid(s6) then
@@ -30977,9 +31010,12 @@ local function Tick()
       if S.frames - S.seenBoth >= 60 then S.seenBoth = nil; setCoop(true); if not S.coop then S.userOff = true end end
     else S.seenBoth = nil end
   end
+  SPTW("т30980")
   if S.coop then
     -- кнопка Back/View на втором геймпаде (или F9) — переключить Шестую: игрок 2 ↔ ИИ
+    SPTW("т31016")
     SPT("такт: геймпады")
+    SPTW("т31017")
     if readPads() then
       local slot = pickP2Slot()
       local st = slot and PADS.slots[slot]
@@ -31058,9 +31094,12 @@ local function Tick()
       end
       if S.pcTest and S.pcDiffAt and S.frames >= S.pcDiffAt then S.pcDiffAt = nil; local ok, e = pcall(dumpPCDiff); if not ok then log("опыт: сравнение — ошибка %s", tostring(e)) end end
     end
+    SPTW("т31095")
     SPT("такт: ключи")
+    SPTW("т31096")
     keysTick()
     -- разбор «сама побежала»: первые 15 с после включения, раз в 0.5 с — кто её двигает
+    SPTW("т31098")
     if false and S.diagUntil and S.frames < S.diagUntil and S.frames % 15 == 0 then
       local mi = "?"; pcall(function() local v = S.anim:GetMoveInput(); mi = string.format("(%.2f, %.2f)", v.X, v.Y) end)
       local navMoving = "?"; pcall(function() navMoving = tostring(S.ai.mBrain.mNavigator:IsTraversingNavlink()) end)
@@ -31079,14 +31118,23 @@ local function Tick()
     end
     -- v1.62: разведки locoWatch/hoistRecon/hoistTrace/cbDump выключены —
     -- фатал после паузы был сразу после «такт: ключи», то есть в них
+    SPTW("т31116")
     pcall(jumpTraceTick)
+    SPTW("т31117")
     if S.frames % 5 == 0 then pcall(sixDeathTick) end
+    SPTW("т31118")
     pcall(bucketTick)
+    SPTW("т31119")
     if S.frames % 5 == 2 then local okN, eN = pcall(nearAvoidTick); if not okN and not S.navErr then S.navErr = true; log("ловушки: ошибка проверки у ловушки: %s", tostring(eN)) end end
+    SPTW("т31120")
     if S.frames % 60 == 15 then pcall(navAvoidSet, SIX_MORTAL and MODE == "drive" and not S.p2ai and S.coop and SN.state ~= "on") end
+    SPTW("т31121")
     SPT("такт: замер тряски")
+    SPTW("т31122")
     pcall(CFD.tick)
+    SPTW("т31123")
     SPT("такт: ветка")
+    SPTW("т31124")
     if SN.state == "on" then
       -- v2.67: Шестую ведёт сама игра через второй контроллер игрока — мод её
       -- не водит; экран пока общий
@@ -31141,6 +31189,7 @@ local function Tick()
       if S.frames % 10 == 0 then local p = false; pcall(function() p = UEHelpers.GetGameplayStatics():IsGamePaused(S.pc1) end); S.paused = p end
       if not S.paused then local okm, em = pcall(monoSupportTick); if not okm and not S.msErr then S.msErr = true; log("Моно в поддержке: ошибка %s", tostring(em)) end end
       if DRAGM.on then DRAGM.on = false; pcall(dragCoopApply, false) end
+    SPTW("т31178")
     if GRABR.copied then pcall(copyGrabParams, false) end
     elseif MODE == "drive" then
       if S.frames % 10 == 0 then local p = false; pcall(function() p = UEHelpers.GetGameplayStatics():IsGamePaused(S.pc1) end); S.paused = p end
@@ -31156,20 +31205,30 @@ local function Tick()
       pcall(splitTick)
       SPT("такт: конец")
     end
+    SPTW("т31193")
     SPT("такт: смена уровня?")
     -- смена уровня / загрузка: всё отключаем, игра пересоздаст героев
+    SPTW("т31195")
     local hero = S.noSix and S.mono or S.six
+    SPTW("т31196")
     local wn = valid(hero) and worldName(hero) or nil
+    SPTW("т31197")
     local mismatch = (wn ~= S.worldName)
+    SPTW("т31198")
     if mismatch then S.wnBad = (S.wnBad or 0) + 1 else S.wnBad = 0 end
+    SPTW("т31199")
     local deathTD = false   -- v0.9.268: снятие игрока 2 при смерти удалено (переменная оставлена для условий ниже)
     -- v7.60: и Моно. Журнал 19:50:49 (загрузка у чердака): игра пересоздала Моно, Шестая осталась той же —
     -- проверка смотрела только на Шестую: кооператив «включён» со старым (удалённым) Моно, sixPlayerTick отдал Шестую
     -- ИИ («кооператив выключен») и больше не брал, само-включение кооператива не срабатывало (S.coop = true).
     -- Теперь пропал любой из героев — то же, что смена уровня: всё выключаем, кооператив включится сам с новыми героями
+    SPTW("т31204")
     local monoGone = not valid(S.mono)
+    SPTW("т31205")
     if monoGone and not S.monoGoneSaid then S.monoGoneSaid = true; log("кооператив: Моно пропал (игра пересоздаёт героев) — как смена уровня") end
+    SPTW("т31206")
     if not monoGone then S.monoGoneSaid = nil end
+    SPTW("т31207")
     if deathTD or (S.wnBad or 0) >= 15 or not valid(hero) or monoGone or (MODE ~= "drive" and not valid(S.pc2)) then
       S.wnBad = 0
       if S.swap then pcall(swapTest) end
@@ -31189,10 +31248,12 @@ local function Tick()
       if valid(S.pc2) and not (EARLY_P2 and COOPCFG and COOPCFG.coop) then removePC2() end
       return
     end
+    SPTW("т31226")
     SPT("такт: разбор ввода")
     -- разбор ввода: что видят контроллеры (пишем только когда что-то нажато, не чаще раза в 2 с)
     -- v1.70: только пока оба контроллера и Шестая живы — при выходе из игры
     -- обращение к уже удалённому контроллеру игрока 2 роняло игру
+    SPTW("т31230")
     if S.frames % 10 == 0 and valid(S.pc1) and valid(S.pc2) and valid(S.six) then
       local function ax(pc, k) if not valid(pc) then return 0 end local ok, v = pcall(function() return pc:GetInputAnalogKeyState(key(k)) end); return ok and type(v) == "number" and v or 0 end
       local lx2, ly2 = ax(S.pc2, "Gamepad_LeftX"), ax(S.pc2, "Gamepad_LeftY")
@@ -31221,6 +31282,7 @@ local function Tick()
       end
     end
     -- если игра вернула Шестую своему ИИ (сцена, смерть) — забираем обратно
+    SPTW("т31258")
     if S.frames % 30 == 0 then
       local c = nil; pcall(function() c = S.six.Controller end)
       if MODE == "possess" and c ~= S.pc2 then

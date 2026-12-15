@@ -9,6 +9,10 @@
 <a href="https://www.youtube.com/watch?v=O4pxR_3Duz0"><img src="media/video2.jpg" width="49%" alt="Watch: two players, 10 minutes"></a>
 </p>
 
+| ![Mono catches Six in a long jump](media/shot_catch.jpg) | ![Split screen: top and bottom](media/shot_split_tb.jpg) | ![Split screen: left and right](media/shot_split_lr.jpg) |
+|:-:|:-:|:-:|
+| Mono catches Six in a long jump | Split screen: top and bottom | Split screen: left and right |
+
 In the game Six is always the AI companion. With LN2Couch a second person on the same PC takes over Six with their own gamepad, and the screen splits only when the heroes are apart.
 
 **One game, one Steam account.** No second copy of the game and no second window: the mod adds Player 2 inside a single running game.

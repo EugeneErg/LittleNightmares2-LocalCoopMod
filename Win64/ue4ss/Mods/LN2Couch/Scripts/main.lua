@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.322"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.323"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -26541,6 +26541,30 @@ function sixSpawnGuard()
   -- стражи уже отпустили — новых героев ищем раз в 3 такта (поиск по всем объектам не каждый кадр)
   if HSG.six.done ~= false and HSG.mono.done ~= false and S.frames % 3 ~= 0 then return end
   local six = nil; pcall(function() six = FindFirstOf("BP_SixPawn_C") end)
+  -- v0.9.323: НОВАЯ ШЕСТАЯ ПРИ ТОМ ЖЕ МОНО — НЕ ПОЯВЛЕНИЕ ГЕРОЕВ, А СЮЖЕТ. При загрузке и возрождении игра создаёт обоих
+  -- героев заново (занавес тоже ждёт нового Моно). Журнал 20:48:53 («Шестую украли», SEQ_4_117_ThinmanSnatchSix): игра
+  -- удалила Шестую и создала новую за 650 м, Моно тот же — сторож держал её «пока нет пола», затем поставил в 90 см за
+  -- Моно (20:49:07); с ней рядом у камеры Моно пошли кинотряски игры (CameraShake_Cinematic_Viberating/Side) — «камера
+  -- шатается». Такую Шестую не держим и не переставляем — она там, где её поставила игра
+  local monoNow = nil
+  pcall(function()
+    for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+      if valid(c) and c.Player.ControllerId == 0 and valid(c.Pawn) then monoNow = c.Pawn end
+    end
+  end)
+  local monoId = nil
+  if valid(monoNow) then local r = refOf(monoNow); monoId = tostring(addrOf(monoNow)) .. "#" .. tostring(r and r.i) end
+  if valid(six) then
+    local r = refOf(six); local sixId = tostring(addrOf(six)) .. "#" .. tostring(r and r.i)
+    if HSG.six.cur ~= nil and sixId ~= HSG.six.cur and monoId ~= nil and HSG.six.monoId == monoId then
+      HSG.six.cur, HSG.six.done, HSG.six.relAt = sixId, true, nil
+      local l = nil; pcall(function() l = six:K2_GetActorLocation() end)
+      log("появление: новая Шестая при том же Моно — по сюжету игры, не держу и не переставляю (%s)",
+        l and string.format("%.0f, %.0f, %.0f", l.X, l.Y, l.Z) or "?")
+    elseif sixId ~= HSG.six.cur then
+      HSG.six.monoId = monoId
+    end
+  end
   heroSpawnGuard(HSG.six, six, "Шестая")
   local mono = nil
   -- v7.93: сначала — контроллер с ControllerId 0 среди контроллеров героев. Журналы 23:03:20 и 23:08:00: после загрузки

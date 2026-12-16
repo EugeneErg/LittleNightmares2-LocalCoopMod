@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.321"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.322"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4937,7 +4937,10 @@ function RC.pick(p)
       local inside, size = RC.inVol(a, p)
       return inside, size, a.mPriority or 0, a:GetAddress()
     end)
-    if ok and addr == RC.curAddr then cur = a end
+    -- v0.9.322: только с адресом. Выключенная камера возвращала addr = nil, и при RC.curAddr = nil (Шестая вне всех
+    -- комнат) nil == nil делало «текущей» случайную выключенную камеру: 20:35:49 — DollhouseCameraActor1Tunnel (комната
+    -- Моно, mEnabled false) — экран Шестой показывал Моно, пока она стояла в дверях коридора (мост sc3/sc4)
+    if ok and addr ~= nil and addr == RC.curAddr then cur = a end
     if ok and inside then
       if not best or pri > bestPri or (pri == bestPri and size < bestSize) then best, bestPri, bestSize = a, pri, size end
     end

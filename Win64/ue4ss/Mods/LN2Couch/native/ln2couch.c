@@ -2663,3 +2663,49 @@ __declspec(dllexport) int ln2_camdiag(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_campose */
+/*
+ * v0.9.303: ПОЗА КАМЕРЫ КОМНАТЫ ИЗ РАСЧЁТА САМОЙ ИГРЫ. Наша камера Шестой (RC.pose в main.lua) была упрощённой копией
+ * расчёта игры: без наклона объёма камеры и поправок наклона по сторонам комнаты — у Шестой срезало ноги там, где
+ * родная камера держит её целиком. Теперь поза берётся у функции камеры комнаты (vtable ADollhouseCameraActor +0x640,
+ * exe+0xA295F0 → exe+0xA2DA00): точка фокуса → положение, поворот, угол. Функция только считает (её сглаживание
+ * ведёт менеджер камеры, exe+0xA29C90), поэтому вызывать её для своей точки можно, не мешая камере Моно.
+ * Lua: package.loadlib(DLL, "ln2_campose")(); запрос native/campose_req.txt: строки "<камера hex> <x> <y> <z>"
+ * ответ native/campose_out.txt: на строку "OK x y z pitch yaw roll fov" | "ERR <причина>".
+ */
+typedef void (__fastcall *CamPoseFn2)(void *self, void *out, const float *focus, float *a4, float *a5);
+static __attribute__((aligned(16))) unsigned char campose_view[0x4000];   /* FMinimalViewInfo (~0x5A0) с запасом; один на все вызовы: его TArray переиспользуются */
+static int campose_inExe(const void *p)
+{
+    static uintptr_t lo = 0, hi = 0;
+    if (!lo) {
+        HMODULE m = GetModuleHandleA(NULL);
+        IMAGE_DOS_HEADER *d = (IMAGE_DOS_HEADER *)m;
+        IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)m + d->e_lfanew);
+        lo = (uintptr_t)m; hi = lo + nt->OptionalHeader.SizeOfImage;
+    }
+    return (uintptr_t)p >= lo && (uintptr_t)p < hi;
+}
+__declspec(dllexport) int ln2_campose(void *L)
+{
+    (void)L;
+    FILE *rq = fopen("ue4ss/Mods/LN2Couch/native/campose_req.txt", "r");
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/campose_out.txt", "w");
+    if (!out) { if (rq) fclose(rq); return 0; }
+    if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned long long cam; float x, y, z; int lines = 0;
+    while (lines < 16 && fscanf(rq, "%llx %f %f %f", &cam, &x, &y, &z) == 4) {
+        lines++;
+        void *self = (void *)(uintptr_t)cam;
+        if (!peek_rvOK(self, 0x430)) { fprintf(out, "ERR камера не читается\n"); continue; }
+        void **vt = *(void ***)self;
+        if (!campose_inExe(vt) || !peek_rvOK(vt + 0x640 / 8, 8) || !campose_inExe(vt[0x640 / 8])) { fprintf(out, "ERR не камера игры\n"); continue; }
+        float focus[3] = { x, y, z }, b1[3], b2[3];
+        ((CamPoseFn2)vt[0x640 / 8])(self, campose_view, focus, b1, b2);
+        const float *v = (const float *)campose_view;   /* FMinimalViewInfo: Location, Rotation (Pitch, Yaw, Roll), FOV */
+        fprintf(out, "OK %.3f %.3f %.3f %.4f %.4f %.4f %.4f\n", v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+    }
+    fclose(rq); fclose(out);
+    return 0;
+}

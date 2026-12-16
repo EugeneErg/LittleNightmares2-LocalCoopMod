@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.302"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.303"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4943,6 +4943,26 @@ function RC.pose(a, p)
   pcall(function() fov = cc.FieldOfView end)
   return loc, pitch, yaw, fov
 end
+-- v0.9.303: поза камеры комнаты по расчёту игры для фокуса Шестой. Фокус — как у менеджера камеры игры
+-- (GetFocalLocation контроллера игрока 2: ноги героя + mFocalOffset); нет контроллера — ноги героя
+function RC.nativePose(cam)
+  if not RC.poseFn then
+    if RC.poseFnFailed then return nil, "нет ln2_campose" end
+    RC.poseFn = package.loadlib(NATIVE_DLL, "ln2_campose")
+    if not RC.poseFn then RC.poseFnFailed = true; return nil, "нет ln2_campose" end
+  end
+  local f
+  pcall(function() if valid(SPL.pc) then f = SPL.pc:GetFocalLocation() end end)
+  if not f then local h = P2H(); f = h:GetActorFeetLocation() end
+  local q = io.open(DIR .. "native/campose_req.txt", "w"); if not q then return nil, "нет файла запроса" end
+  q:write(string.format("%x %.3f %.3f %.3f\n", cam:GetAddress(), f.X, f.Y, f.Z)); q:close()
+  RC.poseFn()
+  local o = io.open(DIR .. "native/campose_out.txt", "r"); if not o then return nil, "нет ответа" end
+  local l = o:read("l") or ""; o:close()
+  local x, y, z, pi, ya, _, fv = l:match("^OK (%S+) (%S+) (%S+) (%S+) (%S+) (%S+) (%S+)")
+  if not x then return nil, l end
+  return { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }, tonumber(pi), tonumber(ya), tonumber(fv)
+end
 -- поза комнатной камеры для Шестой (или nil — тогда камера «как у Моно»)
 function RC.target(p)
   if S.frames >= RC.pickAt then
@@ -4964,7 +4984,13 @@ function RC.target(p)
     end
   end
   if not RC.cur or not valid(RC.cur) then return nil end
-  local ok, loc, pitch, yaw, fov = pcall(RC.pose, RC.cur, p)
+  -- v0.9.303: поза — из расчёта самой игры (ln2_campose: vtable камеры +0x640) для точки фокуса Шестой, как у
+  -- родной камеры; RC.pose (упрощённая копия: без наклона объёма камеры и поправок наклона) — только если не вышло
+  local ok, loc, pitch, yaw, fov = pcall(RC.nativePose, RC.cur)
+  if not ok or not loc then
+    if not RC.natErrLogged then RC.natErrLogged = true; log("комнатная камера: поза игры не получена (%s) — упрощённый расчёт", tostring(ok and pitch or loc)) end
+    ok, loc, pitch, yaw, fov = pcall(RC.pose, RC.cur, p)
+  end
   if not ok then if not RC.errLogged then RC.errLogged = true; log("комнатная камера: ошибка %s", tostring(loc)) end return nil end
   local d = math.sqrt((loc.X - p.X)^2 + (loc.Y - p.Y)^2 + (loc.Z - p.Z)^2)
   if d > 5000 then return nil end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.309"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.310"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4094,6 +4094,7 @@ function curtainTick()
   SPT("ct: paCacheTick"); local okPA, ePA = pcall(paCacheTick); if not okPA and not PACACHE.err then PACACHE.err = true; log("враги (кого помнят игроком): ошибка %s", tostring(ePA)) end
   SPT("ct: targetWatchTick"); pcall(targetWatchTick)
   SPT("ct: enemyTargetSync"); pcall(enemyTargetSync)
+  SPT("ct: exitHoldTick"); pcall(exitHoldTick)
   SPT("ct: nearSixWatchTick"); pcall(nearSixWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   if S.frames % 60 == 33 then SPT("ct: traceInit"); pcall(traceInit) end
@@ -16830,6 +16831,73 @@ function shotHooksInit()
         local ok, e = pcall(function() RegisterHook(h[1], function(...) local args = { ... }; pcall(h[2], table.unpack(args)) end) end)
         if ok then SHOTHK.done[h[1]] = true; log("разбор урона: перехват %s", h[1]:match(":(.+)$"))
         elseif not SHOTHK["err" .. h[1]] then SHOTHK["err" .. h[1]] = true; log("разбор урона: перехват %s не встал: %s", h[1]:match(":(.+)$"), tostring(e)) end
+      end
+    end
+  end
+end
+-- v0.9.310: ВЫХОД ИЗ КОМНАТЫ НЕ ЗАКРЫВАЕТСЯ, ПОКА В НЕЙ ГЕРОЙ. Печь (LVL_3_470): сцена «Шестая закрывает дверь» тем же
+-- действием выключает уступ поддувала (GrabbableLedgeActor_1, SetLedgeEnabled false) и включает стенку на выходе
+-- (SM_IncineratorExitBlocker, SetCollisionEnabled 3) — байт-код уровня 8649–8799. ИИ-Шестая закрывает, когда Моно уже
+-- снаружи; Шестая-игрок может закрыть раньше — Моно заперт без выхода (журнал 16:25:25). Решение пользователя: «поддувало
+-- пусть не закрывается, пока Моно или Шестая внутри». Правило: что велела игра, запоминаем (перехват вызовов); пока герой
+-- в зоне комнаты (Trigger_PlayerIsInsideIncinorator) — выход открыт; оба вышли — ставим, как велела игра
+EXH = EXH or { rules = {
+  { lvl = "/Game/Levels/Hospital/SubLevels/LVL_3_470_DoctorIncineratorRoom.LVL_3_470_DoctorIncineratorRoom:PersistentLevel.",
+    room = "Trigger_PlayerIsInsideIncinorator", ledge = "GrabbableLedgeActor_1", blocker = "SM_IncineratorExitBlocker" } } }
+function exitHoldObjs(r)
+  local o = {}
+  pcall(function() o.room = StaticFindObject(r.lvl .. r.room) end)
+  pcall(function() local a = StaticFindObject(r.lvl .. r.ledge); if valid(a) then o.ledge = a.mLedgeComponent end end)
+  pcall(function() local a = StaticFindObject(r.lvl .. r.blocker); if valid(a) then o.blocker = a.StaticMeshComponent end end)
+  return o
+end
+function exitHoldHooks()
+  if EXH.hooked then return end
+  EXH.hooked = true
+  -- в перехвате — только сравнение адресов с запомненными в такте (SetCollisionEnabled зовут часто)
+  local function mine(comp, key)
+    local a = valid(comp) and addrOf(comp) or nil
+    if not a then return end
+    for _, r in ipairs(EXH.rules) do if r.addr and r.addr[key] == a then return r end end
+  end
+  pcall(function() RegisterHook("/Script/Helios.GrabbableLedgeComponent:SetLedgeEnabled", function(ctx, en)
+    if EXH.self then return end
+    pcall(function() local r = mine(ctx:get(), "ledge"); if r then r.wantLedge = en:get(); r.wantRoom = r.addr.room end end)
+  end) end)
+  pcall(function() RegisterHook("/Script/Engine.PrimitiveComponent:SetCollisionEnabled", function(ctx, v)
+    if EXH.self then return end
+    pcall(function() local r = mine(ctx:get(), "blocker"); if r then r.wantBlock = v:get(); r.wantRoom = r.addr.room end end)
+  end) end)
+end
+function exitHoldTick()
+  if S.frames % 5 ~= 2 then return end
+  pcall(exitHoldHooks)
+  for _, r in ipairs(EXH.rules) do
+    local o = exitHoldObjs(r)
+    r.addr = { room = valid(o.room) and addrOf(o.room) or nil, ledge = valid(o.ledge) and addrOf(o.ledge) or nil, blocker = valid(o.blocker) and addrOf(o.blocker) or nil }
+    -- то, что велела игра, — только для этого мира (новая загрузка: новые объекты, другой адрес зоны)
+    if r.wantRoom and r.wantRoom ~= r.addr.room then r.wantLedge, r.wantBlock, r.wantRoom = nil, nil, nil end
+    if (r.wantLedge ~= nil or r.wantBlock ~= nil) then
+      if valid(o.room) then
+        local inside = false
+        for _, h in ipairs({ S.mono, S.six }) do pcall(function() if valid(h) and o.room:IsOverlappingActor(h) then inside = true end end) end
+        local hold = inside and SIX_PLAYER
+        EXH.self = true
+        pcall(function()
+          if r.wantLedge == false and valid(o.ledge) then
+            local en = o.ledge:IsLedgeEnabled()
+            if hold and not en then o.ledge:SetLedgeEnabled(true); log("выход: %s — уступ держу открытым, герой в %s", r.ledge, r.room)
+            elseif not hold and en then o.ledge:SetLedgeEnabled(false); log("выход: %s — герои вышли, закрываю, как велела игра", r.ledge) end
+          end
+        end)
+        pcall(function()
+          if r.wantBlock and r.wantBlock ~= 0 and valid(o.blocker) then
+            local c = o.blocker:GetCollisionEnabled()
+            if hold and c ~= 0 then o.blocker:SetCollisionEnabled(0); log("выход: %s — стенку снимаю, герой в %s", r.blocker, r.room)
+            elseif not hold and c == 0 then o.blocker:SetCollisionEnabled(r.wantBlock); log("выход: %s — герои вышли, стенка как велела игра", r.blocker) end
+          end
+        end)
+        EXH.self = false
       end
     end
   end

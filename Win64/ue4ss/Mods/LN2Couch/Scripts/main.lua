@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.319"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.320"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -23478,11 +23478,45 @@ function hvwLevelActors(name, countOnly)
   -- v0.9.319: список деталей части — окончательный, только когда часть ПОКАЗАНА целиком (IsLevelVisible). Замер wk7 (19:59):
   -- в LVL_4_117 141 деталь (13 стен-обоев), а запомнено 64 — список собран в 19:56:06, пока часть ещё догружалась, и
   -- больше не обновлялся: стены обоев на экране Моно не прятались. Пока часть не показана — перечитываем раз в 30 кадров
-  local shown = false; pcall(function() shown = lv:IsLevelVisible() == true end)
+  -- v0.9.320: «показана» тоже не признак (журнал 20:12:17: часть видна, а FindAllOf нашёл 64 из 141 — остальные ещё не
+  -- видны перечислению). Признак — сам движок: ULevel::Actors (+0x98, проверено мостом wk9 на LVL_4_117 = 141 и
+  -- LVL_4_115 = 142 — совпало с перечислением). Список окончательный, когда найдено столько же, сколько непустых у движка;
+  -- после — сверка числа раз в 60 кадров, изменилось — собрать заново
   local c = HVW.lvc[name]
-  if c and c.la == la and c.refs and (c.final or S.frames - (c.at or 0) < 30) then
-    if countOnly then return #c.refs end; return hvwAliveOf(name)
+  local total, num = nil, nil
+  local function engineCount()
+    local h = peekRun({ { la + 0x98, 16 } })
+    if not (h and h[1] and h[1] ~= "ERR") then return nil end
+    local data, n = PK_u64(h[1], 0), PK_i32(h[1], 8)
+    if data == 0 or n < 0 or n > 100000 then return nil end
+    num = n
+    local reqs = {}
+    for i = 0, n - 1, 64 do reqs[#reqs + 1] = { data + i * 8, math.min(64, n - i) * 8 } end
+    local t = 0
+    for k = 1, #reqs, 64 do
+      local part = {}; for j = k, math.min(k + 63, #reqs) do part[#part + 1] = reqs[j] end
+      local r = peekRun(part); if not r then return nil end
+      for _, line in ipairs(r) do
+        if line == "ERR" then return nil end
+        for q = 0, #line / 16 - 1 do if PK_u64(line, q * 8) ~= 0 then t = t + 1 end end
+      end
+    end
+    return t
   end
+  if c and c.la == la and c.refs then
+    local fresh = false
+    if c.final then
+      if S.frames - (c.at or 0) < 60 then fresh = true
+      else
+        local h = peekRun({ { la + 0xA0, 4 } })
+        local n = h and h[1] and h[1] ~= "ERR" and PK_i32(h[1], 0) or nil
+        c.at = S.frames
+        fresh = (n == nil) or (n == c.num)
+      end
+    else fresh = S.frames - (c.at or 0) < 30 end
+    if fresh then if countOnly then return #c.refs end; return hvwAliveOf(name) end
+  end
+  total = engineCount()
   -- v0.9.275: ВСЕ детали части уровня — по принадлежности (владелец — сама часть). Было: сначала ActorCluster (кластер сборки
   -- мусора — лишь часть деталей), полный перебор — только если кластер пуст. Замер rf6 (17:45): между камерой Шестой и ней —
   -- BP_BlackBorderPlane23 из LVL_GC_142_Cabin_Front, не попавший ни в один список скрытого (крыша/чёрная плоскость у обоих).
@@ -23498,11 +23532,21 @@ function hvwLevelActors(name, countOnly)
   -- отрисовке перебрал части удалённой детали (exe+0x12154E0, GetComponents, чтение 0x20000000D). Живость — при каждой выдаче
   local refs = refsMake(list)
   local prev = (c and c.la == la and c.refs) and #c.refs or nil
-  HVW.lvc[name] = { la = la, refs = refs, final = shown, at = S.frames }
+  -- нет данных движка (peek не прочёл) — как раньше: окончательный, если часть показана
+  local shown = false; pcall(function() shown = lv:IsLevelVisible() == true end)
+  local final = (total ~= nil and #list >= total) or (total == nil and shown)
+  -- число у движка и перечисление могут не сойтись навсегда (деталь с чужим внешним объектом) — тогда окончательный
+  -- после 4 перечитываний подряд с тем же числом при показанной части, чтобы не перебирать все детали мира каждые 30 кадров
+  local same = (c and c.la == la and prev == #list) and ((c.same or 0) + 1) or 0
+  if not final and shown and same >= 4 then
+    final = true
+    log("экраны: в части уровня %s найдено %d, у движка %s — не сходится, считаю список окончательным", name, #list, tostring(total))
+  end
+  HVW.lvc[name] = { la = la, refs = refs, final = final, at = S.frames, num = num, same = same }
   if prev ~= #refs then
     -- состав части изменился — экраны пересобрать (подпись hvwApply не знает о составе)
     HVW.sig = {}
-    log("экраны: в части уровня %s — %d предметов%s (прячу их на экране героя в зоне)", name, #refs, shown and "" or ", часть ещё догружается")
+    log("экраны: в части уровня %s — %d предметов (у движка %s)%s (прячу их на экране героя в зоне)", name, #refs, tostring(total), final and "" or ", часть ещё догружается")
   end
   if countOnly then return #refs end
   return hvwAliveOf(name)

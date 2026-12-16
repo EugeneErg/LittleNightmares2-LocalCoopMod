@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.307"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.308"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16814,7 +16814,10 @@ end
 -- GrabActorComponent.mTarget (+0x158; ставит BP через AddListenToAttachPoint(уровень, цель)) = Шестая, а гнался Доктор за
 -- Моно. Цель хвата BP_Doctor берёт из GetHeliosPlayerPawn, а библиотека отвечала «ближний к врагу в миг вопроса».
 -- Правило: для врага «игрок» — герой, на которого нацелен его анализатор целей (решение игры); нет такой цели — как раньше.
--- Библиотеке передаём пары «пешка врага — её TargetAnalyzer»; цель она читает сама в момент вопроса
+-- Библиотеке передаём пары «пешка врага — её TargetAnalyzer»; цель она читает сама в момент вопроса.
+-- v0.9.308: v0.9.307 не помогла — разбор (журнал 15:18): хват Доктора (GrabActorComponent.mTarget, ставит ИИ) = Моно,
+-- анализатор — Шестая. ANIM_BP_Doctor (байт-код) наводит руки IK на GetHeliosPlayerPawn → тянулся к Шестой, хват ждал Моно.
+-- Порядок: цель хвата врага (если герой) → цель анализатора → ближний
 ENTG = ENTG or { sig = nil }
 function enemyTargetSync()
   if S.frames % 30 ~= 21 or not WHO.fn then return end
@@ -16826,7 +16829,12 @@ function enemyTargetSync()
       if not valid(en) then return end
       local t = en:GetPawnType(); if type(t) ~= "number" or t < 3 or t >= 70 then return end
       local pa, aa = addrOf(en), addrOf(ta)
-      if pa and aa then list[#list + 1] = string.format("et=%x,%x", pa, aa); parts[#parts + 1] = cname(en) end
+      -- v0.9.308: и компонент хвата врага (его mTarget — кого хват примет; руки BP наводит на «игрока»)
+      local ga = nil; pcall(function() local g = compOf(en, "GrabActorComponent"); if valid(g) then ga = addrOf(g) end end)
+      if pa and aa then
+        list[#list + 1] = ga and string.format("et=%x,%x,%x", pa, aa, ga) or string.format("et=%x,%x", pa, aa)
+        parts[#parts + 1] = cname(en) .. (ga and " (+хват)" or "")
+      end
     end)
   end
   local sig = table.concat(list, ";")

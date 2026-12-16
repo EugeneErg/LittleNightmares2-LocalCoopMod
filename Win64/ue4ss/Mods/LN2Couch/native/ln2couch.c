@@ -2744,7 +2744,7 @@ __declspec(dllexport) int ln2_campose(void *L)
  * Puzzle_StartAction (exe+0x12C0980, образец PZ_STARTACTION; часть, isPlayer, isPlaypal) — вызовов в коде 6 (взятие
  * рукой, вставка в гнездо, из скрипта…). Героя знает только Puzzle_RoleCheck (exe+0x12B93D0, PZ_ROLECHECK; часть, ?,
  * герой: по признакам героя решает роль, зовёт Puzzle_StartAction, дописывает героя в +0x550). На время обоих вызовов
- * запоминаем часть (и героя, если он известен) — decide() отвечает на «кто игрок» этой части тем, кто взялся, а если
+ * запоминаем часть (и героя, если он известен). Места — call и jmp rel32 (хвостовые: 0x129AD3C, 0x12C0AE7) — decide() отвечает на «кто игрок» этой части тем, кто взялся, а если
  * героя не передали — ближним к части. Все call rel32 обеих функций подменяются переходом через заглушки рядом с игрой.
  * Lua: package.loadlib(DLL, "ln2_pzact")(); запрос native/pzact_req.txt: "hook" | "unhook"
  */
@@ -2779,7 +2779,8 @@ static int pz_scan(unsigned char *fn, unsigned char **found, int max)
     if (!t0) return -1;
     int nf = 0;
     for (unsigned char *p = t0; p + 5 <= t1; p++) {
-        if (*p != 0xE8 || p + 5 + *(int32_t *)(p + 1) != fn) continue;
+        /* call rel32 и jmp rel32 (хвостовой вызов: компилятор кончает функцию переходом — так зовёт гнездо PuzzleSlotActor) */
+        if ((*p != 0xE8 && *p != 0xE9) || p + 5 + *(int32_t *)(p + 1) != fn) continue;
         if (nf < max) found[nf] = p;
         nf++;
     }
@@ -2815,12 +2816,13 @@ __declspec(dllexport) int ln2_pzact(void *L)
             if (rel > 0x7fffffffLL || rel < -0x80000000LL) { fprintf(out, "ERR далеко\n"); fclose(out); return 0; }
         }
         for (int i = 0; i < na; i++) {
-            unsigned char nb[5]; nb[0] = 0xE8; *(int32_t *)(nb + 1) = (int32_t)(to[i] - (all[i] + 5));
+            unsigned char nb[5]; nb[0] = all[i][0]; *(int32_t *)(nb + 1) = (int32_t)(to[i] - (all[i] + 5));   /* тот же код: call или jmp */
             memcpy(pz_saved[i], all[i], 5);
             if (!patch5(all[i], nb)) { fprintf(out, "ERR защита памяти\n"); fclose(out); return 0; }
             pz_sites[i] = all[i]; pz_n = i + 1;
         }
-        fprintf(out, "OK hook: вызовов роли %d, начала действия %d\n", nr, ns);
+        { int nj = 0; for (int i = 0; i < na; i++) if (all[i][0] == 0xE9) nj++;
+          fprintf(out, "OK hook: вызовов роли %d, начала действия %d (из них переходов jmp %d)\n", nr, ns, nj); }
     } else if (!strcmp(cmd, "unhook")) {
         for (int i = 0; i < pz_n; i++) patch5(pz_sites[i], pz_saved[i]);
         pz_n = 0; g_actPiece = 0; g_actPawn = 0;

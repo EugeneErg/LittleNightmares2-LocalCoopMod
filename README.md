@@ -67,7 +67,7 @@ Helios\Binaries\Win64\
 └── ue4ss\            ← from the mod
 ```
 
-4. Start the game. A UE4SS console window opens next to it. This is expected.
+4. Start the game. The main menu now has a **Co-op** item — the mod is working.
 
 **To uninstall,** delete `dwmapi.dll` and the `ue4ss` folder.
 
@@ -132,7 +132,7 @@ On start the mod writes one line to `ue4ss\UE4SS.log`: `[LN2Couch] совмес�
 
 ## Troubleshooting
 
-- **The game does not start or the UE4SS window does not appear.** Check that `dwmapi.dll` and `ue4ss` are directly inside `Win64`, not in `Win64\Win64`.
+- **The game does not start or there is no Co-op item in the main menu.** Check that `dwmapi.dll` and `ue4ss` are directly inside `Win64`, not in `Win64\Win64`.
 - **Player 2's gamepad does nothing.** Connect both gamepads before starting the game. The first gamepad is Player 1, the second is Player 2.
 - **Something broke.** In the Co-op menu turn on **Logs (for debugging)**, reproduce the problem and attach `ue4ss\UE4SS.log` and `ue4ss\Mods\LN2Couch\trail.txt`; after a crash, also the newest `crash_*.dmp` from the `ue4ss` folder.
 

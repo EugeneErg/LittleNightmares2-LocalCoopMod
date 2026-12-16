@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.313"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.314"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2901,6 +2901,7 @@ function forgetLevelRefs(why)
   -- → подсадка игроками (PH) продолжила старое состояние места со старыми героями: ActivateInteraction у места, чей
   -- участник удалён. Состояния подсадок — объекты прежних героев: при пересоздании героев/смене мира забыть, не трогая места
   if PH then PH.h = {} end
+  if BPIGN then BPIGN.six, BPIGN.sixRef, BPIGN.set = nil, nil, {} end   -- v0.9.314: плоскости прежнего мира
   VENTSIX = {}
   SCN_LH = {}
   -- v0.9.92: ФАТАЛ ПРИ ВЫХОДЕ В МЕНЮ (22:30:40, дамп UE4CC-…4F905C2D: exe+0x14BD490, чтение 0x100, вызов из Lua через ProcessEvent):
@@ -4101,6 +4102,7 @@ function curtainTick()
   SPT("ct: enemyTargetSync"); pcall(enemyTargetSync)
   SPT("ct: exitHoldTick"); pcall(exitHoldTick)
   SPT("ct: spArrivalTick"); pcall(spArrivalTick)
+  SPT("ct: playerPlaneTick"); pcall(playerPlaneTick)
   SPT("ct: nearSixWatchTick"); pcall(nearSixWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   if S.frames % 60 == 33 then SPT("ct: traceInit"); pcall(traceInit) end
@@ -18822,6 +18824,44 @@ function orlSpRemember(r, sp)
 end
 function orlOAlive(r) return orlAliveObj(r.oa, r.oi) end
 -- живая точка или nil. Выгружена — ищем заново: поле приказа (если O жив), затем по пути (уровень загрузили снова)
+-- v0.9.314: НЕВИДИМЫЕ ПЛОСКОСТИ «ПРОПУСКАТЬ ИГРОКА» — И ДЛЯ ШЕСТОЙ-ИГРОКА. Крыша с верёвками (LVL_4_090): Шестая упиралась
+-- в невидимую стену у края, Моно проходил сквозь (пользователь: «блок физический, Шестую удалось поставить на него»).
+-- BP_BlockingPlane_IgnorePlayer (байт-код): при появлении игрока TriggerOnPlayerSpawn → SetPawnToIgnore(пешка игрока) →
+-- её CapsuleComponent:IgnoreActorWhenMoving(плоскость, true). Шестая-игрок для игры не «игрок» — её не пропускало.
+-- Правило: пока Шестая у игрока 2 — её капсула пропускает такие плоскости, как у Моно; отдали ИИ — как в игре
+BPIGN = BPIGN or { six = nil, set = {} }
+function playerPlaneTick()
+  if S.frames % 30 ~= 13 then return end
+  local on = SIX_PLAYER and SIXP and SIXP.on
+  local six = on and P2PAWN() or nil
+  local sa = valid(six) and addrOf(six) or nil
+  if BPIGN.six and BPIGN.six ~= sa then
+    -- Шестая сменилась или отдана ИИ — у прежней (если жива) вернуть столкновения
+    pcall(function()
+      local old = BPIGN.sixRef and refAlive(BPIGN.sixRef) and BPIGN.sixRef.o or nil
+      if valid(old) then
+        for _, pl in ipairs(FindAllOf("BP_BlockingPlane_IgnorePlayer_C") or {}) do
+          pcall(function() if BPIGN.set[addrOf(pl)] then old.CapsuleComponent:IgnoreActorWhenMoving(pl, false) end end)
+        end
+      end
+    end)
+    BPIGN.six, BPIGN.sixRef, BPIGN.set = nil, nil, {}
+    log("плоскости «пропускать игрока»: Шестая снова как напарница (не пропускают)")
+  end
+  if not sa then return end
+  BPIGN.six, BPIGN.sixRef = sa, refOf(six)
+  local n = 0
+  for _, pl in ipairs(FindAllOf("BP_BlockingPlane_IgnorePlayer_C") or {}) do
+    pcall(function()
+      if not valid(pl) or pl:GetFName():ToString():find("^Default__") then return end
+      local a = addrOf(pl)
+      if BPIGN.set[a] then return end
+      six.CapsuleComponent:IgnoreActorWhenMoving(pl, true)
+      BPIGN.set[a] = true; n = n + 1
+    end)
+  end
+  if n > 0 then log("плоскости «пропускать игрока»: Шестая-игрок проходит сквозь новые (%d), как Моно", n) end
+end
 -- v0.9.312: СОБЫТИЕ «ПРИШЛА К ТОЧКЕ» ДЛЯ ШЕСТОЙ-ИГРОКА. Лифт LVL_4_170: рычаг в лифте (PP_WallSwitch_InElevator, ReachEnd)
 -- везёт, только если bSixArriveInElevator; флаг ставит сценарий по событию точки SmartPointActor2_ElevatorWaitingPoint
 -- с прогрессом Arrival (ESmartPointProgress: 1 Start, 2 Arrival, 3 ActionStarted, 4 ActionFinished, 5 Succeeded, 6 Aborted;

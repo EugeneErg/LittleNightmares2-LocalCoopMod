@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.324"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.325"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2901,6 +2901,8 @@ function forgetLevelRefs(why)
   -- (UE4SS.dll+0x223AAD, steps.txt: последний шаг «ct2: streamKeepTick»): hvwCloneNeeds брал зоны подгрузки из HVW.need.vols,
   -- собранных ещё в прежнем мире (держатся 600 тактов), и звал у удалённой зоны GetActorBounds (вывод — структура FVector)
   if HVW then HVW.vols, HVW.volsAt, HVW.lvc = nil, -9999, {}; HVW.need = { at = -9999, set = {}, vols = nil, volsAt = -9999 }; HVW.offHid = {} end
+  -- v0.9.325: память желаний игры в ln2_stream — о частях прежнего мира; удержание тоже снято вместе с миром
+  if STRN and STRN.fn and STRN.hooked then pcall(function() streamNative("forget"); STRN.sig = "" end) end
   -- v0.9.225: фатал 19:16:59 (UE4SS.dll+0x2ad107, загрузка мира): разбор врагов (EVAN) и кукла трубы (VENTSIX) держали ссылки
   -- прежнего мира, valid() у удалённого объекта читает его память. Забыть
   if EVAN then EVAN.list, EVAN.mg = {}, {} end
@@ -23850,16 +23852,19 @@ function hvwOff()
     for _, v in ipairs(FindAllOf("BP_SublevelHidingVolume_C") or {}) do
       pcall(function()
         if not valid(v) or v.BeginOverlapAction ~= 1 or v.mEnabled == false then return end
-        if not (valid(S.mono) and v:IsOverlappingActor(S.mono)) then return end
+        local mono = hvwMono()
+        if not (valid(mono) and v:IsOverlappingActor(mono)) then return end
         if v.HidingRequestHandles:GetArrayNum() == 0 then pcall(function() v:HideSubevels() end) end
         local arr = v.SublevelsToHide
         for i = 1, arr:GetArrayNum() do
           local nm = nil; pcall(function() nm = arr[i].mLevelName:ToString() end)
           if nm and nm ~= "None" then
             local lv = nil; pcall(function() lv = gs:GetStreamingLevel(S.pc1, FName(nm)) end)
+            -- v0.9.325: сначала — игра (снятие удержания в ln2_stream вернуло её последнее «спрятать», запрос зоны заново);
+            -- осталась видимой — прячем сами и пишем, что игра не спрятала
             if lv and valid(lv) and lv.bShouldBeVisible ~= false then
               pcall(function() lv:SetShouldBeVisible(false) end)
-              HVW.offHid[nm] = true; hid[#hid + 1] = nm
+              HVW.offHid[nm] = true; hid[#hid + 1] = nm .. " (игра сама не спрятала)"
             end
           end
         end
@@ -23868,6 +23873,18 @@ function hvwOff()
   end)
   log("экраны: кооператив выключен — зоны, прячущие части уровня, снова как в игре%s",
     #hid > 0 and ("; Моно в зоне-прятке — части спрятаны, как при входе: " .. table.concat(hid, ",")) or "")
+end
+-- v0.9.325: Моно — пешка контроллера игрока 1. При выключении кооператива S.mono обнуляется раньше hvwOff
+-- («S.mono, S.six ... = nil» в разборе «герои пропали»), и v0.9.324 Моно в зоне не находила бы
+function hvwMono()
+  if valid(S.mono) then return S.mono end
+  local m = nil
+  pcall(function()
+    for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+      if valid(c) and c.Player.ControllerId == 0 and valid(c.Pawn) then m = c.Pawn end
+    end
+  end)
+  return m
 end
 -- v0.9.324: без кооператива — спрятанное в hvwOff вернуть видимым, когда Моно вышел из всех зон, которые эту часть прячут
 -- (игра при выходе снимает свой запрос, но её машина частей «спрятать» не делала — и «показать» не сделает)
@@ -23878,7 +23895,8 @@ function hvwOffTick()
     for _, v in ipairs(FindAllOf("BP_SublevelHidingVolume_C") or {}) do
       pcall(function()
         if not valid(v) or v.BeginOverlapAction ~= 1 or v.mEnabled == false then return end
-        if not (valid(S.mono) and v:IsOverlappingActor(S.mono)) then return end
+        local mono = hvwMono()
+        if not (valid(mono) and v:IsOverlappingActor(mono)) then return end
         local arr = v.SublevelsToHide
         for i = 1, arr:GetArrayNum() do pcall(function() still[arr[i].mLevelName:ToString()] = true end) end
       end)
@@ -23891,6 +23909,57 @@ function hvwOffTick()
       log("экраны: Моно вышел из зон-пряток — часть %s снова видима, как в игре", nm)
     end
   end
+end
+-- v0.9.325: РАЗБОР «МОНО ВРЕМЯ ОТ ВРЕМЕНИ НЕ МОЖЕТ СДВИНУТЬСЯ». Игрок 1 держит стик/клавиши (оси движка контроллера
+-- игрока 1), а Моно почти не движется ≥ 1 с — пишем всё, что может держать: режим и такт движения, тяжесть, скорость
+-- ходьбы, запрет ввода, что передаёт тело (GetMoveInput), опору, сторож появления, занавес, что стоит впереди (луч на 80 см)
+MSTK = MSTK or { n = 0, at = -9999, said = -9999 }
+function monoStuckTick()
+  if S.frames % 3 ~= 0 then return end
+  local pc = S.pc1; if not valid(pc) then return end
+  local mono = hvwMono(); if not valid(mono) then MSTK.n = 0; return end
+  local ax, ay = 0, 0
+  pcall(function() ax = pc:GetInputAnalogKeyState(key("Gamepad_LeftX")); ay = pc:GetInputAnalogKeyState(key("Gamepad_LeftY")) end)
+  local kb = false
+  pcall(function() kb = isDown(pc, "W") or isDown(pc, "A") or isDown(pc, "S") or isDown(pc, "D") end)
+  local want = (math.abs(ax) + math.abs(ay) > 0.5) or kb
+  local sp = 999; pcall(function() local v = mono:GetVelocity(); sp = math.sqrt(v.X * v.X + v.Y * v.Y) end)
+  if not want or sp > 15 then MSTK.n = 0; return end
+  MSTK.n = MSTK.n + 1
+  if MSTK.n ~= 10 or S.frames - MSTK.said < 300 then return end   -- 10 замеров по 3 кадра ≈ 1 с; не чаще раза в 10 с
+  MSTK.said = S.frames
+  local t = {}
+  local function add(k, f) local ok, v = pcall(f); t[#t + 1] = k .. " " .. (ok and tostring(v) or "?") end
+  local cm = nil; pcall(function() cm = mono.CharacterMovement end)
+  add("стик", function() return string.format("(%.2f,%.2f)%s", ax, ay, kb and " WASD" or "") end)
+  add("скорость", function() return string.format("%.0f", sp) end)
+  add("тело получает", function() local v = pc.mBodyAnimator:GetMoveInput(); return string.format("(%.2f,%.2f)", v.X, v.Y) end)
+  add("ввод пешки", function() local v = mono:GetLastMovementInputVector(); return string.format("(%.2f,%.2f)", v.X, v.Y) end)
+  add("режим", function() return tostring(cm.MovementMode) .. "/" .. tostring(cm.CustomMovementMode) end)
+  add("такт движения", function() return cm:IsComponentTickEnabled() end)
+  add("тяжесть", function() return cm.GravityScale end)
+  add("макс. ходьба", function() return cm.MaxWalkSpeed end)
+  add("запрет ввода", function() return pc:IsMoveInputIgnored() end)
+  add("такт пешки", function() return mono:IsActorTickEnabled() end)
+  add("опора", function() local b = mono:GetMovementBase(); return b and (b:GetOwner():GetFName():ToString()) or "-" end)
+  add("прицеплен к", function() local a = mono:GetAttachParentActor(); return a and a:GetFName():ToString() or "-" end)
+  add("сторож появления", function() return string.format("done %s, держит с кадра %s", tostring(HSG.mono.done), tostring(HSG.mono.at)) end)
+  add("занавес", function() return CURT.on end)
+  add("кооп", function() return string.format("%s/%s", tostring(S.coop), tostring(posCoopOn())) end)
+  add("в руке", function() local g = mono.GrabActorComponent; return g and g.mTarget and g.mTarget:GetFName():ToString() or "-" end)
+  pcall(function()
+    local l = mono:K2_GetActorLocation(); local f = mono:GetActorForwardVector()
+    t[#t + 1] = string.format("место (%.0f,%.0f,%.0f)", l.X, l.Y, l.Z)
+    local ks = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    local hit = {}
+    local e = { X = l.X + f.X * 80, Y = l.Y + f.Y * 80, Z = l.Z }
+    if ks:LineTraceSingle(mono, l, e, 0, true, {}, 0, hit, true, {}, {}, 0) then
+      local an, cn = "?", "?"
+      pcall(function() an = hit.Actor:Get():GetFullName() end); pcall(function() cn = hit.Component:Get():GetFName():ToString() end)
+      t[#t + 1] = "впереди " .. tostring(an) .. " | " .. tostring(cn)
+    else t[#t + 1] = "впереди пусто (80 см)" end
+  end)
+  log("Моно не двигается (разбор): %s", table.concat(t, "; "))
 end
 function hvwTick()
   if not posCoopOn() then if HVW.active then pcall(hvwOff) end; pcall(hvwOffTick); return end
@@ -31337,6 +31406,8 @@ local function Tick()
   pcall(landDiagTick)
   SPT("тм: hvwTick")
   do local okH, eH = pcall(hvwTick); if not okH and not HVW.err then HVW.err = true; log("экраны: ошибка %s", tostring(eH)) end end
+  SPT("тм: monoStuckTick")
+  do local okM, eM = pcall(monoStuckTick); if not okM and not MSTK.err then MSTK.err = true; log("разбор «Моно не двигается»: ошибка %s", tostring(eM)) end end
   SPT("тм: fpvTick")
   do local okF, eF = pcall(fpvTick); if not okF and not FPV.err then FPV.err = true; log("камера от первого лица: ошибка %s", tostring(eF)) end end
   SPT("тм: streamMgrRecon")

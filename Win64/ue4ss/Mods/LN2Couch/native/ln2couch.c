@@ -56,6 +56,8 @@ enum {
     R_LVL_SETVIS,
     R_LVL_SITE_HIDE,
     R_LVL_SITE_UNLOAD,
+    R_LVL_SITE_SHOW,
+    R_LVL_SITE_LOAD,
     R_TA_DROP,
     R_TA_CHOOSE,
     R_TA_CANDCHECK,
@@ -127,6 +129,8 @@ static const SigDef SIGS[R_SIGS] = {
     { "LVL_SETVIS", 0, 0, 0, 0x2bade50, "40 53 48 83 ec 20 48 8b d9 0f b6 89 ba 00 00 00 0f b6 c1 c0 e8 04 24 01" },
     { "LVL_SITE_HIDE", 1, 11, 0, 0x1291884, "e8 ?? ?? ?? ?? 48 8b 4f 30 33 d2 e8 ?? ?? ?? ?? 48 8b 5c 24 38 c6 47 28 01 48 83" },
     { "LVL_SITE_UNLOAD", 1, 9, 0, 0x1291952, "48 8b 4f 30 33 d2 48 8b 01 ff 90 78 02 00 00 48 8b 5c 24 30 c6 47 28 01 48" },
+    { "LVL_SITE_SHOW", 1, 6, 0, 0x129180f, "48 8b 4f 30 b2 01 e8 ?? ?? ?? ?? 48 8b 5c 24 30 c6 47 28 01 48 83 c4 20 5f c3" },
+    { "LVL_SITE_LOAD", 1, 9, 0, 0x12918d2, "48 8b 4f 30 b2 01 48 8b 01 ff 90 78 02 00 00 48 8b 5c 24 30 c6 47 28 01 48" },
     { "TA_DROP", 0, 0, 0, 0x110b8c0, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 48 83 ec 40 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 44 24 38 48 8d b9 98 00" },
     { "TA_CHOOSE", 0, 0, 0, 0x11137a0, "4c 8b dc 41 56 48 83 ec 70 83 b9 d0 00 00 00 00" },
     { "TA_CANDCHECK", 0, 0, 0, 0x10fb2c0, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b f1 48 8b fa 48 8b 0a 48 83 e9 80 e8 ?? ?? ?? ?? 84 c0 0f 84 ?? ?? ?? ?? 48 8b 0f 48 81 c1 88 00 00 00 e8 ?? ?? ?? ?? 84 c0 0f 84 ?? ?? ?? ??" },
@@ -1746,10 +1750,43 @@ static void *volatile str_keep[STR_MAX];
 static volatile int str_n = 0;
 static int str_hooked = 0;
 static unsigned char *str_tramp = 0;
-static unsigned char str_origA[5], str_origB[6];
+static unsigned char str_origA[5], str_origB[6], str_origC[5], str_origD[6];
+static int str_hookedCD = 0;
 static volatile long long str_keptHide = 0, str_keptUnload = 0, str_seenHide = 0, str_seenUnload = 0;
+/* v0.9.325: ПАМЯТЬ ЖЕЛАНИЙ ИГРЫ. Каждая задача машины частей (показать / спрятать / загрузить / выгрузить) выполняется
+   ОДИН раз и ставит себе «сделано» (+0x28). Когда перехват оставлял часть видимой/загруженной вместо «спрятать/выгрузить»,
+   игра считала дело сделанным и больше не повторяла — после снятия удержания часть так и оставалась (журнал 21:02:21:
+   LVL_4_117 в списке «для Шестой», кооператив выключился, стена детской перед камерой Моно навсегда; мост hz13).
+   Теперь все четыре места пишут последнее желание игры по каждой части, а при снятии части из списка удержания
+   (команда keep) DLL сразу применяет то, чего игра хотела последним. vis/load: -1 — не знаем, 0 — спрятать/выгрузить,
+   1 — показать/загрузить; vt — таблица виртуальных функций части при записи (проверка, что объект тот же). */
+#define STR_WMAX 256
+typedef struct { void *lvl; void *vt; signed char vis, load; } StrWish;
+static StrWish str_wish[STR_WMAX];
+static int str_wn = 0, str_wnext = 0;
+static volatile long long str_applied = 0;
+static StrWish *str_wishOf(void *lvl, int create)
+{
+    for (int i = 0; i < str_wn; i++) if (str_wish[i].lvl == lvl) return &str_wish[i];
+    if (!create) return 0;
+    StrWish *w;
+    if (str_wn < STR_WMAX) w = &str_wish[str_wn++];
+    else { w = &str_wish[str_wnext]; str_wnext = (str_wnext + 1) % STR_WMAX; }
+    w->lvl = lvl; w->vt = 0; w->vis = -1; w->load = -1;
+    return w;
+}
+/* kind: 0 спрятать, 1 выгрузить, 2 показать, 3 загрузить */
+void __cdecl str_note(void *lvl, int kind)
+{
+    if (!lvl || !readable(lvl, 8)) return;
+    StrWish *w = str_wishOf(lvl, 1);
+    w->vt = *(void **)lvl;
+    if (kind == 0) w->vis = 0; else if (kind == 2) w->vis = 1;
+    else if (kind == 1) w->load = 0; else if (kind == 3) w->load = 1;
+}
 int __cdecl str_has(void *lvl, int kind)
 {
+    str_note(lvl, kind);
     if (kind) str_seenUnload++; else str_seenHide++;
     int n = str_n;
     for (int i = 0; i < n && i < STR_MAX; i++) if (str_keep[i] == lvl) { if (kind) str_keptUnload++; else str_keptHide++; return 1; }
@@ -1770,9 +1807,23 @@ __asm__(
     " mov $1, %edx\n call str_has\n"
     " add $0x28, %rsp\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rdx\n pop %rcx\n"
     " test %eax, %eax\n jz 2f\n mov $1, %edx\n"
-    "2:\n mov (%rcx), %rax\n jmp *0x278(%rax)\n");
+    "2:\n mov (%rcx), %rax\n jmp *0x278(%rax)\n"
+    /* C: вместо call SetShouldBeVisible(level=rcx, dl=1) — записать «показать» и вызвать как было */
+    ".globl str_stubC\n str_stubC:\n"
+    " push %rcx\n push %rdx\n push %r8\n push %r9\n push %r10\n push %r11\n sub $0x28, %rsp\n"
+    " mov $2, %edx\n call str_note\n"
+    " add $0x28, %rsp\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rdx\n pop %rcx\n"
+    " jmp *str_realVis(%rip)\n"
+    /* D: вместо call [rax+0x278] = SetShouldBeLoaded(level=rcx, dl=1) — записать «загрузить» и вызвать как было */
+    ".globl str_stubD\n str_stubD:\n"
+    " push %rcx\n push %rdx\n push %r8\n push %r9\n push %r10\n push %r11\n sub $0x28, %rsp\n"
+    " mov $3, %edx\n call str_note\n"
+    " add $0x28, %rsp\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rdx\n pop %rcx\n"
+    " mov (%rcx), %rax\n jmp *0x278(%rax)\n");
 extern void str_stubA(void);
 extern void str_stubB(void);
+extern void str_stubC(void);
+extern void str_stubD(void);
 __declspec(dllexport) int ln2_stream(void *L)
 {
     (void)L;
@@ -1791,13 +1842,27 @@ __declspec(dllexport) int ln2_stream(void *L)
         unsigned char *a = RA(R_LVL_SITE_HIDE), *b = RA(R_LVL_SITE_UNLOAD);
         if (!a || !b || memcmp(a - 18, SIG_A, 8) || memcmp(a - 6, SIG_A + 12, 7) || a + 5 + *(int32_t *)(a + 1) != RA(R_LVL_SETVIS)) { fprintf(out, "ERR не та версия игры (спрятать)\n"); fclose(out); return 0; }
         if (memcmp(b - 9, SIG_B, 16)) { fprintf(out, "ERR не та версия игры (выгрузить)\n"); fclose(out); return 0; }
+        /* v0.9.325: «показать» (0x129180F, call SetShouldBeVisible dl=1) и «загрузить» (0x12918D2, call [rax+0x278] dl=1) */
+        unsigned char *c = RA(R_LVL_SITE_SHOW), *dd = RA(R_LVL_SITE_LOAD);
+        static const unsigned char SIG_D[6] = {0xff,0x90,0x78,0x02,0x00,0x00};
+        int haveCD = c && dd && c[0] == 0xE8 && c + 5 + *(int32_t *)(c + 1) == RA(R_LVL_SETVIS) && !memcmp(dd, SIG_D, 6);
         str_realVis = RA(R_LVL_SETVIS);
         if (!str_tramp) str_tramp = alloc_near(base);
         if (!str_tramp) { fprintf(out, "ERR нет памяти рядом с игрой\n"); fclose(out); return 0; }
-        void *stubs[2] = {(void *)str_stubA, (void *)str_stubB};
-        for (int i = 0; i < 2; i++) { unsigned char *t = str_tramp + i * 16; t[0] = 0xFF; t[1] = 0x25; *(int32_t *)(t + 2) = 0; *(void **)(t + 6) = stubs[i]; }
+        void *stubs[4] = {(void *)str_stubA, (void *)str_stubB, (void *)str_stubC, (void *)str_stubD};
+        for (int i = 0; i < 4; i++) { unsigned char *t = str_tramp + i * 16; t[0] = 0xFF; t[1] = 0x25; *(int32_t *)(t + 2) = 0; *(void **)(t + 6) = stubs[i]; }
         FlushInstructionCache(GetCurrentProcess(), str_tramp, 64);
         memcpy(str_origA, a, 5); memcpy(str_origB, b, 6);
+        if (haveCD) {
+            memcpy(str_origC, c, 5); memcpy(str_origD, dd, 6);
+            unsigned char nc[5]; nc[0] = 0xE8; *(int32_t *)(nc + 1) = (int32_t)((str_tramp + 32) - (c + 5));
+            unsigned char nd[6]; nd[0] = 0xE8; *(int32_t *)(nd + 1) = (int32_t)((str_tramp + 48) - (dd + 5)); nd[5] = 0x90;
+            DWORD o2;
+            if (patch5(c, nc) && VirtualProtect(dd, 6, PAGE_EXECUTE_READWRITE, &o2)) {
+                memcpy(dd, nd, 6); VirtualProtect(dd, 6, o2, &o2); FlushInstructionCache(GetCurrentProcess(), dd, 6);
+                str_hookedCD = 1;
+            } else patch5(c, str_origC);
+        }
         unsigned char na[5]; na[0] = 0xE8; *(int32_t *)(na + 1) = (int32_t)(str_tramp - (a + 5));
         unsigned char nb[6]; nb[0] = 0xE8; *(int32_t *)(nb + 1) = (int32_t)((str_tramp + 16) - (b + 5)); nb[5] = 0x90;
         DWORD old;
@@ -1805,15 +1870,35 @@ __declspec(dllexport) int ln2_stream(void *L)
         memcpy(b, nb, 6); VirtualProtect(b, 6, old, &old); FlushInstructionCache(GetCurrentProcess(), b, 6);
         if (!patch5(a, na)) { fprintf(out, "ERR защита памяти\n"); fclose(out); return 0; }
         str_hooked = 1;
-        fprintf(out, "OK hook\n");
+        fprintf(out, "OK hook%s\n", str_hookedCD ? " (+показать/загрузить: память желаний)" : " (без памяти желаний: места «показать/загрузить» не найдены)");
     } else if (!strcmp(cmd, "keep")) {
         int n = 0; unsigned long long v; void *tmp[STR_MAX];
         while (n < STR_MAX && fscanf(rq, "%llx", &v) == 1) tmp[n++] = (void *)(uintptr_t)v;
         fclose(rq);
+        /* v0.9.325: части, которые уходят из списка, — получают последнее желание игры (если оно — спрятать/выгрузить) */
+        void *gone[STR_MAX]; int ng = 0;
+        for (int i = 0; i < str_n && i < STR_MAX; i++) {
+            int still = 0; for (int j = 0; j < n; j++) if (tmp[j] == str_keep[i]) still = 1;
+            if (!still) gone[ng++] = str_keep[i];
+        }
         str_n = 0;
         for (int i = 0; i < n; i++) str_keep[i] = tmp[i];
         str_n = n;
-        fprintf(out, "OK keep %d | спрятать: всего %lld, оставлено %lld | выгрузить: всего %lld, оставлено %lld\n", n, str_seenHide, str_keptHide, str_seenUnload, str_keptUnload);
+        int hid = 0, unl = 0;
+        if (str_hookedCD) for (int i = 0; i < ng; i++) {
+            StrWish *w = str_wishOf(gone[i], 0);
+            if (!w || !readable(gone[i], 8) || *(void **)gone[i] != w->vt) continue;
+            if (w->vis == 0) { ((void (*)(void *, char))str_realVis)(gone[i], 0); hid++; }
+            if (w->load == 0) { void **vt = *(void ***)gone[i]; ((void (*)(void *, char))vt[0x278 / 8])(gone[i], 0); unl++; }
+        }
+        str_applied += hid + unl;
+        fprintf(out, "OK keep %d | спрятать: всего %lld, оставлено %lld | выгрузить: всего %lld, оставлено %lld | снято %d: игре вернул спрятать %d, выгрузить %d\n",
+            n, str_seenHide, str_keptHide, str_seenUnload, str_keptUnload, ng, hid, unl);
+    } else if (!strcmp(cmd, "forget")) {
+        /* новый мир: части прежнего удалены — память желаний не применять к ним */
+        fclose(rq);
+        str_n = 0; str_wn = 0; str_wnext = 0;
+        fprintf(out, "OK forget\n");
     } else if (!strcmp(cmd, "unhook")) {
         fclose(rq);
         str_n = 0;
@@ -1821,6 +1906,12 @@ __declspec(dllexport) int ln2_stream(void *L)
             unsigned char *a = RA(R_LVL_SITE_HIDE), *b = RA(R_LVL_SITE_UNLOAD); DWORD old;
             patch5(a, str_origA);
             if (VirtualProtect(b, 6, PAGE_EXECUTE_READWRITE, &old)) { memcpy(b, str_origB, 6); VirtualProtect(b, 6, old, &old); FlushInstructionCache(GetCurrentProcess(), b, 6); }
+            if (str_hookedCD) {
+                unsigned char *c = RA(R_LVL_SITE_SHOW), *dd = RA(R_LVL_SITE_LOAD);
+                patch5(c, str_origC);
+                if (VirtualProtect(dd, 6, PAGE_EXECUTE_READWRITE, &old)) { memcpy(dd, str_origD, 6); VirtualProtect(dd, 6, old, &old); FlushInstructionCache(GetCurrentProcess(), dd, 6); }
+                str_hookedCD = 0;
+            }
         }
         str_hooked = 0;
         fprintf(out, "OK unhook\n");

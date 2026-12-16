@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.303"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.304"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4028,16 +4028,26 @@ function elevatorTick()
       pcall(function() pin = e.PlayerInElevator == true end)
       pcall(function() ppin = e.PlaypalInElevator == true end)
       pcall(function() need = e.PlaypalNeeded == true end)
+      -- v0.9.304: ОДИН ЗАПУСК НА ОДИН ВХОД МОНО. Игрок: «лифт не даёт выйти, ездит вверх-вниз; прижмёшься к дверям —
+      -- доедет и остановится». v0.9.231 запускал лифт, пока «оба внутри и он стоит» — по приезде оба ещё внутри, и через
+      -- 10 тактов лифт ехал обратно (журнал 13:45:06–13:46:55: PP_ElevatorSimple_2 пять раз, раз в ~27 с). В игре приказ
+      -- Шестой к умной точке лифт даёт один раз — когда Моно ВХОДИТ (Box_PlayerEnter → PlayerInElevator). Так и здесь:
+      -- вход Моно (PlayerInElevator ложь→истина) взводит запуск, запуск его снимает; стоять внутри после приезда — лифт
+      -- стоит. Лифт впервые увиден с Моно внутри — вход был до нас, считаем его входом
       local k = addrOf(e)
-      if not (need and pin and ppin) then ELEV[k] = nil; return end
+      local st = ELEV[k]
+      if type(st) ~= "table" then st = { pin = false, armed = false }; ELEV[k] = st end
+      if pin and not st.pin then st.armed = true end
+      st.pin = pin
+      if not (need and pin and ppin and st.armed) then st.since = nil; return end
       local used = false; pcall(function() used = e:IsThisPieceBeingUsed() == true end)
       local act = false; pcall(function() act = e:IsThisPieceActiveBP() == true end)
-      if used then ELEV[k] = nil; return end
-      ELEV[k] = ELEV[k] or S.frames
-      if S.frames - ELEV[k] < 10 or ELEV[k] < 0 then return end
+      if used then st.since = nil; st.armed = false; return end   -- лифт тронулся сам (как в игре) — этот вход отработан
+      st.since = st.since or S.frames
+      if S.frames - st.since < 10 then return end
       local ok, er = pcall(function() e:Event_StartUsingPiece() end)
-      ELEV[k] = -1
-      log("лифт %s: оба героя внутри, умную точку Шестая игрока 2 не «использует» — запускаю сам (Event_StartUsingPiece): %s (активен %s)", e:GetFName():ToString(), ok and "ok" or tostring(er), tostring(act))
+      st.armed, st.since = false, nil
+      log("лифт %s: Моно вошёл, Шестая игрока 2 внутри, её умную точку она не «использует» — запускаю сам (Event_StartUsingPiece): %s (активен %s); следующий запуск — после нового входа Моно", e:GetFName():ToString(), ok and "ok" or tostring(er), tostring(act))
     end)
   end
 end

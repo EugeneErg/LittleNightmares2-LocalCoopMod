@@ -2558,3 +2558,96 @@ __declspec(dllexport) int ln2_abiset(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_camdiag */
+/*
+ * v0.9.302: ДИАГНОСТИКА РОДНОЙ КАМЕРЫ КОМНАТЫ. Камера Шестой в разделённом экране (родной режим менеджера игрока 2)
+ * в лобби смотрит на −87°, хотя наша камера и камера Моно в той же комнате — верно (BUGS.md, 16.12). Перехват слота
+ * vtable ADollhouseCameraActor (+0x640, расчёт позы камеры для точки фокуса): пишет вход (фокус, преобразование
+ * компонента камеры) и выход для одной камеры, только пока включено и не больше заданного числа вызовов.
+ * Lua: package.loadlib(DLL, "ln2_camdiag")(); запрос native/camdiag_req.txt:
+ *   "install <vtable hex> <slot hex> <камера hex> <вызовов>" | "uninstall"
+ * журнал native/camdiag_log.txt, ответ native/camdiag_out.txt.
+ */
+typedef void (__fastcall *CamPoseFn)(void *self, void *out, void *focus, void *a4, void *a5);
+static CamPoseFn camd_orig = 0;
+static void **camd_slot = 0;
+static void *camd_self = 0;
+static volatile LONG camd_left = 0;
+static FILE *camd_log = 0;
+static int camd_rd(const void *p, size_t n) { return peek_rvOK((void *)p, n); }
+static void camd_floats(FILE *f, const char *tag, const void *p, int n)
+{
+    if (!p || !camd_rd(p, (size_t)n * 4)) { fprintf(f, " %s=?", tag); return; }
+    const float *v = (const float *)p;
+    fprintf(f, " %s=", tag);
+    for (int i = 0; i < n; i++) fprintf(f, "%s%.3f", i ? "," : "", v[i]);
+}
+static void __fastcall camd_hook(void *self, void *out, void *focus, void *a4, void *a5)
+{
+    int log = camd_self && self == camd_self && camd_left > 0 && camd_log;
+    if (log) {
+        InterlockedDecrement(&camd_left);
+        fprintf(camd_log, "t=%lu ret=%p", GetTickCount(), __builtin_return_address(0));
+        camd_floats(camd_log, "focus", focus, 3);
+        void *comp = 0;
+        if (camd_rd((char *)self + 0x3B8, 8)) comp = *(void **)((char *)self + 0x3B8);
+        if (comp) camd_floats(camd_log, "comp_q_t_s", (char *)comp + 0x1C0, 12);
+        camd_floats(camd_log, "st340", (char *)self + 0x340, 4);
+        camd_floats(camd_log, "st350", (char *)self + 0x350, 4);
+        camd_floats(camd_log, "st360", (char *)self + 0x360, 3);
+        camd_floats(camd_log, "st380", (char *)self + 0x380, 4);
+        camd_floats(camd_log, "a4", a4, 3);
+        camd_floats(camd_log, "a5", a5, 3);
+    }
+    camd_orig(self, out, focus, a4, a5);
+    if (log) {
+        camd_floats(camd_log, "| out", out, 16);
+        camd_floats(camd_log, "st340'", (char *)self + 0x340, 4);
+        camd_floats(camd_log, "st380'", (char *)self + 0x380, 4);
+        fprintf(camd_log, "\n");
+        if (camd_left <= 0) { fflush(camd_log); }
+    }
+}
+__declspec(dllexport) int ln2_camdiag(void *L)
+{
+    (void)L;
+    FILE *rq = fopen("ue4ss/Mods/LN2Couch/native/camdiag_req.txt", "r");
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/camdiag_out.txt", "w");
+    if (!out) { if (rq) fclose(rq); return 0; }
+    if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    char cmd[32] = {0};
+    unsigned long long vt = 0, slot = 0, cam = 0; long n = 0;
+    int k = fscanf(rq, "%31s %llx %llx %llx %ld", cmd, &vt, &slot, &cam, &n);
+    fclose(rq);
+    if (k >= 1 && !strcmp(cmd, "install") && k == 5) {
+        void **s = (void **)(uintptr_t)(vt + slot);
+        if (!camd_rd(s, 8)) { fprintf(out, "ERR слот не читается\n"); fclose(out); return 0; }
+        if (camd_slot) { /* уже стоит — только новая цель и счётчик */
+            camd_self = (void *)(uintptr_t)cam; camd_left = n;
+            fprintf(out, "OK уже, цель %p, вызовов %ld\n", camd_self, n); fclose(out); return 0;
+        }
+        if (!camd_log) camd_log = fopen("ue4ss/Mods/LN2Couch/native/camdiag_log.txt", "w");
+        camd_orig = (CamPoseFn)*s;
+        camd_self = (void *)(uintptr_t)cam; camd_left = n;
+        DWORD old;
+        if (!VirtualProtect(s, 8, PAGE_READWRITE, &old)) { fprintf(out, "ERR VirtualProtect\n"); fclose(out); return 0; }
+        *s = (void *)camd_hook;
+        VirtualProtect(s, 8, old, &old);
+        camd_slot = s;
+        fprintf(out, "OK стоит: слот %p было %p, цель %p, вызовов %ld\n", (void *)s, (void *)camd_orig, camd_self, n);
+    } else if (k >= 1 && !strcmp(cmd, "uninstall")) {
+        if (camd_slot) {
+            DWORD old;
+            VirtualProtect(camd_slot, 8, PAGE_READWRITE, &old);
+            *camd_slot = (void *)camd_orig;
+            VirtualProtect(camd_slot, 8, old, &old);
+            camd_slot = 0;
+        }
+        camd_self = 0; camd_left = 0;
+        if (camd_log) { fflush(camd_log); }
+        fprintf(out, "OK снят\n");
+    } else fprintf(out, "ERR команда\n");
+    fclose(out);
+    return 0;
+}

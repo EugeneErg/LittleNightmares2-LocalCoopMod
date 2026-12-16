@@ -404,6 +404,11 @@ static void *g_duoCls = 0;
 /* v8.38: a level script (excluded: "as in the game" — Mono) while an enemy hunts near the heroes (chase scripted by the
    level, e.g. the hunter's shooting in HuntingGrounds: CheckPlayerCloseKillDistance, aim offset — all GetHeliosPlayerPawn)
    gets the hero nearer to that enemy (hysteresis 150 cm). The enemy is chosen by Lua; alive is checked by GUObjectArray */
+/* v0.9.307: враг — «игрок» тот герой, на кого нацелен его собственный анализатор целей (TargetAnalyzer +0x98 → запись,
+   +0x80 — индекс объекта цели). Доктор ставил хвату (GrabActorComponent.mTarget) ближнего на миг вопроса героя, а гнался
+   за другим: руки проходили сквозь Моно */
+#define ET_MAX 32
+static struct { void *pawn, *ta; int taIdx; } g_et[ET_MAX]; static int g_net = 0;
 static void *g_lvlEnemy = 0, *g_lsaCls = 0; static int g_lvlEnemyIdx = -1; static void *g_lvlLast = 0;   /* v8.32: only parts of puzzles (APuzzlePieceActor) — enemies ask "partner" too */
 static int duoHas(void *a) { if (!a) return 0; for (int i = 0; i < g_nduo; i++) if (g_duo[i] == a) return 1; return 0; }
 static void duoAdd(void *a) { if (!a || duoHas(a)) return; g_duo[g_duoPos] = a; g_duoPos = (g_duoPos + 1) % DUO_MAX; if (g_nduo < DUO_MAX) g_nduo++; }
@@ -427,9 +432,9 @@ static FNameToStringFn g_toStr = 0;
 
 /* ---- log of who asks ---- */
 enum { R_OFF, R_KEEP, R_NOCALLER, R_NOACTOR, R_OWNCLONE, R_OWNMONO, R_EXCL, R_NOLOC_ACT, R_NOLOC_HERO, R_FAR,
-       R_NEARMONO, R_NEARCLONE, R_PLAYPAL, R_SIX, R_PIN, R_DUO, R_LVLENEMY, R_COUNT };
+       R_NEARMONO, R_NEARCLONE, R_PLAYPAL, R_SIX, R_PIN, R_DUO, R_LVLENEMY, R_ENEMYTGT, R_COUNT };
 static const char *R_NAMES[R_COUNT] = { "выкл", "уже решено", "нет вызывающего", "не вещь в мире", "часть клона",
-    "часть Моно", "исключение", "нет места вещи", "нет места героев", "далеко", "ближе Моно", "ближе клон", "напарник?", "сама Шестая", "привязан моду", "вещь на двоих", "сценарий уровня: ближе к врагу" };
+    "часть Моно", "исключение", "нет места вещи", "нет места героев", "далеко", "ближе Моно", "ближе клон", "напарник?", "сама Шестая", "привязан моду", "вещь на двоих", "сценарий уровня: ближе к врагу", "цель врага" };
 typedef struct {
     int fn;                   /* 0 player, 1 playpal */
     int reason;
@@ -656,6 +661,18 @@ static void decide(int fn, unsigned char *stack, void *result)
     if (actor == g_mono) { st_own++; st_mono++; spy(fn, R_OWNMONO, cur, caller, actor, -1, -1); return; }
     if (g_six && actor == g_six) { spy(fn, R_SIX, cur, caller, actor, -1, -1); return; }   /* the real Six (offstage) — as in the game */
     if (duoHas(actor)) { spy(fn, R_DUO, cur, caller, actor, -1, -1); return; }   /* v8.30: a thing for two — "player" stays Mono */
+    for (int i = 0; i < g_net; i++) {
+        if (g_et[i].pawn != actor) continue;
+        if (!g_uoaOk || !uoAlive(g_et[i].ta, g_et[i].taIdx)) break;
+        void *rec = rdp(g_et[i].ta, 0x98);
+        if (!rec || !readable((char *)rec + 0x80, 4)) break;
+        int ti = *(int *)((char *)rec + 0x80);
+        void *who = ti == g_cloneIdx ? g_clone : (ti == g_monoIdx ? g_mono : 0);
+        if (!who) break;   /* цель не герой или нет цели — общее правило ниже */
+        *(void **)result = who;
+        if (who == g_clone) { st_clone++; st_lastCloneCaller = caller; } else st_mono++;
+        spy(fn, R_ENEMYTGT, who, caller, actor, -1, -1); return;
+    }
     if (g_lvlEnemy && g_lsaCls && isA(actor, g_lsaCls) && g_uoaOk && uoAlive(g_lvlEnemy, g_lvlEnemyIdx)) {
         float le[3], lm2[3], lc2[3];
         if (actorLoc(g_lvlEnemy, le) && actorLoc(g_mono, lm2) && actorLoc(g_clone, lc2)) {
@@ -886,6 +903,11 @@ __declspec(dllexport) int ln2_who(void *L)
         else if (!strcmp(k, "clone")) { if (hexp(v) != g_clone) { g_nduo = 0; g_duoPos = 0; } g_clone = hexp(v); g_cloneCls = g_clone && readable(g_clone, 0x20) ? rdp(g_clone, OFF_CLASS) : 0; g_cloneIdx = g_clone && readable((char *)g_clone + 0xC, 4) ? *(int *)((char *)g_clone + 0xC) : -1; }
         else if (!strcmp(k, "six")) g_six = hexp(v);
         else if (!strcmp(k, "unpinall")) g_npin = 0;
+        else if (!strcmp(k, "etclear")) g_net = 0;
+        else if (!strcmp(k, "et")) {   /* et=<пешка врага hex>,<его TargetAnalyzer hex> */
+            char *c = strchr(v, ','); if (c) { *c = 0; void *p = hexp(v), *t = hexp(c + 1);
+                if (p && t && g_net < ET_MAX && readable((char *)t + 0xC, 4)) { g_et[g_net].pawn = p; g_et[g_net].ta = t; g_et[g_net].taIdx = *(int *)((char *)t + 0xC); g_net++; } }
+        }
         else if (!strcmp(k, "pin")) {   /* pin=<address hex>,<flags> */
             char *c = strchr(v, ','); int f = c ? atoi(c + 1) : 1; if (c) *c = 0;
             void *a = hexp(v);

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.306"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.307"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2941,7 +2941,7 @@ function forgetLevelRefs(why)
   if ORDR then ORDR.cur = nil end
   if POSE then POSE.lock, POSE.sixWant = nil, nil end
   if STEPS then STEPS.hooked = {}; STEPS.armed = {} end   -- v8.18: классы тайников приходят с частью уровня заново
-  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENSEE then ENSEE.orig = {}; ENSEE.ta = {} end; if ENRT then ENRT.back = {} end; if P2MORT then P2MORT.a, P2MORT.hd = nil, nil end; if P2DH then P2DH.six, P2DH.comp = nil, nil end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
+  if LVLEN and LVLEN.a and LVLEN.a ~= 0 then LVLEN.a = nil; pcall(whoCall, { "lvlenemy=0" }) end; if ENTG then ENTG.sig = nil; pcall(whoCall, { "etclear" }) end; if ENSEE then ENSEE.orig = {}; ENSEE.ta = {} end; if ENRT then ENRT.back = {} end; if P2MORT then P2MORT.a, P2MORT.hd = nil, nil end; if P2DH then P2DH.six, P2DH.comp = nil, nil end; if ENIGN then ENIGN.rec = {} end; if P2REP then P2REP.a, P2REP.rc = nil, nil end   -- v8.21: восприятие врагов — новые объекты
   if P2TRAIT then P2TRAIT.a, P2TRAIT.pp, P2TRAIT.list = nil, nil, nil end   -- v8.28: P2DEATH.at НЕ сбрасывать: путь смерти (снятие игрока 2) идёт раньше возрождения
   if PRESP then PRESP.hold = nil end
   if CRK then CRK = nil end
@@ -4093,6 +4093,7 @@ function curtainTick()
   SPT("ct: enemyPreferNearTick"); local okPN, ePN = pcall(enemyPreferNearTick); if not okPN and not PREFN.err then PREFN.err = true; log("враги (ближний герой): ошибка %s", tostring(ePN)) end
   SPT("ct: paCacheTick"); local okPA, ePA = pcall(paCacheTick); if not okPA and not PACACHE.err then PACACHE.err = true; log("враги (кого помнят игроком): ошибка %s", tostring(ePA)) end
   SPT("ct: targetWatchTick"); pcall(targetWatchTick)
+  SPT("ct: enemyTargetSync"); pcall(enemyTargetSync)
   SPT("ct: nearSixWatchTick"); pcall(nearSixWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   if S.frames % 60 == 33 then SPT("ct: traceInit"); pcall(traceInit) end
@@ -16808,6 +16809,32 @@ function shotHooksInit()
       end
     end
   end
+end
+-- v0.9.307: «КТО ИГРОК» ДЛЯ ВРАГА — ЕГО ЦЕЛЬ. Пользователь: Доктор хватает Моно, а тот стоит; Шестую хватает легко. Мост dg2:
+-- GrabActorComponent.mTarget (+0x158; ставит BP через AddListenToAttachPoint(уровень, цель)) = Шестая, а гнался Доктор за
+-- Моно. Цель хвата BP_Doctor берёт из GetHeliosPlayerPawn, а библиотека отвечала «ближний к врагу в миг вопроса».
+-- Правило: для врага «игрок» — герой, на которого нацелен его анализатор целей (решение игры); нет такой цели — как раньше.
+-- Библиотеке передаём пары «пешка врага — её TargetAnalyzer»; цель она читает сама в момент вопроса
+ENTG = ENTG or { sig = nil }
+function enemyTargetSync()
+  if S.frames % 30 ~= 21 or not WHO.fn then return end
+  local list, parts = {}, {}
+  for _, ta in ipairs(FindAllOf("TargetAnalyzer") or {}) do
+    pcall(function()
+      if not valid(ta) then return end
+      local en = ta.mPawnSelf
+      if not valid(en) then return end
+      local t = en:GetPawnType(); if type(t) ~= "number" or t < 3 or t >= 70 then return end
+      local pa, aa = addrOf(en), addrOf(ta)
+      if pa and aa then list[#list + 1] = string.format("et=%x,%x", pa, aa); parts[#parts + 1] = cname(en) end
+    end)
+  end
+  local sig = table.concat(list, ";")
+  if sig == ENTG.sig then return end
+  ENTG.sig = sig
+  local req = { "etclear" }; for _, l in ipairs(list) do req[#req + 1] = l end
+  pcall(whoCall, req)
+  log("враги: «кто игрок» — цель самого врага (%d: %s)", #list, #parts > 0 and table.concat(parts, ", ") or "-")
 end
 -- v8.62: СМЕНЫ ЦЕЛИ ВРАГА (только чтение). Журнал v8.61 20:07: охотник выбрал Шестую (03.0), через 7 с убил Моно — кто был
 -- целью в миг выстрела, не видно. Раз в 0.5 с: цель анализатора целей (+0x98 → запись, объект +0x80) у каждого врага;

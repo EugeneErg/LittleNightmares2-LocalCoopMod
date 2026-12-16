@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.315"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.317"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -23532,7 +23532,52 @@ function hvwApply(pc, names, tag)
     end
     if n > 0 then HVW.appendOk = arr:GetArrayNum() == n end
   end)
-  log("экраны: у %s спрятано %s (%d предметов)", tag, sig ~= "" and sig or "ничего", n)
+  -- v0.9.317: стены-«кисти» (BSP, ModelComponent) части уровня — у них нет детали-владельца, HiddenActors их не прячет.
+  -- Замер hv3 (19:40, Pale City, квартира): луч от камеры Моно к Моно упёрся в ModelComponent_2 LVL_4_117 — все 64 детали
+  -- части уже были спрятаны на его экране, а стена — нет. Прячем их на экране героя через HiddenPrimitiveComponents
+  local m = hvwApplyModels(pc, names)
+  log("экраны: у %s спрятано %s (%d предметов, стен-кистей %d)", tag, sig ~= "" and sig or "ничего", n, m)
+end
+-- BSP-стены (ModelComponent) части уровня: их внешний объект — сама часть (ULevel)
+function hvwLevelModels(name)
+  local c = HVW.lvc[name]
+  if not (c and c.la) then return {} end
+  if not c.mrefs then
+    local list = {}
+    for _, m in ipairs(FindAllOf("ModelComponent") or {}) do
+      pcall(function() if m:IsValid() and m:GetOuter():GetAddress() == c.la then list[#list + 1] = m end end)
+    end
+    c.mrefs = refsMake(list)
+    log("экраны: в части уровня %s — %d стен-кистей (BSP)", name, #list)
+  end
+  local alive = refsAlive(c.mrefs)
+  local out = {}
+  for _, r in ipairs(c.mrefs) do if alive[r] then out[#out + 1] = r.o end end
+  return out
+end
+-- Запись в массив слабых ссылок: только настоящий UObject из FindAllOf. Замер hv4: элемент, взятый из ModelComponents
+-- уровня, UE4SS не принял («Value must be UObject»), а массив при этом вырос на неинициализированные ячейки — следующая
+-- команда уронила игру (фатал 19:41:14, UE4SS.dll+0x2AD107). Поэтому любой отказ — сразу Empty и больше не пытаемся
+function hvwApplyModels(pc, names)
+  if HVW.modelsBroken then return 0 end
+  local n, bad = 0, nil
+  pcall(function()
+    local arr = pc.HiddenPrimitiveComponents
+    arr:Empty()
+    for _, nm in ipairs(names) do
+      for _, m in ipairs(hvwLevelModels(nm)) do
+        local ok, e = pcall(function() arr[n + 1] = m end)
+        if ok and arr:GetArrayNum() == n + 1 then n = n + 1 else bad = tostring(e); break end
+      end
+      if bad then break end
+    end
+    if bad then arr:Empty() end
+  end)
+  if bad then
+    HVW.modelsBroken = true; n = 0
+    log("экраны: стены-кисти на экран героя записать не удалось (%s) — больше не пытаюсь", bad:sub(1, 120))
+  end
+  return n
 end
 -- v5.69: какие части уровня нужны Шестой там, где она стоит (по зонам подгрузки, по месту — зоны её не замечают)
 HVW.need = HVW.need or { at = -9999, set = {}, vols = nil, volsAt = -9999 }
@@ -23691,7 +23736,7 @@ pcall(function()
   end)
 end)
 function hvwOff()
-  for _, pc in ipairs({ S.pc1, S.pc2, SPL and SPL.pc }) do pcall(function() if valid(pc) then pc.HiddenActors:Empty() end end) end
+  for _, pc in ipairs({ S.pc1, S.pc2, SPL and SPL.pc }) do pcall(function() if valid(pc) then pc.HiddenActors:Empty(); pc.HiddenPrimitiveComponents:Empty() end end) end
   HVW.sig = {}; HVW.active = false
   -- v0.9.273: стены, спрятанные «на экране героя» сценарием, — вернуть игре как спрятанные, если герой ещё там: не знаем — оставляем видимыми
   -- детали, видимость которых вёл мод: вернуть миру «как велел последний» нельзя знать — оставляем, как есть в мире
@@ -30176,7 +30221,13 @@ function pinTick(force)
         local scene = (CASTWALK ~= nil and CASTWALK.arrived == true) or (CASTLOCK ~= nil and CASTLOCK.native ~= nil)   -- v0.9.192: «на месте» — у этой постановки (журнал 02:56:15: после возврата к точке старый CASTARRIVED + новая постановка в сборе — шкаф упал, Шестая в 25 м)   -- v0.9.189: только в идущей постановке (журнал 02:42:47: после перезапуска с точки старый CASTARRIVED отдал шкаф Моно, Шестая в 25 м)
         local waitScene = (not scene) and castSceneLevel(o)
         if waitScene then far = 16 end
-        if not scene and not waitScene then pcall(function()
+        -- v0.9.316: ТЕЛЕВИЗОРЫ — ВСЕГДА МОНО. Пользователь: «у Моно камера заморожена стеной». Журнал 19:30:26: BP_TVEvents_2
+        -- (BP_TVEvents_Hallway) спросил «кто игрок» → «никто» (флаг 16, сцена ждёт Шестую) — вид Моно остался на кинокамере
+        -- LVL_4_110_TransmissionHallway_Event03.CineCameraActor_1 (мост cv1). Передача через телевизор — умение Моно, событие
+        -- телевизора касается его: «игрок» для него — Моно, без ожиданий и «дальнего героя»
+        local tv = false; pcall(function() tv = cname(o):find("TVEvents", 1, true) ~= nil end)
+        if tv then far = 4 end
+        if not scene and not waitScene and not tv then pcall(function()
           local l = o:K2_GetActorLocation(); local m, x = S.mono:K2_GetActorLocation(), S.six:K2_GetActorLocation()
           local dm = math.sqrt((m.X - l.X)^2 + (m.Y - l.Y)^2 + (m.Z - l.Z)^2); local dx = math.sqrt((x.X - l.X)^2 + (x.Y - l.Y)^2 + (x.Z - l.Z)^2)
           if dx > dm + 50 then far = 1 end

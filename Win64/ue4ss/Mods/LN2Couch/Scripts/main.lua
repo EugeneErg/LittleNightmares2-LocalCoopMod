@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.311"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.312"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4095,6 +4095,7 @@ function curtainTick()
   SPT("ct: targetWatchTick"); pcall(targetWatchTick)
   SPT("ct: enemyTargetSync"); pcall(enemyTargetSync)
   SPT("ct: exitHoldTick"); pcall(exitHoldTick)
+  SPT("ct: spArrivalTick"); pcall(spArrivalTick)
   SPT("ct: nearSixWatchTick"); pcall(nearSixWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   if S.frames % 60 == 33 then SPT("ct: traceInit"); pcall(traceInit) end
@@ -18816,6 +18817,60 @@ function orlSpRemember(r, sp)
 end
 function orlOAlive(r) return orlAliveObj(r.oa, r.oi) end
 -- живая точка или nil. Выгружена — ищем заново: поле приказа (если O жив), затем по пути (уровень загрузили снова)
+-- v0.9.312: СОБЫТИЕ «ПРИШЛА К ТОЧКЕ» ДЛЯ ШЕСТОЙ-ИГРОКА. Лифт LVL_4_170: рычаг в лифте (PP_WallSwitch_InElevator, ReachEnd)
+-- везёт, только если bSixArriveInElevator; флаг ставит сценарий по событию точки SmartPointActor2_ElevatorWaitingPoint
+-- с прогрессом Arrival (ESmartPointProgress: 1 Start, 2 Arrival, 3 ActionStarted, 4 ActionFinished, 5 Succeeded, 6 Aborted;
+-- байт-код 24044–24145). Эстафета засчитывала приказ «к точке» (свободная точка) без события — рычаг остался нажат, лифт
+-- стоит (журнал 17:05). Мост el1: вызов привязанного события сценария с {mProgress = 2} → флаг true. Правило: засчитанный
+-- приказ свободной точки ждёт, пока Шестая-игрок реально придёт к точке (ORL_ARRIVE); тогда — событие Arrival всем, кто на
+-- точку подписан (по соглашению имён блюпринтов: BndEvt__<актёр точки>_…SmartPointProgressDelegate… у сценария уровня,
+-- BndEvt__<компонент точки>_… у её владельца). Start/Action* не шлём: их ИИ шлёт по своему ходу, а Шестую ведёт игрок
+SPARR = SPARR or { list = {} }
+function spArrivalListeners(sp)
+  local out = {}
+  local act = nil; pcall(function() act = sp:GetOwner() end)
+  if not valid(act) then return out end
+  local cn, an = sp:GetFName():ToString(), act:GetFName():ToString()
+  local lvp = act:GetFullName():match("^%S+%s+(.-:PersistentLevel)%.") or ""
+  local function scan(obj, prefix)
+    pcall(function() obj:GetClass():ForEachFunction(function(fn)
+      local n = fn:GetFName():ToString()
+      if n:sub(1, #prefix) == prefix and n:find("SmartPointProgressDelegate", 1, true) then out[#out + 1] = { obj = obj, fn = n } end
+    end) end)
+  end
+  scan(act, "BndEvt__" .. cn .. "_")
+  for _, l in ipairs(FindAllOf("LevelScriptActor") or {}) do
+    pcall(function() if valid(l) and lvp ~= "" and l:GetFullName():find(lvp, 1, true) then scan(l, "BndEvt__" .. an .. "_") end end)
+  end
+  return out
+end
+function spArrivalWatch(sp, nm)
+  if not valid(sp) then return end
+  local ls = spArrivalListeners(sp)
+  if #ls == 0 then return end
+  SPARR.list[addrOf(sp)] = { r = refOf(sp), sp = sp, nm = nm, ls = ls, at = S.frames }
+  log("точка %s: на её «пришла» подписано %d — пошлю, когда Шестая-игрок дойдёт (≤ %d см)", nm, #ls, ORL_ARRIVE)
+end
+function spArrivalTick()
+  if S.frames % 10 ~= 4 or not next(SPARR.list) then return end
+  local six = P2PAWN()
+  for k, w in pairs(SPARR.list) do
+    if not (w.r and refAlive(w.r)) then SPARR.list[k] = nil
+    elseif valid(six) and SIX_PLAYER and SIXP and SIXP.on then
+      local d = 1e9
+      pcall(function() local a, b = w.sp:K2_GetComponentLocation(), six:K2_GetActorLocation(); d = math.sqrt((a.X - b.X)^2 + (a.Y - b.Y)^2 + (a.Z - b.Z)^2) end)
+      if d <= ORL_ARRIVE then
+        SPARR.list[k] = nil
+        local done = {}
+        for _, l in ipairs(w.ls) do
+          local ok, e = pcall(function() l.obj[l.fn](l.obj, { mProgress = 2 }) end)
+          done[#done + 1] = cname(l.obj) .. (ok and "" or (" ошибка " .. tostring(e)))
+        end
+        log("точка %s: Шестая-игрок дошла (%.0f см) — событие «пришла» (Arrival): %s", w.nm, d, table.concat(done, ", "))
+      end
+    end
+  end
+end
 function orlLiveSp(r)
   if orlAliveObj(r.spa, r.spi) then return r.sp end
   if not r.spLostSaid then r.spLostSaid = true; log("эстафета приказа: %s — точка выгружена со своим уровнем, жду её возвращения (%s)", r.name, tostring(r.spPath)) end
@@ -20210,6 +20265,7 @@ function orlTick()
     if oLive then pcall(orlNative, string.format("status %X 4", r.oa)); if valid(r.holder) then pcall(function() r.holder.mOrder = r.o end) end end
     if S.frames - r.freeAt >= 30 then
       local k2 = r.key
+      pcall(spArrivalWatch, orlLiveSp(r), nm)   -- v0.9.312: придёт Шестая к точке — событие «пришла», как у ИИ
       orlEnd(r, "свободная точка: приказ засчитан (статус %s), Шестая у игрока 2", tostring(oLive and orlStatus(r.o) or "-"))
       if k2 then pcall(spFollowChain, k2, r.cat) end
     end

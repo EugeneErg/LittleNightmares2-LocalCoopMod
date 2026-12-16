@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.320"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.321"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1994,14 +1994,22 @@ function peekRun(reqs)
     if not fn then PK.failed = true; log("память камеры: библиотека не загрузилась — %s", tostring(err)); return nil end
     PK.fn = fn; log("память камеры: библиотека загружена")
   end
-  local f = io.open(DIR .. "native/peek_req.txt", "w"); if not f then return nil end
-  for _, r in ipairs(reqs) do f:write(string.format("%x %d\n", r[1], r[2])) end
-  f:close()
-  pcall(PK.fn)
-  local o = io.open(DIR .. "native/peek_out.txt", "r"); if not o then return nil end
+  -- v0.9.321: ln2_peek отвечает НЕ БОЛЕЕ ЧЕМ НА 64 строки за вызов (native: lines < 64). Пачки длиннее молча
+  -- обрезались: refsMake на 141 деталь LVL_4_117 вернул 64 ссылки — на экране Моно прятались 64 детали из 141 (стена
+  -- обоев видна; так же в любой части больше 64 деталей). Режем на пачки по 64, ответы склеиваем по порядку
   local out = {}
-  for l in o:lines() do out[#out + 1] = l end
-  o:close()
+  for s0 = 1, math.max(#reqs, 1), 64 do
+    local f = io.open(DIR .. "native/peek_req.txt", "w"); if not f then return nil end
+    for j = s0, math.min(s0 + 63, #reqs) do local r = reqs[j]; f:write(string.format("%x %d\n", r[1], r[2])) end
+    f:close()
+    pcall(PK.fn)
+    local o = io.open(DIR .. "native/peek_out.txt", "r"); if not o then return nil end
+    local got = 0
+    for l in o:lines() do out[#out + 1] = l; got = got + 1 end
+    o:close()
+    -- ответ короче пачки — заполняем ERR, чтобы номера ответов не сдвинулись
+    for _ = got + 1, math.min(64, #reqs - s0 + 1) do out[#out + 1] = "ERR" end
+  end
   return out
 end
 function PK_hx2bytes(h, i) return tonumber(h:sub(i * 2 + 1, i * 2 + 2), 16) or 0 end

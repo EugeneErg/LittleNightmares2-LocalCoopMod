@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.314"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.315"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2902,6 +2902,7 @@ function forgetLevelRefs(why)
   -- участник удалён. Состояния подсадок — объекты прежних героев: при пересоздании героев/смене мира забыть, не трогая места
   if PH then PH.h = {} end
   if BPIGN then BPIGN.six, BPIGN.sixRef, BPIGN.set = nil, nil, {} end   -- v0.9.314: плоскости прежнего мира
+  if BOTHZ then BOTHZ.st = {} end   -- v0.9.315: зоны «ждать обоих» прежнего мира
   VENTSIX = {}
   SCN_LH = {}
   -- v0.9.92: ФАТАЛ ПРИ ВЫХОДЕ В МЕНЮ (22:30:40, дамп UE4CC-…4F905C2D: exe+0x14BD490, чтение 0x100, вызов из Lua через ProcessEvent):
@@ -4103,6 +4104,7 @@ function curtainTick()
   SPT("ct: exitHoldTick"); pcall(exitHoldTick)
   SPT("ct: spArrivalTick"); pcall(spArrivalTick)
   SPT("ct: playerPlaneTick"); pcall(playerPlaneTick)
+  SPT("ct: bothZoneTick"); pcall(bothZoneTick)
   SPT("ct: nearSixWatchTick"); pcall(nearSixWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   if S.frames % 60 == 33 then SPT("ct: traceInit"); pcall(traceInit) end
@@ -19982,6 +19984,61 @@ function propWeaponTick()
     end
   end
 end
+-- v0.9.315: ЗОНА СОБЫТИЯ ЖДЁТ ОБОИХ ГЕРОЕВ. Коридор с обрушением (LVL_4_130_CollapsingHallway): Trigger_StartFall один раз
+-- (DoOnce) играет SEQ_080_FallingCeiling и даёт приказ Шестой (байт-код 14481 → 4667…). В игре её включает Моно, ИИ-Шестая
+-- рядом. Правило v0.9.295 (зону с приказом Шестой включает Шестая) запускало обрушение, когда Шестая-игрок забегала вперёд:
+-- журнал 19:06:00.7 Шестая в зоне, 19:06:01.3 Моно, 19:06:08 Моно погиб. Решение пользователя: «очевидно, нужно ждать
+-- двоих; пока тут». Пока зона ждёт — её фильтр пуст (никто не включает); каждый герой, побывавший в зоне, отмечен; оба
+-- отмечены — фильтр как в игре и вызов привязанного события сценария (BndEvt__<зона>_…PawnOverlapEvent) с Моно
+BOTHZ = BOTHZ or { rules = {
+  { path = "/Game/Levels/PaleCity/SubLevels/LVL_4_130_CollapsingHallway.LVL_4_130_CollapsingHallway:PersistentLevel.Trigger_StartFall" },
+}, st = {} }
+function bothZoneRule(v)
+  local fn = nil; pcall(function() fn = v:GetFullName() end)
+  if not fn then return nil end
+  for _, r in ipairs(BOTHZ.rules) do if fn:find(r.path, 1, true) then return r end end
+  return nil
+end
+function bothZoneTick()
+  if S.frames % 2 ~= 0 then return end
+  local on = SIX_PLAYER and S.coop and SIXP and SIXP.on
+  for _, r in ipairs(BOTHZ.rules) do
+    local z = nil; pcall(function() z = StaticFindObject(r.path) end)
+    if valid(z) then
+      local a = addrOf(z)
+      local st = BOTHZ.st[a]
+      if not st then st = { orig = z.mPawnFilter.mPawnFilter, m = false, s = false }; BOTHZ.st[a] = st end
+      if not on then
+        if not st.done and z.mPawnFilter.mPawnFilter ~= st.orig then pcall(function() z.mPawnFilter.mPawnFilter = st.orig end) end
+      elseif not st.done then
+        if z.mPawnFilter.mPawnFilter ~= 0 then pcall(function() z.mPawnFilter.mPawnFilter = 0 end); log("зона %s ждёт обоих героев (фильтр игры %s)", z:GetFName():ToString(), tostring(st.orig)) end
+        local six = P2PAWN()
+        pcall(function() if not st.m and valid(S.mono) and z:IsOverlappingActor(S.mono) then st.m = true; log("зона %s: Моно в ней (ждёт Шестую: %s)", z:GetFName():ToString(), tostring(not st.s)) end end)
+        pcall(function() if not st.s and valid(six) and z:IsOverlappingActor(six) then st.s = true; log("зона %s: Шестая в ней (ждёт Моно: %s)", z:GetFName():ToString(), tostring(not st.m)) end end)
+        if st.m and st.s then
+          st.done = true
+          pcall(function() z.mPawnFilter.mPawnFilter = st.orig end)
+          local lvp = z:GetFullName():match("^%S+%s+(.-:PersistentLevel)%.") or ""
+          local zn = z:GetFName():ToString()
+          local called = {}
+          for _, l in ipairs(FindAllOf("LevelScriptActor") or {}) do
+            pcall(function()
+              if not (valid(l) and lvp ~= "" and l:GetFullName():find(lvp, 1, true)) then return end
+              l:GetClass():ForEachFunction(function(fn)
+                local n = fn:GetFName():ToString()
+                if n:sub(1, #("BndEvt__" .. zn .. "_")) == "BndEvt__" .. zn .. "_" and n:find("PawnOverlapEvent", 1, true) then
+                  local ok, e = pcall(function() l[n](l, S.mono) end)
+                  called[#called + 1] = n:sub(1, 60) .. (ok and "" or (" ошибка " .. tostring(e)))
+                end
+              end)
+            end)
+          end
+          log("зона %s: оба героя побывали — событие сценария: %s", zn, #called > 0 and table.concat(called, ", ") or "обработчик не найден")
+        end
+      end
+    end
+  end
+end
 function pawnFilterTick()
   local on = SIX_PLAYER and S.coop
   if not on then
@@ -20002,6 +20059,7 @@ function pawnFilterTick()
         local f = nil; pcall(function() f = math.tointeger(v.mPawnFilter.mPawnFilter) end)
         local skip = false
         pcall(function() local nm = v:GetFName():ToString(); for _, pat in ipairs(PFE_SKIP) do if nm:find(pat) then skip = true end end end)
+        if bothZoneRule(v) then skip = true end   -- v0.9.315: зона «ждать обоих» — фильтром правит bothZoneTick
         local cast = false; pcall(function() cast = pfeCast(v) end)
         -- v0.9.293: ЗОНУ СЦЕНЫ ВКЛЮЧАЕТ И ШЕСТАЯ, ЕСЛИ МОНО С НЕЙ В ОДНОЙ КОМНАТЕ. Пользователь (морг): «сейчас, когда Моно в
         -- определённом месте, Шестая бежит куда надо; логично — когда она в определённом месте, она бежит куда надо». Зоны

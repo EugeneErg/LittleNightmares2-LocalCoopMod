@@ -2701,6 +2701,16 @@ __declspec(dllexport) int ln2_campose(void *L)
         if (!peek_rvOK(self, 0x430)) { fprintf(out, "ERR камера не читается\n"); continue; }
         void **vt = *(void ***)self;
         if (!campose_inExe(vt) || !peek_rvOK(vt + 0x640 / 8, 8) || !campose_inExe(vt[0x640 / 8])) { fprintf(out, "ERR не камера игры\n"); continue; }
+        /* другая сборка: слот 0x640 мог сдвинуться — вызываем, только если там та самая функция (её начало, как в
+         * Steam Enhanced 90 082 816 байт; ?? — смещение вызова, оно у сборок разное). Иначе Lua берёт свой расчёт */
+        {
+            static const short SIG[] = { 0x40,0x55,0x56,0x41,0x54,0x41,0x55,0x41,0x56,0x48,0x8d,0xac,0x24,0x90,0xe8,0xff,0xff,
+                                         0xb8,0x70,0x18,0x00,0x00,0xe8,-1,-1,-1,-1,0x48,0x2b,0xe0 };
+            const unsigned char *fn = (const unsigned char *)vt[0x640 / 8];
+            int okSig = peek_rvOK(fn, sizeof SIG / sizeof SIG[0]);
+            for (size_t i = 0; okSig && i < sizeof SIG / sizeof SIG[0]; i++) if (SIG[i] >= 0 && fn[i] != (unsigned char)SIG[i]) okSig = 0;
+            if (!okSig) { fprintf(out, "ERR в слоте 0x640 не та функция (другая сборка игры)\n"); continue; }
+        }
         float focus[3] = { x, y, z }, b1[3], b2[3];
         ((CamPoseFn2)vt[0x640 / 8])(self, campose_view, focus, b1, b2);
         const float *v = (const float *)campose_view;   /* FMinimalViewInfo: Location, Rotation (Pitch, Yaw, Roll), FOV */

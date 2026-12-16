@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.323"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.324"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -2900,7 +2900,7 @@ function forgetLevelRefs(why)
   -- v0.9.24: СПИСКИ ОБЪЕКТОВ УРОВНЯ, собранные FindAllOf и хранимые 30–900 тактов, — тоже забыть. Фатал 23:38:59
   -- (UE4SS.dll+0x223AAD, steps.txt: последний шаг «ct2: streamKeepTick»): hvwCloneNeeds брал зоны подгрузки из HVW.need.vols,
   -- собранных ещё в прежнем мире (держатся 600 тактов), и звал у удалённой зоны GetActorBounds (вывод — структура FVector)
-  if HVW then HVW.vols, HVW.volsAt, HVW.lvc = nil, -9999, {}; HVW.need = { at = -9999, set = {}, vols = nil, volsAt = -9999 } end
+  if HVW then HVW.vols, HVW.volsAt, HVW.lvc = nil, -9999, {}; HVW.need = { at = -9999, set = {}, vols = nil, volsAt = -9999 }; HVW.offHid = {} end
   -- v0.9.225: фатал 19:16:59 (UE4SS.dll+0x2ad107, загрузка мира): разбор врагов (EVAN) и кукла трубы (VENTSIX) держали ссылки
   -- прежнего мира, valid() у удалённого объекта читает его память. Забыть
   if EVAN then EVAN.list, EVAN.mg = {}, {} end
@@ -23835,10 +23835,65 @@ function hvwOff()
   -- v0.9.273: стены, спрятанные «на экране героя» сценарием, — вернуть игре как спрятанные, если герой ещё там: не знаем — оставляем видимыми
   -- детали, видимость которых вёл мод: вернуть миру «как велел последний» нельзя знать — оставляем, как есть в мире
   VISH = { act = {}, ver = 0 }
-  log("экраны: кооператив выключен — зоны, прячущие части уровня, снова как в игре")
+  -- v0.9.324: ОТДАТЬ ИГРЕ ЕЁ «СПРЯТАТЬ». Журнал 21:02:11–21:02:21 (Шестую украли, Моно один): мод снял «спрятать для всех»
+  -- у BP_SublevelHidingVolume_AptFront (UnhideSublevels), а кооператив выключился, пока Моно стоит в зоне — игра просит
+  -- спрятать только при входе, стена детской (LVL_4_117) осталась у Моно перед камерой. Мост hz2–hz13: запрос зоны заново
+  -- (HideSubevels) часть не прячет — машина частей игры не повторяет «спрятать», если часть уже раз была «видимой» по
+  -- воле мода; SetShouldBeVisible(false) — спрятал, Моно стало видно. Поэтому: (1) список «не прятать для Шестой» в
+  -- ln2_stream очистить (его такт без кооператива не идёт — стоял с кадра 785 до 5130); (2) для зон-пряток, где стоит
+  -- Моно, — запрос зоны заново и сами части спрятать, как игра при входе; что спрятали — запомнить (HVW.offHid)
+  pcall(function() if STRN and STRN.sig and STRN.sig ~= "" then streamKeepNative({}) end end)
+  HVW.offHid = HVW.offHid or {}
+  local hid = {}
+  pcall(function()
+    local gs = UEHelpers.GetGameplayStatics()
+    for _, v in ipairs(FindAllOf("BP_SublevelHidingVolume_C") or {}) do
+      pcall(function()
+        if not valid(v) or v.BeginOverlapAction ~= 1 or v.mEnabled == false then return end
+        if not (valid(S.mono) and v:IsOverlappingActor(S.mono)) then return end
+        if v.HidingRequestHandles:GetArrayNum() == 0 then pcall(function() v:HideSubevels() end) end
+        local arr = v.SublevelsToHide
+        for i = 1, arr:GetArrayNum() do
+          local nm = nil; pcall(function() nm = arr[i].mLevelName:ToString() end)
+          if nm and nm ~= "None" then
+            local lv = nil; pcall(function() lv = gs:GetStreamingLevel(S.pc1, FName(nm)) end)
+            if lv and valid(lv) and lv.bShouldBeVisible ~= false then
+              pcall(function() lv:SetShouldBeVisible(false) end)
+              HVW.offHid[nm] = true; hid[#hid + 1] = nm
+            end
+          end
+        end
+      end)
+    end
+  end)
+  log("экраны: кооператив выключен — зоны, прячущие части уровня, снова как в игре%s",
+    #hid > 0 and ("; Моно в зоне-прятке — части спрятаны, как при входе: " .. table.concat(hid, ",")) or "")
+end
+-- v0.9.324: без кооператива — спрятанное в hvwOff вернуть видимым, когда Моно вышел из всех зон, которые эту часть прячут
+-- (игра при выходе снимает свой запрос, но её машина частей «спрятать» не делала — и «показать» не сделает)
+function hvwOffTick()
+  if not (HVW.offHid and next(HVW.offHid)) or S.frames % 15 ~= 0 then return end
+  local still = {}
+  pcall(function()
+    for _, v in ipairs(FindAllOf("BP_SublevelHidingVolume_C") or {}) do
+      pcall(function()
+        if not valid(v) or v.BeginOverlapAction ~= 1 or v.mEnabled == false then return end
+        if not (valid(S.mono) and v:IsOverlappingActor(S.mono)) then return end
+        local arr = v.SublevelsToHide
+        for i = 1, arr:GetArrayNum() do pcall(function() still[arr[i].mLevelName:ToString()] = true end) end
+      end)
+    end
+  end)
+  for nm in pairs(HVW.offHid) do
+    if not still[nm] then
+      HVW.offHid[nm] = nil
+      pcall(function() local lv = UEHelpers.GetGameplayStatics():GetStreamingLevel(S.pc1, FName(nm)); if valid(lv) then lv:SetShouldBeVisible(true) end end)
+      log("экраны: Моно вышел из зон-пряток — часть %s снова видима, как в игре", nm)
+    end
+  end
 end
 function hvwTick()
-  if not posCoopOn() then if HVW.active then pcall(hvwOff) end; return end
+  if not posCoopOn() then if HVW.active then pcall(hvwOff) end; pcall(hvwOffTick); return end
   if S.frames % 2 ~= 0 then return end
   HVW.active = true
   if not HVW.vols or S.frames - HVW.volsAt > 300 then
@@ -23884,6 +23939,16 @@ function hvwTick()
       if canAny then for _, nm in ipairs(e.names) do if hvwLevelActors(nm, true) == 0 then canAny = false end end end
       if reqs > 0 and canAny then
         pcall(function() v:UnhideSublevels() end)
+        -- v0.9.324: части, спрятанные при выключении кооператива (hvwOff), — снова видимы: дальше прячем по экранам
+        if HVW.offHid then
+          for _, nm in ipairs(e.names) do
+            if HVW.offHid[nm] then
+              HVW.offHid[nm] = nil
+              pcall(function() local lv = UEHelpers.GetGameplayStatics():GetStreamingLevel(S.pc1, FName(nm)); if valid(lv) then lv:SetShouldBeVisible(true) end end)
+              log("экраны: %s — кооператив снова включён, часть видима (прячу по экранам)", nm)
+            end
+          end
+        end
         HVW.rel = (HVW.rel or 0) + 1
         if HVW.rel <= 20 or HVW.rel % 100 == 0 then log("экраны: %s спрятала для всех — снял (%s)", e.nm, inM and "прячу только на экране Моно" or "Моно не в ней") end
       end

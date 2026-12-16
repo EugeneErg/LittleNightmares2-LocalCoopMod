@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.328"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.330"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -23953,30 +23953,55 @@ end
 -- между тактами — для отстающей — камера дребезжала. Своё движение наблюдателя выключено (не сдвигает его с места крепления)
 P2SPEC = P2SPEC or { said = nil }
 function p2SpectatorTick()
-  if S.frames % 5 ~= 0 then return end
-  local pcs = {}
-  if valid(S.pc2) then pcs[#pcs + 1] = S.pc2 end
-  if SPL and valid(SPL.pc) and SPL.pc ~= S.pc2 then pcs[#pcs + 1] = SPL.pc end
+  if S.frames % 15 ~= 7 then return end
+  -- v0.9.329: контроллеры игроков движка, кроме игрока 1 (без кооператива S.pc2/SPL.pc пусты — v0.9.328 никого не нашла:
+  -- в журнале 00:53 строки о наблюдателе нет)
+  local pcs, pc1 = {}, nil
+  pcall(function()
+    for _, c in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
+      if valid(c) then
+        local lp = nil; pcall(function() lp = c.Player end)
+        local id = -1; if valid(lp) then pcall(function() id = lp.ControllerId end) end
+        if id ~= 0 then pcs[#pcs + 1] = c else pc1 = c end
+      end
+    end
+  end)
   local mono = hvwMono(); if not valid(mono) then return end
+  -- v0.9.330: наблюдатель — НЕ пешка контроллера (Pawn пуст, мост tcam4), а его SpectatorPawn / цель вида. Прицеп + высота
+  -- так, чтобы фокус игрока 2 совпал с фокусом игрока 1 (мост tcam5–7: после прицепа фокус 2 был на 31 см выше — у
+  -- наблюдателя свой сдвиг фокуса; поправка по разнице — фокусы равны, дребезг ушёл, пока правка стояла)
   for _, pc in ipairs(pcs) do
-    local pw = nil; pcall(function() pw = pc.Pawn end)
-    if valid(pw) and addrOf(pw) ~= addrOf(mono) and (cname(pw) or ""):find("Spectator") then
+    local pw = nil
+    pcall(function() pw = pc.SpectatorPawn end)
+    if not valid(pw) then pcall(function() local v = pc:GetViewTarget(); if valid(v) and (cname(v) or ""):find("Spectator") then pw = v end end) end
+    local hasHero = false; pcall(function() hasHero = valid(pc.Pawn) end)
+    if valid(pw) and not hasHero and addrOf(pw) ~= addrOf(mono) then
       local par = nil; pcall(function() par = pw:GetAttachParentActor() end)
-      if not (valid(par) and addrOf(par) == addrOf(mono)) then
-        local ok, e = pcall(function()
-          local ml = mono:K2_GetActorLocation()
-          local f = nil; pcall(function() if valid(S.pc1) then f = S.pc1:GetFocalLocation() end end)
-          local dz = f and (f.Z - ml.Z) or 0
+      local attached = valid(par) and addrOf(par) == addrOf(mono)
+      local ok, e = true, nil
+      if not attached then
+        ok, e = pcall(function()
           pw:SetActorEnableCollision(false)
           pcall(function() local mc = pw:GetMovementComponent(); if mc then mc:SetComponentTickEnabled(false) end end)
           pw:K2_AttachToActor(mono, FName("None"), 2, 2, 2, false)
-          pw:K2_SetActorRelativeLocation({ X = 0, Y = 0, Z = dz }, false, {}, true)
         end)
-        local key = tostring(addrOf(pw)) .. (ok and "ok" or "err")
+      end
+      -- фокусы игроков 1 и 2 — в одну точку (по высоте; X/Y совпадают у прицепленного)
+      local dz = nil
+      pcall(function()
+        local f1, f2 = pc1:GetFocalLocation(), pc:GetFocalLocation()
+        if math.abs(f1.Z - f2.Z) > 0.5 then
+          local sl, ml = pw:K2_GetActorLocation(), mono:K2_GetActorLocation()
+          dz = (sl.Z - ml.Z) + (f1.Z - f2.Z)
+          pw:K2_SetActorRelativeLocation({ X = 0, Y = 0, Z = dz }, false, {}, true)
+        end
+      end)
+      local key = tostring(addrOf(pw)) .. (ok and "ok" or "err")
+      if not attached or P2SPEC.said ~= key then
         if P2SPEC.said ~= key then
           P2SPEC.said = key
-          log("второй игрок без героя: его наблюдатель %s прицеплен к Моно в точку фокуса камеры игрока 1 — %s (иначе он тянет камеры комнат к себе)",
-            pw:GetFName():ToString(), ok and "ok" or tostring(e))
+          log("второй игрок без героя: его наблюдатель %s прицеплен к Моно, фокус камеры — как у игрока 1 (сдвиг по высоте %s) — %s (иначе он тянет камеры комнат к себе)",
+            pw:GetFName():ToString(), dz and string.format("%.1f", dz) or "-", ok and "ok" or tostring(e))
         end
       end
     end

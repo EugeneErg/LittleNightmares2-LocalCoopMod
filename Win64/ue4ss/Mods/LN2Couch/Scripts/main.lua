@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.325"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.326"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3139,8 +3139,39 @@ function curtainSet(v)
   if not CURTAIN_BLACK then return end
   for _, cm in ipairs(curtainCams()) do pcall(function() cm:SetManualCameraFade(v, { R = 0, G = 0, B = 0, A = 1 }, false) end) end
 end
+-- v0.9.326: МОЖЕТ ЛИ ЗДЕСЬ БЫТЬ КООПЕРАТИВ. Занавес ждал кооператива и там, где Шестой-напарницы нет вовсе: конец игры
+-- (PLVL_Transmission — ни BP_SixPawn_C, ни BP_PlaypalSixSpawner_C, только BP_MonsterSixSpawner_C, мост end1 23:36) и Бледный
+-- город после «Шестую украли» (22:02:19) — после каждой смерти экран чёрный 20 с («не дождался: кооператив»). Кооператив
+-- возможен, если в мире есть Шестая под ИИ напарницы или игроком, либо спаунер напарницы — и кооператив в этом мире не
+-- кончился из-за того, что Шестую забрал сюжет (CURT.noCoopWorld)
+function curtainWorldKey() local k = nil; pcall(function() local w = UEHelpers.GetWorld(); k = tostring(w:GetAddress()) .. w:GetFullName() end); return k end
+function curtainCoopPossible()
+  local yes = false
+  pcall(function()
+    for _, a in ipairs(FindAllOf("BP_SixPawn_C") or {}) do
+      if valid(a) then
+        local c = nil; pcall(function() c = a.Controller end)
+        local cn = valid(c) and cname(c) or ""
+        if cn == "BP_PlaypalAIController_C" or cn:find("PlayerController") then yes = true end
+      end
+    end
+  end)
+  if yes then return true, "Шестая-напарница есть" end
+  if CURT.noCoopWorld and CURT.noCoopWorld == curtainWorldKey() then return false, "Шестую в этом мире забрал сюжет" end
+  local sp = false
+  pcall(function() for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do if valid(a) then sp = true end end end)
+  if sp then return true, "есть спаунер напарницы" end
+  return false, "Шестой-напарницы в мире нет"
+end
 function curtainReady()
-  if not (S.coop and AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono)) then return false, "кооператив" end
+  if not (S.coop and AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono)) then
+    local can, why = curtainCoopPossible()
+    if not can then
+      if CURT.noWhySaid ~= why then CURT.noWhySaid = why; log("занавес: кооператива здесь не будет (%s) — не жду его", why) end
+      return true
+    end
+    return false, "кооператив"
+  end
   if EP and EP.hidPawn then return false, "клон не показан" end
   if SKEEP and SKEEP.frozen then return false, "Шестая ждёт пол" end
   local need = {}; pcall(function() need = hvwCloneNeeds() end)
@@ -31864,6 +31895,8 @@ local function Tick()
     if not monoGone then S.monoGoneSaid = nil end
     SPTW("т31207")
     if deathTD or (S.wnBad or 0) >= 15 or not valid(hero) or monoGone or (MODE ~= "drive" and not valid(S.pc2)) then
+      -- v0.9.326: Шестую забрал сюжет (не смерть, Моно на месте, мир тот же) — в этом мире кооператива больше нет
+      if not deathTD and not monoGone and not valid(hero) and (S.wnBad or 0) < 15 then CURT.noCoopWorld = curtainWorldKey() end
       S.wnBad = 0
       if S.swap then pcall(swapTest) end
       if S.pcTest then pcall(playerCtrlTest, false) end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.310"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.311"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -16239,6 +16239,31 @@ end
 -- 8180 = 0x1FF4: игнорирует Six(2) и всех, кроме Boy(1). С клоном (класс Моно, Boy) это не мешало; Шестая-игрок —
 -- тип Six. Пока Шестая у игрока 2: у врагов, которые видят Boy и не видят Six, бит Six снимается (равноправие);
 -- отдали ИИ — прежняя маска
+-- v0.9.311: ВРАГ ПО СЦЕНАРИЮ — ЕГО ВОСПРИЯТИЕ И ЦЕЛИ НЕ ТРОГАЕМ. Печь (журнал 16:38:37–49): Доктор сценария (BP_DoctorSpawner5)
+-- идёт в печь по точке SP_DocEnterIncinerator приказом сценария; игра нарочно не даёт ему видеть Шестую (маска 8188). Мод
+-- снял запрет (8184), сбросил запись восприятия, добавил Шестую в кандидаты — Доктор переключился на неё, точка сорвалась
+-- (прогресс 4) — сценарий убрал Доктора (DespawnAI, байт-код 17181–17311): «Док пропал», ловушка не сработала, выход Моно
+-- не открылся. Правило: пока у врага в мозгу идёт ProcessScriptedOrdersPattern с приказом (приказ сценария), его
+-- восприятие и цели как в игре; приказ кончился — снова равноправие героев
+ENSCR = ENSCR or { at = -999, set = {} }
+function enemyScripted(en)
+  if not valid(en) then return false end
+  if S.frames - ENSCR.at >= 6 then
+    ENSCR.at = S.frames; ENSCR.set = {}
+    local rs = runningStatus()
+    for _, p in ipairs(FindAllOf("ProcessScriptedOrdersPattern") or {}) do
+      pcall(function()
+        if not valid(p) then return end
+        local st = p:GetStatus()
+        local o = p.mOrderBeingProcessed
+        if st == rs and valid(o) then local pw = p.mPawnSelf; if valid(pw) then ENSCR.set[addrOf(pw)] = cname(o) end end
+      end)
+    end
+  end
+  local o = ENSCR.set[addrOf(en)]
+  if o and ENSCR.said ~= addrOf(en) then ENSCR.said = addrOf(en); log("враги: %s выполняет приказ сценария (%s) — восприятие и цели как в игре", cname(en), o) end
+  return o ~= nil
+end
 ENSEE = ENSEE or { orig = {} }
 function enemySeeSixTick()
   -- v8.42: раз в 6 тактов (было 60): враг, появившийся при Шестой на виду, успевал опознать её ДО снятия запретов —
@@ -16251,7 +16276,8 @@ function enemySeeSixTick()
       local k = addrOf(a)
       local m = a.mIgnoredPawnTypes
       if type(m) ~= "number" then return end
-      if want then
+      local scr = false; pcall(function() scr = want and enemyScripted(a.mPawnSelf) end)
+      if want and not scr then
         if not ENSEE.orig[k] and (m & 4) ~= 0 and (m & 2) == 0 then
           ENSEE.orig[k] = m
           a.mIgnoredPawnTypes = m & ~4
@@ -16368,6 +16394,7 @@ function enemyRetargetTick()
     pcall(function()
       if not valid(ta) or ENRT.back[addrOf(ta)] then return end
       local en = ta.mPawnSelf; if not valid(en) then return end
+      if enemyScripted(en) then return end   -- v0.9.311: приказ сценария — цель выбирает игра
       local el = en:K2_GetActorLocation()
       local dm = math.sqrt((el.X - ml.X)^2 + (el.Y - ml.Y)^2 + (el.Z - ml.Z)^2)
       local ds = math.sqrt((el.X - cl.X)^2 + (el.Y - cl.Y)^2 + (el.Z - cl.Z)^2)
@@ -16485,7 +16512,7 @@ function nearSixWatchTick()
   for _, ta in ipairs(FindAllOf("TargetAnalyzer") or {}) do
     if valid(ta) then
       local en = nil; pcall(function() en = ta.mPawnSelf end)
-      if valid(en) and addrOf(en) ~= addrOf(six) and addrOf(en) ~= addrOf(mono) and cname(en) ~= "BP_PlayerPawn_C" then
+      if valid(en) and addrOf(en) ~= addrOf(six) and addrOf(en) ~= addrOf(mono) and cname(en) ~= "BP_PlayerPawn_C" and not enemyScripted(en) then   -- v0.9.311
         local rt = refOf(ta)
         if rt and refAlive(rt) then
           local le = en:K2_GetActorLocation()

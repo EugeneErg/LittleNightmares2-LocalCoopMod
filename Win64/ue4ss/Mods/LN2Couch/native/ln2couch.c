@@ -2593,6 +2593,18 @@ static void __fastcall camd_hook(void *self, void *out, void *focus, void *a4, v
         void *comp = 0;
         if (camd_rd((char *)self + 0x3B8, 8)) comp = *(void **)((char *)self + 0x3B8);
         if (comp) camd_floats(camd_log, "comp_q_t_s", (char *)comp + 0x1C0, 12);
+        /* базовый вид камеры, как его берёт расчёт позы (exe+0xA2DA00): GetCameraView компонента (vtable +0x550) */
+        if (comp && camd_rd(comp, 8)) {
+            typedef void (__fastcall *GetViewFn)(void *c, float dt, void *view);
+            void **cvt = *(void ***)comp;
+            if (camd_rd(cvt + 0x550 / 8, 8)) {
+                /* FMinimalViewInfo с настройками постобработки — ~0x5A0 байт; буфер с запасом, обнулён (пустые TArray) */
+                static __attribute__((aligned(16))) float view[4096];
+                memset(view, 0, sizeof view);
+                ((GetViewFn)cvt[0x550 / 8])(comp, 0.0f, view);
+                camd_floats(camd_log, "compView", view, 8);
+            }
+        }
         camd_floats(camd_log, "st340", (char *)self + 0x340, 4);
         camd_floats(camd_log, "st350", (char *)self + 0x350, 4);
         camd_floats(camd_log, "st360", (char *)self + 0x360, 3);

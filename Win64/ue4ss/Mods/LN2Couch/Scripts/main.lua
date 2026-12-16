@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.326"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.327"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -23941,6 +23941,34 @@ function hvwOffTick()
     end
   end
 end
+-- v0.9.327: НАБЛЮДАТЕЛЬ ВТОРОГО ИГРОКА БЕЗ ГЕРОЯ СМОТРИТ ТУДА ЖЕ, КУДА МОНО. Второй игрок «только зритель» получает от
+-- игры SpectatorPawn на точке старта уровня. Комнатные камеры (DollhouseCameraActor) общие для обоих менеджеров камер:
+-- менеджер игрока 2 (фокус — наблюдатель у старта) тянул их к себе, и камера Моно уезжала к старту, дрожала и показывала
+-- лишнее (конец игры, коридор LVL_6_001: мост tcam2 — фокус Моно (4315), камера (-863); фокус игрока 2 (-2363), его
+-- камера (-1125); tcam3 — наблюдатель перенесён к Моно → камера Моно сразу нормальная). Пока у игрока 2 нет героя,
+-- его наблюдатель — у Моно (не герой: пустая пешка-наблюдатель), без столкновений. Получил героя — наблюдателя нет
+P2SPEC = P2SPEC or { said = nil }
+function p2SpectatorTick()
+  local pcs = {}
+  if valid(S.pc2) then pcs[#pcs + 1] = S.pc2 end
+  if SPL and valid(SPL.pc) and SPL.pc ~= S.pc2 then pcs[#pcs + 1] = SPL.pc end
+  local mono = hvwMono(); if not valid(mono) then return end
+  for _, pc in ipairs(pcs) do
+    local pw = nil; pcall(function() pw = pc.Pawn end)
+    if valid(pw) and addrOf(pw) ~= addrOf(mono) then
+      local cn = cname(pw) or ""
+      if cn:find("Spectator") then
+        pcall(function()
+          local m = mono:K2_GetActorLocation()
+          if pw:GetActorEnableCollision() then pw:SetActorEnableCollision(false) end
+          pw:K2_SetActorLocation({ X = m.X, Y = m.Y, Z = m.Z + 30 }, false, {}, true)
+        end)
+        local a = tostring(addrOf(pw))
+        if P2SPEC.said ~= a then P2SPEC.said = a; log("второй игрок без героя: его наблюдатель %s — у Моно (иначе он тянет камеры комнат к себе)", pw:GetFName():ToString()) end
+      end
+    end
+  end
+end
 -- v0.9.325: РАЗБОР «МОНО ВРЕМЯ ОТ ВРЕМЕНИ НЕ МОЖЕТ СДВИНУТЬСЯ». Игрок 1 держит стик/клавиши (оси движка контроллера
 -- игрока 1), а Моно почти не движется ≥ 1 с — пишем всё, что может держать: режим и такт движения, тяжесть, скорость
 -- ходьбы, запрет ввода, что передаёт тело (GetMoveInput), опору, сторож появления, занавес, что стоит впереди (луч на 80 см)
@@ -31437,6 +31465,8 @@ local function Tick()
   pcall(landDiagTick)
   SPT("тм: hvwTick")
   do local okH, eH = pcall(hvwTick); if not okH and not HVW.err then HVW.err = true; log("экраны: ошибка %s", tostring(eH)) end end
+  SPT("тм: p2SpectatorTick")
+  do local okP, eP = pcall(p2SpectatorTick); if not okP and not P2SPEC.err then P2SPEC.err = true; log("наблюдатель второго игрока: ошибка %s", tostring(eP)) end end
   SPT("тм: monoStuckTick")
   do local okM, eM = pcall(monoStuckTick); if not okM and not MSTK.err then MSTK.err = true; log("разбор «Моно не двигается»: ошибка %s", tostring(eM)) end end
   SPT("тм: fpvTick")

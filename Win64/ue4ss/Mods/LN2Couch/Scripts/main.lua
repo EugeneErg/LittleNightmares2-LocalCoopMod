@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.301"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.302"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -5020,80 +5020,51 @@ end
 -- обзора камер расширяем ровно настолько, насколько половина шире экрана:
 -- через «модификатор камеры» движка (он правит итоговый вид после всей
 -- камерной логики игры) — у камеры Моно и у камеры второго вида
-SPL.wide = SPL.wide or { cams = {}, k = 2 }
--- v4.66: перехват модификатора камеры не ставится (v4.65) — расширяем угол
--- обзора у самих камер уровня (комнатные «кукольного домика» и прочие), кроме
--- нашей камеры второго вида (её угол берётся от камер игры) и кинокамер роликов
-function SPL.wideTick()
-  local want = SPL.on and SPL.layout == 0
-  local k = 2
-  local function widen(f) local nf = 2 * math.deg(math.atan(k * math.tan(math.rad(f / 2)))); return nf > 170 and 170 or nf end
-  if want then
-    -- v4.69: камеры «кукольного домика» держат героя в кадре, считая высоту
-    -- кадра из угла обзора и СВОИХ пропорций (16:9). С расширенным углом они
-    -- думали, что кадр по высоте почти вдвое больше, и не наклонялись к герою —
-    -- ноги срезались. Пропорции камер ставим как у половины экрана
-    local har = 32 / 9
-    pcall(function()
-      local lib = StaticFindObject("/Script/UMG.Default__WidgetLayoutLibrary")
-      local vs = lib:GetViewportSize(S.pc1)
-      if vs.X > 100 and vs.Y > 100 then local a = vs.X / vs.Y; har = a > 2.6 and a or a * 2 end
-    end)
-    SPL.wide.har = har
-    local n, over = 0, 0
-    for _, c in ipairs(FindAllOf("CameraComponent") or {}) do
+SPL.wide = SPL.wide or { k = 2, skip = {} }
+-- v0.9.302: РАСШИРЯЕМ ИТОГОВЫЙ КАДР, А НЕ КАМЕРЫ ИГРЫ. v4.66–v4.69 ставили всем камерам уровня угол обзора шире (60 → 98,2)
+-- и пропорции 32:9. Это входы, по которым игра сама считает поворот камеры комнаты: в лобби (DollhouseCameraActor_5)
+-- с углом 98,2 расчёт уводил камеру на −88° у любого героя (перехват exe+0xA295F0, мост cd3/cd4/cd5: без кооператива
+-- −8,5°; угол 98,2 + пропорции игры −87,9°; угол игры + 32:9 −17,4°; всё как в игре −9,9°). Игрок: «у Шестой камера
+-- уезжает при входе в комнату, смотрит далеко налево». Теперь камеры игры считают как в одиночной игре, а угол итоговой
+-- картинки каждого игрока расширяет его менеджер камеры: штатная команда контроллера FOV → APlayerCameraManager.LockedFOV
+-- (+0x244; GetFOVAngle отдаёт его на вывод, в расчёт камер он не идёт). Мост cd8: povFOV 60, на вывод 98,2, поворот −9,9;
+-- игрок: «широко и хорошо». Ролики (вид — кинокамера) не трогаем, как и раньше
+function SPL.wideOf(f) local k = SPL.wide.k or 2; local nf = 2 * math.deg(math.atan(k * math.tan(math.rad(f / 2)))); return nf > 170 and 170 or nf end
+function SPL.widePCs() return { S.pc1, SPL.pc } end
+-- каждый кадр игры (из цикла камеры игрока 2): угол на вывод = расширенный угол, который посчитала игра
+function SPL.wideFrame()
+  if not SPL.wide.on then return end
+  for i, pc in ipairs(SPL.widePCs()) do
+    if valid(pc) and not SPL.wide.skip[i] then
       pcall(function()
-        if not c:IsValid() then return end
-        local a = c:GetAddress()
-        if SPL.cam and valid(SPL.cam) and addrOf(c:GetOwner()) == addrOf(SPL.cam) then return end
-        local cn = cname(c)
-        if cn:find("Cine") then return end
-        local f = c.FieldOfView
-        local e = SPL.wide.cams[a]
-        if not e then
-          SPL.wide.cams[a] = { f0 = f, set = widen(f), ar0 = c.AspectRatio }
-          c.FieldOfView = SPL.wide.cams[a].set; n = n + 1
-          pcall(function() c.AspectRatio = har end)
-        elseif math.abs(f - e.set) > 0.05 then
-          -- игра поменяла угол сама — это её новый «обычный» угол
-          e.f0 = f; e.set = widen(f); c.FieldOfView = e.set; over = over + 1
-        end
-        if e and math.abs((c.AspectRatio or 0) - har) > 0.01 then pcall(function() c.AspectRatio = har end) end
+        local f = pc.PlayerCameraManager.CameraCachePrivate.POV.FOV
+        if f > 1 and f < 150 then pc:FOV(SPL.wideOf(f)) end
       end)
     end
-    if not SPL.wide.on then SPL.wide.on = true; SPL.wide.over = 0; SPL.wide.at = S.frames; log("экран: сверху/снизу — кадр по высоте как во весь экран, по бокам шире (камер %d, пропорции камер %.2f)", n, har) end
-    SPL.wide.over = (SPL.wide.over or 0) + over
-    if SPL.wide.at and S.frames - SPL.wide.at >= 150 then
-      SPL.wide.at = nil; log("экран: за 5 с игра сама меняла угол камер %d раз", SPL.wide.over)
-      -- v4.67 (разбор): итоговый угол у Моно и чем ведётся его камера
-      pcall(function()
-        local cm = S.pc1.PlayerCameraManager
-        local vt = nil; pcall(function() vt = cm:GetViewTarget() end)
-        local t = {}
-        pcall(function()
-          local c = vt:GetClass(); local d = 0
-          while valid(c) and d < 6 do
-            pcall(function() c:ForEachProperty(function(pr)
-              local pn = pr:GetFName():ToString()
-              if pn:find("FOV") or pn:find("Fov") or pn:find("FieldOf") or pn:find("Camera") then
-                local v = "?"; pcall(function() local x = vt[pn]; v = type(x) == "number" and string.format("%.1f", x) or (valid(x) and cname(x) or tostring(x)) end)
-                t[#t + 1] = pn .. "=" .. v
-              end
-            end) end)
-            local ok, sup = pcall(function() return c:GetSuperStruct() end); c = ok and sup or nil; d = d + 1
-          end
-        end)
-        log("экран: у Моно итоговый угол %.1f, вид %s (%s) | %s", cm:GetFOVAngle(), valid(vt) and vt:GetFName():ToString() or "?", valid(vt) and cname(vt) or "?", table.concat(t, ", "))
-      end)
+  end
+end
+function SPL.wideTick()
+  local want = SPL.on and SPL.layout == 0
+  if want then
+    -- ролик: вид игрока — кинокамера → угол не трогаем (снимаем фиксацию)
+    for i, pc in ipairs(SPL.widePCs()) do
+      local cine = false
+      pcall(function() local t = pc.PlayerCameraManager.ViewTarget.Target; cine = valid(t) and cname(t):find("Cine") ~= nil end)
+      if cine ~= (SPL.wide.skip[i] == true) then
+        SPL.wide.skip[i] = cine
+        if cine then pcall(function() pc:FOV(0) end) end
+        log("экран: сверху/снизу — у игрока %d %s", i, cine and "ролик (кинокамера), угол как в игре" or "снова шире по бокам")
+      end
+    end
+    if not SPL.wide.on then
+      SPL.wide.on = true
+      log("экран: сверху/снизу — кадр по высоте как во весь экран, по бокам шире (угол на вывод у менеджеров камер, камеры игры не трогаю)")
     end
   elseif SPL.wide.on then
     SPL.wide.on = false
-    local n = 0
-    for _, c in ipairs(FindAllOf("CameraComponent") or {}) do
-      pcall(function() local e = SPL.wide.cams[c:GetAddress()]; if e then if math.abs(c.FieldOfView - e.set) < 0.05 then c.FieldOfView = e.f0; n = n + 1 end; if e.ar0 then c.AspectRatio = e.ar0 end end end)
-    end
-    SPL.wide.cams = {}
-    log("экран: угол обзора камер как в игре (вернул %d)", n)
+    SPL.wide.skip = {}
+    for _, pc in ipairs(SPL.widePCs()) do if valid(pc) then pcall(function() pc:FOV(0) end) end end
+    log("экран: угол обзора на выводе как в игре")
   end
 end
 -- v4.68 (разбор): камера Моно — угол, расстояние до Моно, наклон; раз в 2 с,
@@ -5187,6 +5158,7 @@ if LoopInGameThreadWithDelay and not P2CAM.loop then
   P2CAM.loop = true
   LoopInGameThreadWithDelay(1, function()
     local ok, e = pcall(p2CamFrame); if not ok and not P2CAM.err then P2CAM.err = true; log("камера игрока 2 (покадрово): ошибка %s", tostring(e)) end
+    local okW, eW = pcall(SPL.wideFrame); if not okW and not P2CAM.wideErr then P2CAM.wideErr = true; log("экран: шире на выводе — ошибка %s", tostring(eW)) end
     local ok2, e2 = pcall(phFrame); if not ok2 and not P2CAM.phErr then P2CAM.phErr = true; log("подсадка (покадрово): ошибка %s", tostring(e2)) end
   end)
 end

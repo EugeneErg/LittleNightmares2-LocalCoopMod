@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.305"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.306"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1009,6 +1009,14 @@ function whoInstall()
   WHO.ptOk = out:find("pawntype: hook=1") ~= nil
   log("хулиганы: перехват маски типа пешки %s", out:find("pawnmask: hook=1") and "стоит" or "НЕ стоит")
   log("люк учительницы: перехват удаления Шестой %s", out:find("keepsix: hook=1") and "стоит" or "НЕ стоит")
+  -- v0.9.306: «кто игрок» для части пазла — тот, кто начал с ней действие (ln2_pzact: Puzzle_RoleCheck/Puzzle_StartAction)
+  pcall(function()
+    local fn = package.loadlib(NATIVE_DLL, "ln2_pzact")
+    local q = io.open(DIR .. "native/pzact_req.txt", "w"); q:write("hook"); q:close()
+    fn()
+    local o = io.open(DIR .. "native/pzact_out.txt", "r"); local r = o and o:read("l") or "?"; if o then o:close() end
+    log("части пазлов: «игрок» — тот, кто начал действие: %s", r)
+  end)
   log("смертельные ловушки: перехват типа пешки %s (%d ловушек)", WHO.ptOk and "стоит" or "НЕ стоит — удар ведром делает мод сам", #PT_KILL_TRAPS)
   WHO.ok = out:find("поставлено") ~= nil and not out:find("offs=%-1") and not out:find("offs=%d+,%-1")
   log("кто игрок (библиотека): %s", (out:gsub("\n", " | ")))
@@ -29810,53 +29818,6 @@ end
 -- только для себя (библиотека отвечает по тому, кто спрашивает). Раньше это было на всю игру
 PINS = PINS or { sig = "" }
 SCN = SCN or { pin = {}, monoIn = {}, obj = {} }
--- v0.9.305: ГЕРОЙ ДЕЙСТВУЕТ С ПРЕДМЕТОМ — «игрок» тот, кто действует. Игрок: «Моно вставляет лампу, анимация у Шестой, лампа
--- не вставляется». Байт-код PP_FuseBoxBase: ReceivePieceStartAction(isPlayer, isPlaypal) → InteractingPawn = isPlayer ?
--- GetHeliosPlayerPawn : GetHeliosPlaypalPawn → анимация вставки у него. Блок — предмет-постановка (PFE_CASTACT), для них
--- v0.9.174 «игрок — дальний герой» (чтобы ловушка ждала обоих); Шестая была дальше — анимация ушла ей (журнал 14:28:54
--- «спрашивает PP_FuseBox_Single_2 … → клон»). Правило «дальний» — для срабатывания от присутствия; когда герой сам начал
--- действие, игра сообщает это предмету (ReceivePieceStartAction), и «игрок» на время действия — герой у предмета
-PIECEACT = PIECEACT or {}
-PIECEHOOK = PIECEHOOK or {}
-function pieceActHookFor(o)
-  local cls = o:GetClass()
-  local ck = addrOf(cls)
-  if PIECEHOOK[ck] ~= nil then return end
-  PIECEHOOK[ck] = false
-  -- функция события — у того класса цепочки, где она переопределена (блок: PP_FuseBoxBase_C, не PP_FuseBox_Single_C)
-  local c, path = cls, nil
-  for _ = 1, 8 do
-    if not valid(c) then break end
-    local p = c:GetFullName():match("^%S+%s+(.+)$")
-    if p and not p:find("^/Script/") then
-      local f = nil; pcall(function() f = StaticFindObject(p .. ":ReceivePieceStartAction") end)
-      if valid(f) then path = p; break end
-    end
-    local ok, sup = pcall(function() return c:GetSuperStruct() end); c = ok and sup or nil
-  end
-  if not path then return end
-  local okS, eS = pcall(function()
-    RegisterHook(path .. ":ReceivePieceStartAction", function(ctx, isPlayer)
-      pcall(function()
-        local pl = false; pcall(function() pl = isPlayer:get() end)
-        if not pl or not (valid(S.mono) and valid(S.six)) then return end
-        local piece = ctx:get(); local l = piece:K2_GetActorLocation()
-        local function d(h) local p = h:K2_GetActorLocation(); return (p.X - l.X)^2 + (p.Y - l.Y)^2 + (p.Z - l.Z)^2 end
-        local mono = d(S.mono) <= d(S.six)
-        PIECEACT[addrOf(piece)] = { flag = mono and 4 or 1, who = mono and "Моно" or "Шестая" }
-        pinTick(true)
-        log("предмет %s: игрок начал действие — «игрок» для него %s (герой у предмета), пока действие не кончится", piece:GetFName():ToString(), mono and "Моно" or "Шестая")
-      end)
-    end)
-  end)
-  pcall(function()
-    RegisterHook(path .. ":ReceivePieceStopAction", function(ctx)
-      pcall(function() local a = addrOf(ctx:get()); if PIECEACT[a] then PIECEACT[a] = nil; pinTick(true) end end)
-    end)
-  end)
-  PIECEHOOK[ck] = okS
-  log("предметы: перехват начала действия у %s — %s", path:match("[^%.]+$") or path, okS and "есть" or tostring(eS))
-end
 function pinTick(force)
   if not (WHO_ON and WHO and WHO.fn) then if PINS.sig ~= "" then PINS.sig = ""; if WHO and WHO.fn then pcall(whoCall, { "unpinall=1" }) end end; return end
   if S.frames % 3 ~= 0 and not force then return end
@@ -29891,10 +29852,6 @@ function pinTick(force)
     -- рядом оба. Пользователь: «шкаф и на Моно не должен упасть, пока оба героя не прибегут» (ИИ-Шестая в игре всегда рядом)
     for _, o in ipairs(castActorsNear()) do
       local k = string.format("%x", addrOf(o))
-      pcall(pieceActHookFor, o)
-      -- v0.9.305: герой ДЕЙСТВУЕТ с предметом (StartAction игры, до StopAction) — «игрок» он, а не дальний герой
-      local act = PIECEACT[addrOf(o)]
-      if act and not want[k] then add(o, act.flag, "предмет: действует " .. act.who) end
       if not want[k] then
         local far = 4
         -- v0.9.178: сцена началась (Шестая у ИИ ради постановки) — «игрок» только Моно: шкаф запирает Моно, пока Шестая

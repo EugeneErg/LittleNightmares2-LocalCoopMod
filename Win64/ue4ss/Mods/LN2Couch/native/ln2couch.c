@@ -96,6 +96,8 @@ enum {
     R_ABI_REMOVE,
     R_ABI_APPLY,
     R_ABI_CTOR,
+    R_PZ_ROLECHECK,
+    R_PZ_STARTACTION,
     R_SIGS,                                    /* дальше — не по образцам */
     R_GUOBJ_CHUNKS = R_SIGS,                   /* FUObjectArray.Objects = NumElements - 0x14 (движок 4.26) */
     R_KEY_HASTARGET, R_KEY_ACTORTARGET, R_KEY_TARGETDIST, R_KEY_LOCKED,   /* ключи доски — по именам */
@@ -165,6 +167,8 @@ static const SigDef SIGS[R_SIGS] = {
     { "ABI_REMOVE", 0, 0, 0, 0x11a7090, "48 89 5c 24 08 57 48 83 ec 20 48 8b fa 48 8b d9 48 8b cf 49 8b d0 e8 ?? ?? ?? ?? 41 b1 01 48 8d 8b 28 01 00 00 45 0f b6 c1 48 8b d7" },
     { "ABI_APPLY", 0, 0, 0, 0x118cb10, "48 89 5c 24 08 57 48 83 ec 20 48 8b fa 48 8b d9 48 8b cf 49 8b d0 e8 ?? ?? ?? ?? 48 8d 8b 28 01" },
     { "ABI_CTOR", 0, 0, 0, 0x1158470, "48 89 5c 24 08 57 48 83 ec 30 33 c0 c6 01 00 48" },
+    { "PZ_ROLECHECK", 0, 0, 0, 0x12b93d0, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 49 8b f8 48 8b d9 4d 85 c0 74 39 e8" },
+    { "PZ_STARTACTION", 0, 0, 0, 0x12c0980, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 41 0f b6 f8 0f b6 f2 48 8b d9 e8 ?? ?? ?? ?? 84 c0" },
 };
 
 /* Ключи доски. Каждый файл игры держит свою копию ключа «/<раздел>/<имя>» (статическая переменная, собирается из
@@ -389,6 +393,8 @@ static void *g_six = 0;
 static struct { void *a; int f; } g_pin[PIN_MAX]; static int g_npin = 0;
 static int pinFlags(void *actor) { if (!actor) return 0; for (int i = 0; i < g_npin; i++) if (g_pin[i].a == actor) return g_pin[i].f; return 0; }
 static void *g_mono = 0, *g_clone = 0, *g_monoCls = 0, *g_cloneCls = 0;
+/* v0.9.306: герой, который сейчас берётся за часть пазла (на время Puzzle_RoleCheck, см. ln2_pzact) */
+static void *volatile g_actPiece = 0, *volatile g_actPawn = 0;
 /* v8.30: things for two (the hatch PP_DoublePushHatch etc.) ask both "player" and "partner". When the game itself
    answers "partner" with the hero of player 2 (Six-player mode: the real Six), such a thing must get "player" = Mono —
    otherwise both roles are Six and Mono's push is not read. Only pointers are compared (never dereferenced) */
@@ -620,6 +626,17 @@ static void decide(int fn, unsigned char *stack, void *result)
     if (actor && g_ctlCls && g_ctlPawnOff > 0 && isA(actor, g_ctlCls) && !(g_pcCls && isA(actor, g_pcCls))) {
         void *pw = rdp(actor, g_ctlPawnOff);
         if (pw && readable(pw, 0x30)) { actor = pw; st_ctl++; }
+    }
+    /* v0.9.306: предмет спрашивает «кто игрок», пока герой берётся за него (игра решает роль в Puzzle_RoleCheck и тут же
+       сообщает предмету начало действия) — игрок тот, кто взялся. Иначе блок предохранителей отдавал анимацию вставки
+       «дальнему» герою (Шестой), а лампа оставалась у Моно */
+    if (actor && g_actPiece && actor == g_actPiece) {
+        void *who = (g_actPawn == g_mono || g_actPawn == g_clone) ? g_actPawn : 0;
+        if (!who) {   /* герой не передан (вставка в гнездо и др.) — тот, кто у предмета: ближний */
+            float la[3], lm[3], lc[3];
+            if (actorLoc(actor, la) && actorLoc(g_mono, lm) && actorLoc(g_clone, lc)) who = dist3(la, lc) + 1.0 < dist3(la, lm) ? g_clone : g_mono;
+        }
+        if (who) { *(void **)result = who; spy(fn, R_PIN, who, caller, actor, -1, -1); return; }
     }
     if (g_npin && actor) {
         int pf = pinFlags(actor);
@@ -2717,5 +2734,98 @@ __declspec(dllexport) int ln2_campose(void *L)
         fprintf(out, "OK %.3f %.3f %.3f %.4f %.4f %.4f %.4f\n", v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
     }
     fclose(rq); fclose(out);
+    return 0;
+}
+
+
+/* ======================================================================= ln2_pzact */
+/*
+ * v0.9.306: КТО ДЕЙСТВУЕТ С ЧАСТЬЮ ПАЗЛА. Игра сообщает предмету начало действия (событие ReceivePieceStartAction) из
+ * Puzzle_StartAction (exe+0x12C0980, образец PZ_STARTACTION; часть, isPlayer, isPlaypal) — вызовов в коде 6 (взятие
+ * рукой, вставка в гнездо, из скрипта…). Героя знает только Puzzle_RoleCheck (exe+0x12B93D0, PZ_ROLECHECK; часть, ?,
+ * герой: по признакам героя решает роль, зовёт Puzzle_StartAction, дописывает героя в +0x550). На время обоих вызовов
+ * запоминаем часть (и героя, если он известен) — decide() отвечает на «кто игрок» этой части тем, кто взялся, а если
+ * героя не передали — ближним к части. Все call rel32 обеих функций подменяются переходом через заглушки рядом с игрой.
+ * Lua: package.loadlib(DLL, "ln2_pzact")(); запрос native/pzact_req.txt: "hook" | "unhook"
+ */
+typedef void (__fastcall *PzRoleFn)(void *piece, void *a2, void *pawn);
+typedef void (__fastcall *PzStartFn)(void *piece, unsigned char isPlayer, unsigned char isPlaypal);
+static PzRoleFn pz_role = 0;
+static PzStartFn pz_start = 0;
+static unsigned char *pz_tramp = 0;
+static unsigned char *pz_sites[24]; static unsigned char pz_saved[24][5]; static int pz_n = 0;
+static void __fastcall pz_roleThunk(void *piece, void *a2, void *pawn)
+{
+    void *pp = g_actPiece, *pw = g_actPawn;
+    g_actPiece = piece; g_actPawn = pawn;
+    pz_role(piece, a2, pawn);
+    g_actPiece = pp; g_actPawn = pw;
+}
+static void __fastcall pz_startThunk(void *piece, unsigned char isPlayer, unsigned char isPlaypal)
+{
+    if (g_actPiece == piece) { pz_start(piece, isPlayer, isPlaypal); return; }   /* из Puzzle_RoleCheck — герой уже известен */
+    void *pp = g_actPiece, *pw = g_actPawn;
+    g_actPiece = piece; g_actPawn = 0;
+    pz_start(piece, isPlayer, isPlaypal);
+    g_actPiece = pp; g_actPawn = pw;
+}
+static int pz_scan(unsigned char *fn, unsigned char **found, int max)
+{
+    HMODULE m = GetModuleHandleA(NULL);
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)m + ((IMAGE_DOS_HEADER *)m)->e_lfanew);
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    unsigned char *t0 = 0, *t1 = 0;
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) if (!memcmp(sec[i].Name, ".text", 5)) { t0 = (unsigned char *)m + sec[i].VirtualAddress; t1 = t0 + sec[i].Misc.VirtualSize; }
+    if (!t0) return -1;
+    int nf = 0;
+    for (unsigned char *p = t0; p + 5 <= t1; p++) {
+        if (*p != 0xE8 || p + 5 + *(int32_t *)(p + 1) != fn) continue;
+        if (nf < max) found[nf] = p;
+        nf++;
+    }
+    return nf;
+}
+__declspec(dllexport) int ln2_pzact(void *L)
+{
+    (void)L;
+    FILE *rq = fopen("ue4ss/Mods/LN2Couch/native/pzact_req.txt", "r");
+    FILE *out = fopen("ue4ss/Mods/LN2Couch/native/pzact_out.txt", "w");
+    if (!out) { if (rq) fclose(rq); return 0; }
+    char cmd[16] = {0};
+    if (!rq || fscanf(rq, "%15s", cmd) != 1) { if (rq) fclose(rq); fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    fclose(rq);
+    if (!strcmp(cmd, "hook")) {
+        if (pz_n) { fprintf(out, "OK уже, мест %d\n", pz_n); fclose(out); return 0; }
+        unsigned char *fr = RA(R_PZ_ROLECHECK), *fs = RA(R_PZ_STARTACTION);
+        if (!fr || !fs) { fprintf(out, "ERR не та версия игры (функций нет: роль %p, начало %p)\n", (void *)fr, (void *)fs); fclose(out); return 0; }
+        unsigned char *sr[8], *ss[16];
+        int nr = pz_scan(fr, sr, 8), ns = pz_scan(fs, ss, 16);
+        if (nr < 1 || nr > 8 || ns < 1 || ns > 16) { fprintf(out, "ERR вызовов: роль %d, начало %d\n", nr, ns); fclose(out); return 0; }
+        if (!pz_tramp) pz_tramp = alloc_near(fs);
+        if (!pz_tramp) { fprintf(out, "ERR нет памяти рядом с игрой\n"); fclose(out); return 0; }
+        pz_tramp[0] = 0xFF; pz_tramp[1] = 0x25; *(int32_t *)(pz_tramp + 2) = 0; *(void **)(pz_tramp + 6) = (void *)pz_roleThunk;
+        pz_tramp[16] = 0xFF; pz_tramp[17] = 0x25; *(int32_t *)(pz_tramp + 18) = 0; *(void **)(pz_tramp + 22) = (void *)pz_startThunk;
+        FlushInstructionCache(GetCurrentProcess(), pz_tramp, 64);
+        pz_role = (PzRoleFn)fr; pz_start = (PzStartFn)fs;
+        unsigned char *all[24], *to[24]; int na = 0;
+        for (int i = 0; i < nr; i++) { all[na] = sr[i]; to[na++] = pz_tramp; }
+        for (int i = 0; i < ns; i++) { all[na] = ss[i]; to[na++] = pz_tramp + 16; }
+        for (int i = 0; i < na; i++) {
+            int64_t rel = (int64_t)(to[i] - (all[i] + 5));
+            if (rel > 0x7fffffffLL || rel < -0x80000000LL) { fprintf(out, "ERR далеко\n"); fclose(out); return 0; }
+        }
+        for (int i = 0; i < na; i++) {
+            unsigned char nb[5]; nb[0] = 0xE8; *(int32_t *)(nb + 1) = (int32_t)(to[i] - (all[i] + 5));
+            memcpy(pz_saved[i], all[i], 5);
+            if (!patch5(all[i], nb)) { fprintf(out, "ERR защита памяти\n"); fclose(out); return 0; }
+            pz_sites[i] = all[i]; pz_n = i + 1;
+        }
+        fprintf(out, "OK hook: вызовов роли %d, начала действия %d\n", nr, ns);
+    } else if (!strcmp(cmd, "unhook")) {
+        for (int i = 0; i < pz_n; i++) patch5(pz_sites[i], pz_saved[i]);
+        pz_n = 0; g_actPiece = 0; g_actPawn = 0;
+        fprintf(out, "OK unhook\n");
+    } else fprintf(out, "ERR команда\n");
+    fclose(out);
     return 0;
 }

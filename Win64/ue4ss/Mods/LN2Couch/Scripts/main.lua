@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.308"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.309"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -5088,7 +5088,31 @@ function SPL.wideFrame()
     end
   end
 end
+-- v0.9.309: угол на выводе снимаем у КАЖДОГО менеджера камеры, которому мы его сейчас не держим. Игрок: «после смерти
+-- Шестой её камера очень удаляется». Мост cm2: у менеджера игрока 2 вывод 132,2 при угле игры 60, деление слева/справа.
+-- Причина: снимали только у S.pc1 и SPL.pc в миг выхода из «сверху/снизу»; при пересоздании героев (смерть) игрок 2
+-- отцеплялся, SPL.pc в этот миг не тот — фиксация у его менеджера оставалась навсегда. Теперь правило в одном месте:
+-- держим угол только тем, кого расширяем сейчас; у остальных вывод ≠ угол игры → FOV(0)
+function SPL.wideRelease(keep)
+  for _, cm in ipairs(FindAllOf("PlayerCameraManager") or {}) do
+    pcall(function()
+      if not valid(cm) then return end
+      local pc = cm.PCOwner
+      if not valid(pc) or keep[addrOf(pc)] then return end
+      local a, f = cm:GetFOVAngle(), cm.CameraCachePrivate.POV.FOV
+      if math.abs(a - f) > 0.5 then
+        pc:FOV(0)
+        log("экран: угол на выводе у %s снят (было %.1f при угле игры %.1f) — его не расширяем", cname(pc), a, f)
+      end
+    end)
+  end
+end
 function SPL.wideTick()
+  if S.frames % 15 == 7 then
+    local keep = {}
+    if SPL.wide.on then for i, pc in ipairs(SPL.widePCs()) do if valid(pc) and not SPL.wide.skip[i] then keep[addrOf(pc) or 0] = true end end end
+    SPL.wideRelease(keep)
+  end
   local want = SPL.on and SPL.layout == 0
   if want then
     -- ролик: вид игрока — кинокамера → угол не трогаем (снимаем фиксацию)

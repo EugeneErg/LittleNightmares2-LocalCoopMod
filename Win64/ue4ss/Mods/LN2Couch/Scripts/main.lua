@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.327"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.328"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -23947,24 +23947,37 @@ end
 -- лишнее (конец игры, коридор LVL_6_001: мост tcam2 — фокус Моно (4315), камера (-863); фокус игрока 2 (-2363), его
 -- камера (-1125); tcam3 — наблюдатель перенесён к Моно → камера Моно сразу нормальная). Пока у игрока 2 нет героя,
 -- его наблюдатель — у Моно (не герой: пустая пешка-наблюдатель), без столкновений. Получил героя — наблюдателя нет
+-- v0.9.328: не переставлять каждый такт мода, а ПРИЦЕПИТЬ к Моно (движок двигает его каждый кадр вместе с Моно) и ровно в
+-- точку фокуса камеры игрока 1 (GetFocalLocation контроллера игрока 1). v0.9.327 ставила наблюдателя раз в такт мода и на
+-- 30 см выше центра Моно, а фокус игрока 1 — на 31 см ниже: два менеджера считали общие камеры комнат для разных точек и
+-- между тактами — для отстающей — камера дребезжала. Своё движение наблюдателя выключено (не сдвигает его с места крепления)
 P2SPEC = P2SPEC or { said = nil }
 function p2SpectatorTick()
+  if S.frames % 5 ~= 0 then return end
   local pcs = {}
   if valid(S.pc2) then pcs[#pcs + 1] = S.pc2 end
   if SPL and valid(SPL.pc) and SPL.pc ~= S.pc2 then pcs[#pcs + 1] = SPL.pc end
   local mono = hvwMono(); if not valid(mono) then return end
   for _, pc in ipairs(pcs) do
     local pw = nil; pcall(function() pw = pc.Pawn end)
-    if valid(pw) and addrOf(pw) ~= addrOf(mono) then
-      local cn = cname(pw) or ""
-      if cn:find("Spectator") then
-        pcall(function()
-          local m = mono:K2_GetActorLocation()
-          if pw:GetActorEnableCollision() then pw:SetActorEnableCollision(false) end
-          pw:K2_SetActorLocation({ X = m.X, Y = m.Y, Z = m.Z + 30 }, false, {}, true)
+    if valid(pw) and addrOf(pw) ~= addrOf(mono) and (cname(pw) or ""):find("Spectator") then
+      local par = nil; pcall(function() par = pw:GetAttachParentActor() end)
+      if not (valid(par) and addrOf(par) == addrOf(mono)) then
+        local ok, e = pcall(function()
+          local ml = mono:K2_GetActorLocation()
+          local f = nil; pcall(function() if valid(S.pc1) then f = S.pc1:GetFocalLocation() end end)
+          local dz = f and (f.Z - ml.Z) or 0
+          pw:SetActorEnableCollision(false)
+          pcall(function() local mc = pw:GetMovementComponent(); if mc then mc:SetComponentTickEnabled(false) end end)
+          pw:K2_AttachToActor(mono, FName("None"), 2, 2, 2, false)
+          pw:K2_SetActorRelativeLocation({ X = 0, Y = 0, Z = dz }, false, {}, true)
         end)
-        local a = tostring(addrOf(pw))
-        if P2SPEC.said ~= a then P2SPEC.said = a; log("второй игрок без героя: его наблюдатель %s — у Моно (иначе он тянет камеры комнат к себе)", pw:GetFName():ToString()) end
+        local key = tostring(addrOf(pw)) .. (ok and "ok" or "err")
+        if P2SPEC.said ~= key then
+          P2SPEC.said = key
+          log("второй игрок без героя: его наблюдатель %s прицеплен к Моно в точку фокуса камеры игрока 1 — %s (иначе он тянет камеры комнат к себе)",
+            pw:GetFName():ToString(), ok and "ok" or tostring(e))
+        end
       end
     end
   end

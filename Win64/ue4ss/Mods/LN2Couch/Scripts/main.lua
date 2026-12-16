@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.318"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.319"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -23475,8 +23475,14 @@ function hvwLevelActors(name, countOnly)
   local L = nil; pcall(function() if lv and lv:IsValid() then L = lv:GetLoadedLevel() end end)
   if not (L and L:IsValid()) then if countOnly then return 0 end; return {} end
   local la = L:GetAddress()
+  -- v0.9.319: список деталей части — окончательный, только когда часть ПОКАЗАНА целиком (IsLevelVisible). Замер wk7 (19:59):
+  -- в LVL_4_117 141 деталь (13 стен-обоев), а запомнено 64 — список собран в 19:56:06, пока часть ещё догружалась, и
+  -- больше не обновлялся: стены обоев на экране Моно не прятались. Пока часть не показана — перечитываем раз в 30 кадров
+  local shown = false; pcall(function() shown = lv:IsLevelVisible() == true end)
   local c = HVW.lvc[name]
-  if c and c.la == la and c.refs then if countOnly then return #c.refs end; return hvwAliveOf(name) end
+  if c and c.la == la and c.refs and (c.final or S.frames - (c.at or 0) < 30) then
+    if countOnly then return #c.refs end; return hvwAliveOf(name)
+  end
   -- v0.9.275: ВСЕ детали части уровня — по принадлежности (владелец — сама часть). Было: сначала ActorCluster (кластер сборки
   -- мусора — лишь часть деталей), полный перебор — только если кластер пуст. Замер rf6 (17:45): между камерой Шестой и ней —
   -- BP_BlackBorderPlane23 из LVL_GC_142_Cabin_Front, не попавший ни в один список скрытого (крыша/чёрная плоскость у обоих).
@@ -23491,8 +23497,13 @@ function hvwLevelActors(name, countOnly)
   -- деталей): список был собран раньше, часть деталей игра с тех пор удалила — их адреса ушли в HiddenActors Моно, движок при
   -- отрисовке перебрал части удалённой детали (exe+0x12154E0, GetComponents, чтение 0x20000000D). Живость — при каждой выдаче
   local refs = refsMake(list)
-  HVW.lvc[name] = { la = la, refs = refs }
-  log("экраны: в части уровня %s — %d предметов (прячу их на экране героя в зоне)", name, #refs)
+  local prev = (c and c.la == la and c.refs) and #c.refs or nil
+  HVW.lvc[name] = { la = la, refs = refs, final = shown, at = S.frames }
+  if prev ~= #refs then
+    -- состав части изменился — экраны пересобрать (подпись hvwApply не знает о составе)
+    HVW.sig = {}
+    log("экраны: в части уровня %s — %d предметов%s (прячу их на экране героя в зоне)", name, #refs, shown and "" or ", часть ещё догружается")
+  end
   if countOnly then return #refs end
   return hvwAliveOf(name)
 end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.317"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.318"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -23555,27 +23555,55 @@ function hvwLevelModels(name)
   for _, r in ipairs(c.mrefs) do if alive[r] then out[#out + 1] = r.o end end
   return out
 end
--- Запись в массив слабых ссылок: только настоящий UObject из FindAllOf. Замер hv4: элемент, взятый из ModelComponents
--- уровня, UE4SS не принял («Value must be UObject»), а массив при этом вырос на неинициализированные ячейки — следующая
--- команда уронила игру (фатал 19:41:14, UE4SS.dll+0x2AD107). Поэтому любой отказ — сразу Empty и больше не пытаемся
+-- Запись в массив слабых ссылок. UE4SS сам UObject туда не пишет НИКОГДА (v0.9.317, журнал 19:49:28: «Value must be
+-- UObject…» и для объекта из FindAllOf). Поэтому (v0.9.318): Lua задаёт размер записью nil (UE4SS создаёт пустые слабые
+-- ссылки {INDEX_NONE,0} — мост wk1), а ячейки заполняет ln2_weakarr движковым FWeakObjectPtr::operator=. Смещение
+-- массива — из описания класса (HiddenPrimitiveComponents у PlayerController — 776, мост wk1), не числом в коде.
+-- Замер hv4: неудачная запись объекта всё равно растит массив — поэтому объекты сюда напрямую не пишем вовсе
+HVW.wa = HVW.wa or {}
+function hvwHPOffset()
+  if HVW.wa.off ~= nil then return HVW.wa.off or nil end
+  HVW.wa.off = false
+  pcall(function()
+    StaticFindObject("/Script/Engine.PlayerController"):ForEachProperty(function(p)
+      if p:GetFName():ToString() == "HiddenPrimitiveComponents" then HVW.wa.off = p:GetOffset_Internal() end
+    end)
+  end)
+  log("экраны: HiddenPrimitiveComponents у PlayerController — смещение %s", tostring(HVW.wa.off))
+  return HVW.wa.off or nil
+end
 function hvwApplyModels(pc, names)
   if HVW.modelsBroken then return 0 end
-  local n, bad = 0, nil
-  pcall(function()
-    local arr = pc.HiddenPrimitiveComponents
-    arr:Empty()
-    for _, nm in ipairs(names) do
-      for _, m in ipairs(hvwLevelModels(nm)) do
-        local ok, e = pcall(function() arr[n + 1] = m end)
-        if ok and arr:GetArrayNum() == n + 1 then n = n + 1 else bad = tostring(e); break end
-      end
-      if bad then break end
-    end
-    if bad then arr:Empty() end
-  end)
-  if bad then
-    HVW.modelsBroken = true; n = 0
-    log("экраны: стены-кисти на экран героя записать не удалось (%s) — больше не пытаюсь", bad:sub(1, 120))
+  local arr = nil; pcall(function() arr = pc.HiddenPrimitiveComponents end)
+  if not arr then return 0 end
+  pcall(function() arr:Empty() end)
+  local objs = {}
+  for _, nm in ipairs(names) do for _, m in ipairs(hvwLevelModels(nm)) do objs[#objs + 1] = m end end
+  if #objs == 0 then return 0 end
+  local off = hvwHPOffset()
+  if not HVW.wa.fn and not HVW.wa.failed then
+    local fn, err = nil, "нет package.loadlib"
+    if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch.dll", "ln2_weakarr") end
+    if fn then HVW.wa.fn = fn else HVW.wa.failed = true; log("экраны: ln2_weakarr не загрузилась — %s", tostring(err)) end
+  end
+  if not (off and HVW.wa.fn) then HVW.modelsBroken = true; return 0 end
+  local ok = pcall(function() for i = 1, #objs do arr[i] = nil end end)
+  if not ok or arr:GetArrayNum() ~= #objs then
+    pcall(function() arr:Empty() end); HVW.modelsBroken = true
+    log("экраны: пустые ячейки для стен-кистей не создались — больше не пытаюсь"); return 0
+  end
+  local f = io.open(DIR .. "native/weakarr_req.txt", "w")
+  if not f then pcall(function() arr:Empty() end); return 0 end
+  f:write(string.format("%x\n", addrOf(pc) + off))
+  for _, m in ipairs(objs) do f:write(string.format("%x\n", m:GetAddress())) end
+  f:close()
+  pcall(HVW.wa.fn)
+  local res = nil
+  local o = io.open(DIR .. "native/weakarr_out.txt", "r"); if o then res = o:read("*l"); o:close() end
+  local n = tonumber((res or ""):match("^OK (%d+)")) or 0
+  if n ~= #objs then
+    log("экраны: стены-кисти — записано %d из %d (%s)", n, #objs, tostring(res))
+    if n == 0 then pcall(function() arr:Empty() end); HVW.modelsBroken = true end
   end
   return n
 end

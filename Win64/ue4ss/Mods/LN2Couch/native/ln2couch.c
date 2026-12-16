@@ -2868,3 +2868,52 @@ __declspec(dllexport) int ln2_pzact(void *L)
     fclose(out);
     return 0;
 }
+
+/* ======================================================================= ln2_weakarr */
+/*
+ * v0.9.318: fill a TArray<TWeakObjectPtr<…>> (e.g. APlayerController::HiddenPrimitiveComponents) with objects.
+ * UE4SS refuses to write UObjects into weak-pointer arrays ("[push_weakobjectproperty] Value must be UObject…" even for
+ * objects from FindAllOf), so Lua sizes the array with nil writes (UE4SS allocates them as empty weak pointers
+ * {INDEX_NONE,0}, checked by bridge wk1) and here each slot gets the engine's own FWeakObjectPtr::operator=(UObject*)
+ * (R_WEAKSET), which also allocates the object's serial number.
+ *   request  native/weakarr_req.txt : line 1 "<address of the TArray struct hex>", then "<object address hex>" per slot
+ *   response native/weakarr_out.txt : "OK <n>" | "ERR <reason>"
+ */
+#define WA_REQ "ue4ss/Mods/LN2Couch/native/weakarr_req.txt"
+#define WA_OUT "ue4ss/Mods/LN2Couch/native/weakarr_out.txt"
+__declspec(dllexport) int ln2_weakarr(void *L)
+{
+    (void)L;
+    FILE *out = fopen(WA_OUT, "w");
+    if (!out) return 0;
+    FILE *rq = fopen(WA_REQ, "r");
+    if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    if (rmemcmp(RA(R_WEAKSET), SIG_WEAKSET, sizeof SIG_WEAKSET)) {
+        fclose(rq); fprintf(out, "ERR версия игры другая — FWeakObjectPtr::operator= не найден\n"); fclose(out); return 0;
+    }
+    WeakSetFn weakSet = (WeakSetFn)(RA(R_WEAKSET));
+    unsigned long long aa = 0, o;
+    if (fscanf(rq, "%llx", &aa) != 1 || !readable((void *)(uintptr_t)aa, sizeof(Arr))) {
+        fclose(rq); fprintf(out, "ERR нет массива\n"); fclose(out); return 0;
+    }
+    Arr *arr = (Arr *)(uintptr_t)aa;
+    void *objs[4096]; int n = 0;
+    while (n < 4096 && fscanf(rq, "%llx", &o) == 1) objs[n++] = (void *)(uintptr_t)o;
+    fclose(rq);
+    if (arr->num != n || arr->max < n || n == 0) { fprintf(out, "ERR размер %d, объектов %d\n", arr->num, n); fclose(out); return 0; }
+    if (!writable(arr->data) || !writable((char *)arr->data + (size_t)n * 8 - 4)) {
+        fprintf(out, "ERR память массива\n"); fclose(out); return 0;
+    }
+    int done = 0;
+    for (int i = 0; i < n; i++) {
+        int *slot = (int *)((char *)arr->data + (size_t)i * 8);
+        /* only an empty slot ({INDEX_NONE,0} as Lua made it), only a live-looking object (readable, InternalIndex >= 0) */
+        if (!readable(objs[i], 0x10) || *(int *)((char *)objs[i] + 0xc) < 0) continue;
+        if (slot[0] != -1 && slot[0] != 0) continue;
+        weakSet(slot, objs[i]);
+        if (slot[0] == *(int *)((char *)objs[i] + 0xc)) done++;
+    }
+    fprintf(out, "OK %d\n", done);
+    fclose(out);
+    return 0;
+}

@@ -100,6 +100,7 @@ enum {
     R_ABI_CTOR,
     R_PZ_ROLECHECK,
     R_PZ_STARTACTION,
+    R_DS_KILL,
     R_SIGS,                                    /* дальше — не по образцам */
     R_GUOBJ_CHUNKS = R_SIGS,                   /* FUObjectArray.Objects = NumElements - 0x14 (движок 4.26) */
     R_KEY_HASTARGET, R_KEY_ACTORTARGET, R_KEY_TARGETDIST, R_KEY_LOCKED,   /* ключи доски — по именам */
@@ -173,6 +174,7 @@ static const SigDef SIGS[R_SIGS] = {
     { "ABI_CTOR", 0, 0, 0, 0x1158470, "48 89 5c 24 08 57 48 83 ec 30 33 c0 c6 01 00 48" },
     { "PZ_ROLECHECK", 0, 0, 0, 0x12b93d0, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 49 8b f8 48 8b d9 4d 85 c0 74 39 e8" },
     { "PZ_STARTACTION", 0, 0, 0, 0x12c0980, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 41 0f b6 f8 0f b6 f2 48 8b d9 e8 ?? ?? ?? ?? 84 c0" },
+    { "DS_KILL", 0, 0, 0, 0x128e170, "44 88 4c 24 20 57 41 56 41 57 48 81 ec 90 00 00 00 4d 8b f8 48 8b fa 4c 8b f1 e8 ?? ?? ?? ?? 84 c0 75 1e" },
 };
 
 /* Ключи доски. Каждый файл игры держит свою копию ключа «/<раздел>/<имя>» (статическая переменная, собирается из
@@ -3005,6 +3007,51 @@ __declspec(dllexport) int ln2_weakarr(void *L)
         if (slot[0] == *(int *)((char *)objs[i] + 0xc)) done++;
     }
     fprintf(out, "OK %d\n", done);
+    fclose(out);
+    return 0;
+}
+
+
+/* ======================================================================= ln2_kill */
+/*
+ * v0.9.342: DeathSystem::Kill with a death-handler asset. The UFunction's second parameter is a TSoftObjectPtr
+ * (FSoftObjectPtr 0x28: FWeakObjectPtr +0, TagAtLastTest +8, FSoftObjectPath{FName +0x10, FString +0x18}); UE4SS
+ * copied a UObject pointer into it — fatal 20.12 21:19:42 (VCRUNTIME memcpy). Here the soft pointer is built the engine's
+ * way: the weak part by FWeakObjectPtr::operator= (R_WEAKSET), so Get() returns the object without resolving the path;
+ * the path FName is the asset's own name (non-empty — Kill checks it). Native Kill (exe 0x128E170, by execKill
+ * 0x1323910): Kill(pawn, FSoftObjectPtr*, FVector* worldDirection, uint8 cause, bool force).
+ *   request  native/kill_req.txt : "<pawn hex> <asset hex> <cause dec> <force 0|1>"
+ *   response native/kill_out.txt : "OK" | "ERR <reason>"
+ */
+#define KL_REQ "ue4ss/Mods/LN2Couch/native/kill_req.txt"
+#define KL_OUT "ue4ss/Mods/LN2Couch/native/kill_out.txt"
+typedef void (*DsKillFn)(void *pawn, void *softPtr, float *dir, unsigned char cause, unsigned char force);
+__declspec(dllexport) int ln2_kill(void *L)
+{
+    (void)L;
+    FILE *out = fopen(KL_OUT, "w");
+    if (!out) return 0;
+    FILE *rq = fopen(KL_REQ, "r");
+    if (!rq) { fprintf(out, "ERR нет запроса\n"); fclose(out); return 0; }
+    unsigned long long pa = 0, aa = 0; int cause = 0, force = 0;
+    int n = fscanf(rq, "%llx %llx %d %d", &pa, &aa, &cause, &force);
+    fclose(rq);
+    if (n != 4) { fprintf(out, "ERR запрос\n"); fclose(out); return 0; }
+    unsigned char *k = RA(R_DS_KILL);
+    if (!k) { fprintf(out, "ERR не та версия игры (DS_KILL)\n"); fclose(out); return 0; }
+    if (rmemcmp(RA(R_WEAKSET), SIG_WEAKSET, sizeof SIG_WEAKSET)) { fprintf(out, "ERR не та версия игры (WEAKSET)\n"); fclose(out); return 0; }
+    void *pawn = (void *)(uintptr_t)pa, *asset = (void *)(uintptr_t)aa;
+    if (!readable(pawn, 0x20) || *(int *)((char *)pawn + 0xc) < 0) { fprintf(out, "ERR пешка\n"); fclose(out); return 0; }
+    if (!readable(asset, 0x20) || *(int *)((char *)asset + 0xc) < 0) { fprintf(out, "ERR данные смерти\n"); fclose(out); return 0; }
+    static unsigned char sp[0x28];
+    memset(sp, 0, sizeof sp);
+    *(int *)sp = -1;
+    ((WeakSetFn)(RA(R_WEAKSET)))(sp, asset);
+    if (*(int *)sp != *(int *)((char *)asset + 0xc)) { fprintf(out, "ERR слабая ссылка не легла\n"); fclose(out); return 0; }
+    memcpy(sp + 0x10, (char *)asset + 0x18, 8);           /* FName NamePrivate объекта — путь не пустой */
+    float dir[3] = { 0, 0, 0 };
+    ((DsKillFn)k)(pawn, sp, dir, (unsigned char)cause, (unsigned char)(force != 0));
+    fprintf(out, "OK\n");
     fclose(out);
     return 0;
 }

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.345"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.346"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12220,13 +12220,62 @@ SK_OFF = { fwd = 384, side = 7, dyaw = -5, killAt = 0.44, endAt = 11.6 }
 -- парная анимация); прыжок Шестой растягиваем/сжимаем до расстояния до него: корневое движение анимации × (расстояние / 384)
 -- (SetAnimRootMotionTranslationScale), подмена без запрета движения. Конец — на 11.6 с из 21.6 (последние ~10 с она стоит)
 SK = SK or { rt = false }
+-- v0.9.346: ХУЛИГАН ПРОДОЛЖАЛ БЕЖАТЬ НАВСТРЕЧУ. Пользователь (v0.9.345): «хулиган пропал (убийство было без него)». Журнал
+-- 23.12 20:53:36–38: он уже выбрал Шестую целью и бежал к ней (466 → 408 → 346 см), прыжок посчитан на 346, а до смерти
+-- ещё 0.44 с — снятые приказы погоню не остановили. В сцене игры он стоит. До мига смерти держим его там, где он был в
+-- начале прыжка (не переносим), без скорости и спиной к Шестой
+function skHold(b)
+  if not valid(b) then return end
+  pcall(function() if valid(b.Controller) then b.Controller:StopMovement() end end)
+  pcall(function() b.CharacterMovement:StopMovementImmediately() end)
+  local h = SK.busy.hold
+  if h then pcall(function() b:K2_SetActorLocationAndRotation({ X = h.x, Y = h.y, Z = h.z }, { Pitch = 0, Yaw = h.yaw, Roll = 0 }, false, {}, true) end) end
+end
+-- v0.9.346: ЗАПИСЬ ПАРЫ (разбор) — native/../pair_rec.txt: где Шестая, хулиган и его тело каждый такт, пока они рядом. Работает и
+-- без кооператива — чтобы сравнить бросок игрока с тем, как это делает сама игра
+SKR = SKR or { n = 0 }
+function sixPairRec()
+  if SKR.n > 12000 then return end
+  if S.frames % 10 ~= 0 and not SKR.on then return end
+  local six = nil
+  for _, a in ipairs(FindAllOf("BP_SixPawn_C") or {}) do if valid(a) then six = a end end
+  if not six then SKR.on = false; return end
+  local sl = six:K2_GetActorLocation()
+  local function bone(a)
+    local o = {}
+    for _, i in ipairs({ 1, 3 }) do pcall(function() local m = a.Mesh; local l = m:GetSocketLocation(m:GetBoneName(i)); o[#o + 1] = string.format("%.0f,%.0f,%.0f", l.X, l.Y, l.Z) end) end
+    return table.concat(o, ";")
+  end
+  local r, near = {}, false
+  for _, cn in ipairs({ "BP_BullyPawn_C", "BP_DeadPawn_Bully_C" }) do
+    for _, a in ipairs(FindAllOf(cn) or {}) do pcall(function()
+      if not valid(a) then return end
+      local l = a:K2_GetActorLocation()
+      if math.sqrt((l.X - sl.X)^2 + (l.Y - sl.Y)^2) > 900 then return end
+      near = true
+      if not SKR.on then return end
+      local vis = "?"; pcall(function() vis = tostring(a.Mesh:IsVisible()) end)
+      r[#r + 1] = string.format("%s:%s %.0f,%.0f,%.0f y%.0f спрятан=%s виден=%s т=%s", cn == "BP_BullyPawn_C" and "Х" or "МЁРТВ", a:GetFName():ToString():match("_(%d+)$") or "?", l.X, l.Y, l.Z, a:K2_GetActorRotation().Yaw, tostring(a.bHidden), vis, bone(a))
+    end) end
+  end
+  SKR.on = near
+  if not near or #r == 0 then return end
+  local f = io.open(DIR .. "pair_rec.txt", SKR.n == 0 and "w" or "a")
+  if not f then return end
+  SKR.n = SKR.n + 1
+  f:write(string.format("%.3f %s%s Ш %.0f,%.0f,%.0f y%.0f т=%s | %s\n", os.clock(), S.coop and "кооп" or "один", SK.busy and " БРОСОК" or "", sl.X, sl.Y, sl.Z, six:K2_GetActorRotation().Yaw, bone(six), table.concat(r, " | ")))
+  f:close()
+end
 function sixKillTick()
   if not (SIXP and SIXP.on and valid(S.six)) then SK.rt = false; return end
   if SK.busy then
+    local b = nil
+    if not SK.busy.killed then
+      for _, x in ipairs(FindAllOf("BP_BullyPawn_C") or {}) do if valid(x) and x:GetFName():ToString() == SK.busy.bully then b = x end end
+      skHold(b)
+    end
     if os.clock() >= SK.busy.killT and not SK.busy.killed then
       SK.busy.killed = true
-      local b = nil
-      for _, x in ipairs(FindAllOf("BP_BullyPawn_C") or {}) do if valid(x) and x:GetFName():ToString() == SK.busy.bully then b = x end end
       -- v0.9.341: из Lua нельзя: второй параметр Kill — мягкая ссылка (TSoftObjectPtr), UE4SS скопировал в неё объект →
       -- фатал 21:19:42 (VCRUNTIME140 memcpy). v0.9.342: Kill зовёт ln2couch.dll (ln2_kill) — мягкая ссылка собрана движком
       local da = StaticFindObject("/Game/GameplayLogic/DeathHandlers/BullyDeath_SixRevange.BullyDeath_SixRevange")
@@ -12296,7 +12345,8 @@ function sixKillTick()
   if not valid(oc) then oc = compOf(S.six, "AnimationOverrideComponent") end
   local ok, e = pcall(function() oc:PlayAnimationSequenceOverride2(anim, 0, false, 0, 0.1, 0.2) end)
   local len = 21.6; pcall(function() len = anim:GetPlayLength() end)
-  SK.busy = { bully = best:GetFName():ToString(), killT = os.clock() + SK_OFF.killAt, endT = os.clock() + math.min(len, SK_OFF.endAt), x0 = sl6.X, y0 = sl6.Y }
+  local hold = { x = bl.X, y = bl.Y, z = bl.Z, yaw = yaw + SK_OFF.dyaw }
+  SK.busy = { hold = hold, bully = best:GetFName():ToString(), killT = os.clock() + SK_OFF.killAt, endT = os.clock() + math.min(len, SK_OFF.endAt), x0 = sl6.X, y0 = sl6.Y }
   log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; прыжок ×%.2f (%s), анимация %s", SK.busy.bully, bd, scale, sc and "масштаб задан" or "масштаб не задан", ok and "идёт" or tostring(e))
 end
 function castSceneTick()
@@ -31852,6 +31902,7 @@ local function Tick()
   pcall(curtainTick)
   pcall(castSceneTick)   -- v0.9.182: и пока Шестая у ИИ (такт игрока 2 тогда не идёт)
   pcall(storyResetTick)
+  do local okR, eR = pcall(sixPairRec); if not okR and not SKR.err then SKR.err = true; log("запись пары: ошибка %s", tostring(eR)) end end
   do local okK, eK = pcall(sixKillTick); if not okK and not SK.err then SK.err = true; log("бросок Шестой: ошибка %s", tostring(eK)) end end
   do local okB, eB = pcall(bfTick); if not okB and not BF.err then BF.err = true; log("хулиганы: ошибка %s", tostring(eB)) end end
   SPT("тм: earlyTick")

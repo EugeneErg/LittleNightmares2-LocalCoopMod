@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.347"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.348"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -865,8 +865,27 @@ HOOKTRACE = { untilF = -1 }
 if not RH_WRAPPED then
   RH_WRAPPED = true
   local rawRH = RegisterHook
+  -- v0.9.348: ПОКА ИГРА ПЕРЕСОЗДАЁТ ГЕРОЕВ, ПЕРЕХВАТЫ ИХ НЕ ВИДЯТ. Фатал 23.12 21:07:51 (UE4SS+0x3E8195, valid() у удалённого
+  -- объекта — тот же класс, что 14.12): возврат к точке, последний перехват — PatternLibrary:RetrieveValidPlayerPawn (враг
+  -- спрашивает «игрока»), он брал героя игрока 2 и Моно, сохранённых в такте. Правило «в перехватах сохранённых героев не
+  -- трогать» нарушали ещё ~20 перехватов — закрыто здесь для всех разом: от RespawnPlayer до новых героев (RSPW.pending,
+  -- снимается по факту) S.mono, S.six и AV.pawn на время вызова пусты, ответ игре — как без мода. Перехваты самого
+  -- возрождения и смерти не трогаем: они сравнивают адреса и имена
+  local HEROLESS = { GetHeliosPlayerPawn = 1, GetHeliosPlaypalPawn = 1, GetPlayerPawn = 1, GetPlayerCharacter = 1, GetPawnType = 1,
+    Player = 1, RetrieveValidPlayerPawn = 1, AISmartPointOrder = 1, AISmartPointOrder_Actor = 1, ReleaseGrab = 1, OnForceApplied = 1, ChangeMask = 1 }
+  local function heroless(f, ...)
+    local m, x, a = S.mono, S.six, AV and AV.pawn
+    S.mono, S.six = nil, nil; if AV then AV.pawn = nil end
+    local res = table.pack(pcall(f, ...))
+    if S.mono == nil then S.mono = m end
+    if S.six == nil then S.six = x end
+    if AV and AV.pawn == nil then AV.pawn = a end
+    if res[1] then return table.unpack(res, 2, res.n) end
+    return nil
+  end
   RegisterHook = function(path, pre, post)
     local short = tostring(path):match("[^/]+$") or tostring(path)
+    local careful = HEROLESS[tostring(path):match(":([%w_]+)$") or ""] ~= nil
     local function tr(f, tag)
       if type(f) ~= "function" then return f end
       return function(...)
@@ -876,6 +895,7 @@ if not RH_WRAPPED then
           local k = tag .. path
           if HOOKTRACE.last ~= k or HOOKTRACE.lastF ~= S.frames then HOOKTRACE.last = k; HOOKTRACE.lastF = S.frames; pcall(SPT, k) end
         end
+        if careful and RSPW and RSPW.pending then return heroless(f, ...) end
         return f(...)
       end
     end
@@ -1057,7 +1077,7 @@ function whoTick()
     WHO_ON = on
   end
   -- v0.9.171: тип «мальчик» для смертельных ловушек — только пока Шестая у игрока 2
-  local pt = (on and SIX_PLAYER and SIXP and SIXP.on and WHO.ptOk) and true or false
+  local pt = (on and SIX_PLAYER and SIXP and SIXP.on and WHO.ptOk and not (SK and SK.busy)) and true or false   -- v0.9.348: в броске её не бьют
   if pt ~= WHO.pt then WHO.pt = pt; whoCall({ "pton=" .. (pt and 1 or 0) }); log("смертельные ловушки: Шестая игрока 2 для них %s", pt and "как Моно (тип «мальчик»)" or "напарница (как в игре)") end
   if on and S.frames % 900 == 450 then
     local pts = whoCall({ "stats=1" }) or ""; local pl = pts:match("pawntype:[^\n]+"); if pl and pl ~= WHO.lastPt then WHO.lastPt = pl; log("смертельные ловушки: %s", pl) end
@@ -12246,6 +12266,23 @@ SK = SK or { rt = false }
 -- 23.12 20:53:36–38: он уже выбрал Шестую целью и бежал к ней (466 → 408 → 346 см), прыжок посчитан на 346, а до смерти
 -- ещё 0.44 с — снятые приказы погоню не остановили. В сцене игры он стоит. До мига смерти держим его там, где он был в
 -- начале прыжка (не переносим), без скорости и спиной к Шестой
+-- v0.9.348: ХУЛИГАН БИЛ ЕЁ В ПОЛЁТЕ. Пользователь: «напала и повалила, но умерла». Журнал 21:07:25–26, запись: бросок с 147 см,
+-- хулиган уже замахнулся — его анимация удара каждый кадр двигала и разворачивала его лицом к ней (yaw −130 вместо 36), и его
+-- захват убил её в тот же миг, что она его. Теперь с начала броска: удар оборван, ИИ хулигана спит, удары сквозь неё (тип
+-- «напарница», как у Шестой под ИИ), она неуязвима до конца броска
+function skBullyAI(b, on)
+  pcall(function()
+    local c = b.Controller; if not valid(c) then return end
+    c:SetActorTickEnabled(on)
+    for _, x in ipairs(c:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.ActorComponent")) or {}) do pcall(function() x:get():SetComponentTickEnabled(on) end) end
+  end)
+end
+function skStart(b)
+  pcall(function() local oc = compOf(b, "AnimationOverrideComponent"); if valid(oc) then oc:StopAnimationSequenceOverride(true) end end)
+  skBullyAI(b, false)
+  pcall(function() WHO.pt = false; whoCall({ "pton=0" }) end)
+  pcall(function() local hd = dcomp(S.six, "HealthAndDamageComponent"); if valid(hd) then hd.mImmuneToDamage = true end end)
+end
 function skHold(b)
   if not valid(b) then return end
   pcall(function() if valid(b.Controller) then b.Controller:StopMovement() end end)
@@ -12289,7 +12326,11 @@ function sixPairRec()
   f:close()
 end
 function sixKillTick()
-  if not (SIXP and SIXP.on and valid(S.six)) then SK.rt = false; return end
+  -- герои пересозданы или Шестую забрали посреди броска — он кончился
+  if SK.busy and (RSPW and RSPW.pending or not valid(S.six) or addrOf(S.six) ~= SK.busy.six) then
+    SK.busy = nil; log("бросок Шестой: прерван — героев пересоздают")
+  end
+  if not (SIXP and SIXP.on and valid(S.six)) and not SK.busy then SK.rt = false; return end
   if SK.busy then
     local b = nil
     if not SK.busy.killed then
@@ -12318,6 +12359,7 @@ function sixKillTick()
         else res = "нет ln2_kill" end
       else res = valid(b) and "нет данных смерти" or "хулигана нет" end
       local pos = "?"; pcall(function() local l = S.six:K2_GetActorLocation(); pos = string.format("сдвиг Шестой %.0f см", math.sqrt((l.X - SK.busy.x0)^2 + (l.Y - SK.busy.y0)^2)) end)
+      if res ~= "OK" and valid(b) then skBullyAI(b, true) end   -- не умер — пусть живёт как жил
       log("бросок Шестой: хулиган %s — смерть «от Шестой»: %s (%s)", SK.busy.bully, tostring(res), pos)
     end
     if skNow() >= SK.busy.endT then
@@ -12373,7 +12415,8 @@ function sixKillTick()
   local ok, e = pcall(function() oc:PlayAnimationSequenceOverride2(anim, 0, false, 0, 0.1, 0.2) end)
   local len = 21.6; pcall(function() len = anim:GetPlayLength() end)
   local hold = { x = bl.X, y = bl.Y, z = bl.Z, yaw = yaw + SK_OFF.dyaw }
-  SK.busy = { hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
+  SK.busy = { six = addrOf(S.six), hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
+  skStart(best)
   log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; прыжок ×%.2f (%s, тела не мешают %d/4), анимация %s", SK.busy.bully, bd, scale, sc and "масштаб задан" or "масштаб не задан", nb, ok and "идёт" or tostring(e))
 end
 function castSceneTick()
@@ -17599,7 +17642,7 @@ function p2MortalTick()
     pcall(function()
       local hd, mh = dcomp(six, "HealthAndDamageComponent"), dcomp(S.mono, "HealthAndDamageComponent")
       if not (valid(hd) and valid(mh)) then return end
-      local want = mh.mImmuneToDamage
+      local want = mh.mImmuneToDamage or (SK ~= nil and SK.busy ~= nil)   -- v0.9.348: в броске неуязвима, потом снова как Моно
       if hd.mImmuneToDamage ~= want then
         if P2MORT.a ~= addrOf(six) then P2MORT.a, P2MORT.hd, P2MORT.orig = addrOf(six), refOf(hd), hd.mImmuneToDamage end
         hd.mImmuneToDamage = want
@@ -20826,7 +20869,9 @@ function orlTick()
         local an = full:match("PersistentLevel%.([^%.]+)") or ""
         own = SIX_P2_POINTS[lv .. ":" .. an]
       end)
-      if own and SIXP.on then
+      -- v0.9.348: и когда Шестая ещё не у игрока 2 (сразу после смерти: журнал 21:07:34 — приказ пришёл раньше, чем мод её
+      -- взял, условие SIXP.on не прошло, и она ушла ИИ до конца сцены)
+      if own and (SIXP.on or (S.coop and SIX_PLAYER)) then
         r.stage = "p2own"
         pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(S.six) end)
         log("эстафета приказа: %s — сюжетная точка, которую делает игрок 2 (%s): приказ снят, Шестая у игрока 2", nm, own)

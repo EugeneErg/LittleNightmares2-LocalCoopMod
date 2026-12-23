@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.344"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.345"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3163,6 +3163,26 @@ function curtainCoopPossible()
   if sp then return true, "есть спаунер напарницы" end
   return false, "Шестой-напарницы в мире нет"
 end
+-- v0.9.345: РАЗБОР «ЭКРАН ЧЁРНЫЙ 20 С» (20.12 21:36:24, LVL_2_201 после смерти: «не дождался: кооператив»). Пишем, чего именно
+-- не хватило кооперативу: Шестая (чья), спаунер, состояние клона
+function curtainLateWhy()
+  local r = {}
+  local can, why = curtainCoopPossible()
+  r[#r + 1] = "ждать было чего: " .. tostring(can) .. " (" .. tostring(why) .. ")"
+  r[#r + 1] = "coop=" .. tostring(S.coop) .. " AV=" .. tostring(AV and AV.state) .. " пешка=" .. tostring(AV and valid(AV.pawn)) .. " Моно=" .. tostring(valid(S.mono)) .. " Шестая=" .. tostring(valid(S.six))
+  for _, a in ipairs(FindAllOf("BP_SixPawn_C") or {}) do pcall(function()
+    if not valid(a) then return end
+    local c = nil; pcall(function() c = a.Controller end)
+    local l = a:K2_GetActorLocation()
+    r[#r + 1] = string.format("Шестая %s (%.0f,%.0f,%.0f) у %s", a:GetFName():ToString(), l.X, l.Y, l.Z, valid(c) and cname(c) or "никого")
+  end) end
+  for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do pcall(function()
+    if not valid(a) then return end
+    local p = nil; pcall(function() p = a.mPawnReference end)
+    r[#r + 1] = string.format("спаунер %s %s", a:GetFullName():match("([^/%.]+%.[^/]+)$") or "?", valid(p) and "создал" or "пуст")
+  end) end
+  log("занавес (разбор): %s", table.concat(r, " | "))
+end
 function curtainReady()
   if not (S.coop and AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono)) then
     local can, why = curtainCoopPossible()
@@ -4202,6 +4222,7 @@ function curtainTick()
   if CURT.okN >= 10 or late then
     CURT.on = false; CURT.fade = 1.0
     log("занавес: открываю (%s, %.1f с)", late and ("не дождался: " .. tostring(CURT.why)) or "всё на местах", (S.frames - CURT.at) / 30)
+    if late then pcall(curtainLateWhy) end   -- v0.9.345
   end
 end
 

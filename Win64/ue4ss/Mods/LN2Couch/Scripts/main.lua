@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.346"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.347"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12214,7 +12214,29 @@ SK_REACH = 600
 SIX_P2_POINTS = {
   ["LVL_2_201_TeacherBuildup_SixRevenge:SmartPointActor_4"] = "месть хулигану — бросок Шестой (RT)",
 }
-SK_OFF = { fwd = 384, side = 7, dyaw = -5, killAt = 0.44, endAt = 11.6 }
+-- v0.9.347: ЗАМЕРЫ ПАРЫ (мосты pair7k/pair7m — обе анимации на куклах; запись pair_rec 23.12 20:59). Пользователь: «она его
+-- душила в одной точке, а он валялся в другой». jump — полный путь прыжка (357 см: v0.9.343 с масштабом 1; в записи
+-- v0.9.346 — 336 к 1.05 с, где её остановило его тело, и ещё ~20). 384 было неверно: это расстояние между точками сцены, а
+-- перед прыжком игра ещё подводит Шестую (ANIM_Six_BullyRevange). past/left — где её корень относительно его корня, когда
+-- её ладони у его шеи (ладони 8–12 см впереди неё, голова 45 см впереди него и 15 левее): на 35 см дальше и 16 левее.
+-- drift — путь прыжка идёт на 2.5° левее её поворота; dyaw — к концу она поворачивается на 5.5° влево, он лежит так же.
+-- killAt 0.44: его голова падает (0.15–0.25 с его анимации) вместе с её ладонями (0.6–0.75 с её). endAt: шею сворачивает до
+-- 12.5 с, к 14.5 уже поднялась. Время — игровое (os.clock при малом числе кадров бежит быстрее анимации)
+SK_OFF = { jump = 357, past = 35, left = 16, drift = 2.5, dyaw = -5.5, killAt = 0.44, endAt = 14.5 }
+function skNow()
+  local t = nil; pcall(function() t = UEHelpers.GetGameplayStatics():GetTimeSeconds(S.pc1) end)
+  return type(t) == "number" and t or os.clock()
+end
+-- его тело её больше не останавливает (запись: стала в 44 см от него, не долетев 74); обратно не включаем — он мёртв
+function skNoBlock(a, b)
+  local n = 0
+  for _, x in ipairs({ { a, b }, { b, a } }) do
+    for _, f in ipairs({ "CapsuleComponent", "Mesh" }) do
+      if pcall(function() x[1][f]:IgnoreActorWhenMoving(x[2], true) end) then n = n + 1 end
+    end
+  end
+  return n
+end
 -- v0.9.343 (пользователь): «хулиган сдвинулся — так не надо, пусть прыгает к тому месту, где он» и «после убийства Шестая ещё
 -- секунд десять просто стоит — давай срежем». Хулигана больше не двигаем (только разворачиваем спиной к ней — так падает его
 -- парная анимация); прыжок Шестой растягиваем/сжимаем до расстояния до него: корневое движение анимации × (расстояние / 384)
@@ -12274,7 +12296,7 @@ function sixKillTick()
       for _, x in ipairs(FindAllOf("BP_BullyPawn_C") or {}) do if valid(x) and x:GetFName():ToString() == SK.busy.bully then b = x end end
       skHold(b)
     end
-    if os.clock() >= SK.busy.killT and not SK.busy.killed then
+    if skNow() >= SK.busy.killT and not SK.busy.killed then
       SK.busy.killed = true
       -- v0.9.341: из Lua нельзя: второй параметр Kill — мягкая ссылка (TSoftObjectPtr), UE4SS скопировал в неё объект →
       -- фатал 21:19:42 (VCRUNTIME140 memcpy). v0.9.342: Kill зовёт ln2couch.dll (ln2_kill) — мягкая ссылка собрана движком
@@ -12298,8 +12320,8 @@ function sixKillTick()
       local pos = "?"; pcall(function() local l = S.six:K2_GetActorLocation(); pos = string.format("сдвиг Шестой %.0f см", math.sqrt((l.X - SK.busy.x0)^2 + (l.Y - SK.busy.y0)^2)) end)
       log("бросок Шестой: хулиган %s — смерть «от Шестой»: %s (%s)", SK.busy.bully, tostring(res), pos)
     end
-    if os.clock() >= SK.busy.endT then
-      local pos = "?"; pcall(function() local l = S.six:K2_GetActorLocation(); pos = string.format("(%.0f,%.0f), сдвиг %.0f см", l.X, l.Y, math.sqrt((l.X - SK.busy.x0)^2 + (l.Y - SK.busy.y0)^2)) end)
+    if skNow() >= SK.busy.endT then
+      local pos = "?"; pcall(function() local l = S.six:K2_GetActorLocation(); pos = string.format("(%.0f,%.0f), сдвиг %.0f см, мимо расчётного места на %.0f см", l.X, l.Y, math.sqrt((l.X - SK.busy.x0)^2 + (l.Y - SK.busy.y0)^2), math.sqrt((l.X - SK.busy.tx)^2 + (l.Y - SK.busy.ty)^2)) end)
       pcall(function() local oc = S.anim.mAnimOverrideComponent; if not valid(oc) then oc = compOf(S.six, "AnimationOverrideComponent") end; oc:StopAnimationSequenceOverride(true) end)
       pcall(function() S.six.AnimRootMotionTranslationScale = 1.0 end)
       SK.busy = nil; log("бросок Шестой: закончен — Шестая снова у игрока 2, она в %s", pos)
@@ -12333,11 +12355,16 @@ function sixKillTick()
   if not valid(anim) then pcall(function() LoadAsset("/Game/GameplayLogic/DeathHandlers/BullyDeath_SixRevange.BullyDeath_SixRevange") end); log("бросок Шестой: анимации нет"); return end
   pcall(function() LoadAsset("/Game/GameplayLogic/DeathHandlers/BullyDeath_SixRevange.BullyDeath_SixRevange") end)
   local bl = best:K2_GetActorLocation()
-  local yaw = math.deg(math.atan(bl.Y - sl6.Y, bl.X - sl6.X))
+  -- куда должен прийти её корень, чтобы ладони легли ему на шею
+  local ux, uy = (bl.X - sl6.X) / math.max(bd, 1), (bl.Y - sl6.Y) / math.max(bd, 1)
+  local tx = bl.X + ux * SK_OFF.past + uy * SK_OFF.left - sl6.X   -- «влево» в осях движка: (uy, -ux)
+  local ty = bl.Y + uy * SK_OFF.past - ux * SK_OFF.left - sl6.Y
+  local yaw = math.deg(math.atan(ty, tx)) + SK_OFF.drift
   pcall(function() S.six:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, false) end)
+  local nb = skNoBlock(S.six, best)
   pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(best) end)
   pcall(function() best:K2_SetActorRotation({ Pitch = 0, Yaw = yaw + SK_OFF.dyaw, Roll = 0 }, false) end)
-  local scale = bd / SK_OFF.fwd
+  local scale = math.sqrt(tx * tx + ty * ty) / SK_OFF.jump
   -- v0.9.344: SetAnimRootMotionTranslationScale в этой сборке не UFunction (мост rm6k: «attempt to call a TrivialObject»),
   -- а свойство ACharacter.AnimRootMotionTranslationScale читается и пишется (BP_SixPawn_C < … < Character)
   local sc = pcall(function() S.six.AnimRootMotionTranslationScale = scale end)
@@ -12346,8 +12373,8 @@ function sixKillTick()
   local ok, e = pcall(function() oc:PlayAnimationSequenceOverride2(anim, 0, false, 0, 0.1, 0.2) end)
   local len = 21.6; pcall(function() len = anim:GetPlayLength() end)
   local hold = { x = bl.X, y = bl.Y, z = bl.Z, yaw = yaw + SK_OFF.dyaw }
-  SK.busy = { hold = hold, bully = best:GetFName():ToString(), killT = os.clock() + SK_OFF.killAt, endT = os.clock() + math.min(len, SK_OFF.endAt), x0 = sl6.X, y0 = sl6.Y }
-  log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; прыжок ×%.2f (%s), анимация %s", SK.busy.bully, bd, scale, sc and "масштаб задан" or "масштаб не задан", ok and "идёт" or tostring(e))
+  SK.busy = { hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
+  log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; прыжок ×%.2f (%s, тела не мешают %d/4), анимация %s", SK.busy.bully, bd, scale, sc and "масштаб задан" or "масштаб не задан", nb, ok and "идёт" or tostring(e))
 end
 function castSceneTick()
   pcall(castWalkTick)

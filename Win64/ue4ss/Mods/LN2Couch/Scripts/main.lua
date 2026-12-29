@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.348"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.349"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -791,10 +791,15 @@ function perfDump()
   local rows = {}
   for k, t in pairs(PERF.t) do rows[#rows + 1] = { k = k, t = t, n = PERF.n[k] } end
   table.sort(rows, function(a, b) return a.t > b.t end)
-  local f = io.open(DIR .. "perf.txt", "w")
+  -- v0.9.349: последние замеры не затираются: до ~200 КБ в perf.txt, прошлое — в perf_prev.txt
+  PERF.size = PERF.size or 1e9
+  if PERF.size > 200000 then pcall(function() os.remove(DIR .. "perf_prev.txt"); os.rename(DIR .. "perf.txt", DIR .. "perf_prev.txt") end); PERF.size = 0 end
+  local f = io.open(DIR .. "perf.txt", "a")
   if f then
-    f:write(string.format("%s %s — за %.1f с, тактов мода %d (%.1f в с). Время мода в мс за секунду:\n", os.date("%H:%M:%S"), VERSION, span, PERF.frames, PERF.frames / span))
-    for i = 1, math.min(#rows, 40) do local r = rows[i]; f:write(string.format("%8.2f мс/с  %8d вызовов  %s\n", r.t * 1000 / span, r.n, r.k)) end
+    f:write(string.format("%s %s — за %.1f с, тактов мода %d (%.1f в с), журнал %s, экран %s, канал %s. Время мода в мс за секунду:\n", os.date("%H:%M:%S"), VERSION, span, PERF.frames, PERF.frames / span,
+      LOGS_ON and "вкл" or "выкл", (SPL and SPL.on) and "разделён" or "общий", (DIRECT and DIRECT.fn) and "прямой" or "файлы"))
+    for i = 1, math.min(#rows, 60) do local r = rows[i]; f:write(string.format("%8.2f мс/с  %8d вызовов  %s\n", r.t * 1000 / span, r.n, r.k)) end
+    f:write("\n"); PERF.size = PERF.size + 60 * 70
     f:close()
   end
   PERF.t, PERF.n, PERF.since, PERF.frames = {}, {}, now, 0
@@ -804,6 +809,18 @@ end
 local function step(s) log("шаг: %s", s) end
 -- v3.99: удаляемые движком игроки, герои и камеры — не в счёт (до уборки
 -- мусора они ещё находятся поиском, но пользоваться ими нельзя)
+-- v0.9.349: замер — и общие «кирпичи», из которых складывается время проверок. Время вложенное: оно уже входит в строки
+-- проверок выше, складывать их нельзя
+PERF.part = {}
+function perfPart(k, fn)
+  if type(fn) ~= "function" then return fn end
+  k = "  в том числе: " .. k; PERF.part[k] = true
+  return perfWrap(k, fn)
+end
+FindAllOf = perfPart("поиск всех объектов класса (FindAllOf)", FindAllOf)
+FindFirstOf = perfPart("поиск первого объекта класса (FindFirstOf)", FindFirstOf)
+StaticFindObject = perfPart("поиск объекта по имени (StaticFindObject)", StaticFindObject)
+io.open = perfPart("открытие файлов (io.open)", io.open)
 local FAO_RAW = FindAllOf
 local FAO_DYING = { PlayerController = true, BP_PlayerPawnController_C = true, BP_PlayerPawn_C = true, BP_SixPawn_C = true,
   PlayerCameraManager = true, CameraManager = true, CameraActor = true, AIController = true, BP_PlaypalAIController_C = true }
@@ -956,8 +973,32 @@ function whoToStrAddr()
 end
 WHO_ON = false
 WHO_ENABLED = true
+-- v0.9.349: РАЗГОВОР С БИБЛИОТЕКОЙ БЕЗ ФАЙЛОВ. Замер 23.12 (v0.9.347, perf.txt): мод занимал 590 мс каждой секунды, такт —
+-- 78 мс, 7,6 тактов/с вместо 30; один peekRun ≈ 2 мс (heroSpawnGuard: 180 вызовов, в каждом один peekRun, 2,2 мс), потому
+-- что запрос и ответ шли через файлы на диске. Теперь запрос — строка-аргумент, ответ — возвращённая строка (ln2_direct,
+-- через функции Lua, которые UE4SS экспортирует сам). Нет их или проба не прошла — работаем по-старому, через файлы
+DIRECT = DIRECT or {}
+function directCall(req)
+  if DIRECT.fn == nil then
+    DIRECT.fn = false
+    local fn, err = nil, "нет package.loadlib"
+    if package and package.loadlib then fn, err = package.loadlib(NATIVE_DLL, "ln2_direct") end
+    if fn then
+      local ok, r = pcall(fn, "t")
+      if ok and r == "ok" then DIRECT.fn = fn else err = "проба не прошла: " .. tostring(r) end
+    end
+    if DIRECT.fn then log("библиотека: прямой канал работает (без файлов)")
+    else log("библиотека: прямого канала нет (%s) — работаю через файлы", tostring(err)) end
+  end
+  if not DIRECT.fn then return nil end
+  local ok, r = pcall(DIRECT.fn, req)
+  if ok and type(r) == "string" then return r end
+  return nil
+end
 function whoCall(t)
   if not WHO.fn then return nil end
+  local d = directCall("w" .. table.concat(t, "\n") .. "\n")
+  if d then return d end
   local f = io.open(DIR .. "native/who_req.txt", "w"); if not f then return nil end
   for _, l in ipairs(t) do f:write(l, "\n") end
   f:close()
@@ -2018,6 +2059,17 @@ function peekRun(reqs)
   -- обрезались: refsMake на 141 деталь LVL_4_117 вернул 64 ссылки — на экране Моно прятались 64 детали из 141 (стена
   -- обоев видна; так же в любой части больше 64 деталей). Режем на пачки по 64, ответы склеиваем по порядку
   local out = {}
+  -- v0.9.349: прямой канал — без файлов и без деления на пачки
+  if DIRECT.fn ~= false and #reqs > 0 then
+    local q = {}
+    for j = 1, #reqs do q[j] = string.format("%x %d", reqs[j][1], reqs[j][2]) end
+    local d = directCall("p" .. table.concat(q, "\n") .. "\n")
+    if d then
+      for l in d:gmatch("[^\n]+") do out[#out + 1] = l end
+      for j = #out + 1, #reqs do out[j] = "ERR" end
+      return out
+    end
+  end
   for s0 = 1, math.max(#reqs, 1), 64 do
     local f = io.open(DIR .. "native/peek_req.txt", "w"); if not f then return nil end
     for j = s0, math.min(s0 + 63, #reqs) do local r = reqs[j]; f:write(string.format("%x %d\n", r[1], r[2])) end
@@ -2406,6 +2458,7 @@ function rmTick()
 end
 SPR = SPR or {}
 function sprTick()
+  if not LOGS_ON then return end   -- v0.9.349: только разбор для журнала, без журнала не нужен
   if not (S.coop and valid(S.pc1)) then return end
   local cm = nil; pcall(function() cm = S.pc1.PlayerCameraManager end)
   if not valid(cm) then return end
@@ -12295,6 +12348,7 @@ end
 SKR = SKR or { n = 0 }
 function sixPairRec()
   if SKR.n > 12000 then return end
+  if not (SK and SK.busy) then SKR.on = false; return end   -- v0.9.349: только во время броска (раньше — вся игра, искажало замер)
   if S.frames % 10 ~= 0 and not SKR.on then return end
   local six = nil
   for _, a in ipairs(FindAllOf("BP_SixPawn_C") or {}) do if valid(a) then six = a end end
@@ -12325,7 +12379,13 @@ function sixPairRec()
   f:write(string.format("%.3f %s%s Ш %.0f,%.0f,%.0f y%.0f т=%s | %s\n", os.clock(), S.coop and "кооп" or "один", SK.busy and " БРОСОК" or "", sl.X, sl.Y, sl.Z, six:K2_GetActorRotation().Yaw, bone(six), table.concat(r, " | ")))
   f:close()
 end
+-- v0.9.349: БИТВА ШЕСТОЙ НЕ ДОДЕЛАНА — в выпуск не идёт. Бросок и сцена мести под игроком 2 работают только там, где рядом с
+-- модом лежит dev_fight.txt (на компьютере разработки; *.txt в git не попадают). Без файла — как в игре: в сцене мести
+-- Шестую ведёт ИИ. Доделали — убрать проверку SIX_FIGHT
+SIX_FIGHT = false
+do local f = io.open(DIR .. "dev_fight.txt", "r"); if f then SIX_FIGHT = true; f:close() end end
 function sixKillTick()
+  if not SIX_FIGHT then return end
   -- герои пересозданы или Шестую забрали посреди броска — он кончился
   if SK.busy and (RSPW and RSPW.pending or not valid(S.six) or addrOf(S.six) ~= SK.busy.six) then
     SK.busy = nil; log("бросок Шестой: прерван — героев пересоздают")
@@ -20867,7 +20927,7 @@ function orlTick()
         local full = spl:GetFullName()
         local lv = full:match("/(LVL_[^%.]+)%.") or ""
         local an = full:match("PersistentLevel%.([^%.]+)") or ""
-        own = SIX_P2_POINTS[lv .. ":" .. an]
+        own = SIX_FIGHT and SIX_P2_POINTS[lv .. ":" .. an] or nil
       end)
       -- v0.9.348: и когда Шестая ещё не у игрока 2 (сразу после смерти: журнал 21:07:34 — приказ пришёл раньше, чем мод её
       -- взял, условие SIXP.on не прошло, и она ушла ИИ до конца сцены)

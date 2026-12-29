@@ -20,6 +20,7 @@
  * While the game is running the dll is locked — build under a new name and change it in main.lua (NATIVE_DLL).
  */
 #include <windows.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -850,20 +851,41 @@ static int hookFunc(const char *v, void ***slot, NativeFn *prev, void *fn, char 
     return 1;
 }
 
-static void writeWhoOut(const char *msg)
+/* growing text buffer: answers of the direct channel (ln2_direct) */
+typedef struct { char *p; size_t n, cap; } Buf;
+static int bufRoom(Buf *b, size_t more)
 {
-    FILE *f = fopen("ue4ss/Mods/LN2Couch/native/who_out.txt", "w");
-    if (!f) return;
-    fprintf(f, "%s\ninstalled=%d gp=%d gc=%d playpal=%d names=%d on=%d block=%d owner=%d slot=%p prev=%p mono=%p clone=%p offs=%d,%d,%d,%d excl=%d radius=%.0f\n",
+    if (b->n + more + 1 <= b->cap) return 1;
+    size_t c = b->cap ? b->cap : 4096; while (c < b->n + more + 1) c *= 2;
+    char *q = (char *)realloc(b->p, c); if (!q) return 0;
+    b->p = q; b->cap = c; return 1;
+}
+static void bufPrintf(Buf *b, const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt); int k = vsnprintf(NULL, 0, fmt, ap); va_end(ap);
+    if (k <= 0 || !bufRoom(b, (size_t)k)) return;
+    va_start(ap, fmt); vsnprintf(b->p + b->n, (size_t)k + 1, fmt, ap); va_end(ap);
+    b->n += (size_t)k;
+}
+
+static void whoAnswer(Buf *f, const char *msg)
+{
+    bufPrintf(f, "%s\ninstalled=%d gp=%d gc=%d playpal=%d names=%d on=%d block=%d owner=%d slot=%p prev=%p mono=%p clone=%p offs=%d,%d,%d,%d excl=%d radius=%.0f\n",
         msg, g_slot != 0, g_slotGP != 0, g_slotGC != 0, g_slotPP != 0, g_toStr != 0, g_on, g_block, g_ownerRule, (void *)g_slot, (void *)g_prev, g_mono, g_clone,
         offRoot, offRel, offOwner, offAttach, nExcl, g_radius);
-    fprintf(f, "calls=%lld mono=%lld clone=%lld keep=%lld own=%lld excl=%lld far=%lld noactor=%lld noloc=%lld viaframe=%lld last=%p lastClone=%p\n",
+    bufPrintf(f, "calls=%lld mono=%lld clone=%lld keep=%lld own=%lld excl=%lld far=%lld noactor=%lld noloc=%lld viaframe=%lld last=%p lastClone=%p\n",
         st_calls, st_mono, st_clone, st_keep, st_own, st_excl, st_far, st_noactor, st_noloc, st_viaFrame, st_lastCaller, st_lastCloneCaller);
-    fprintf(f, "pawntype: hook=%d on=%d boy=%d traps=%d asked=%lld asBoy=%lld\n", g_slotPT != 0, g_ptOn, g_ptBoy, g_nPtSub, st_pt, st_ptKill);
-    fprintf(f, "pawnmask: hook=%d asked=%lld asBoy=%lld\n", g_slotMT != 0, st_mt, st_mtKill);
-    fprintf(f, "keepsix: hook=%d on=%d destroy=%lld skipped=%lld\n", g_slotDA != 0, g_keepSix, st_da, st_daSkip);
-    fprintf(f, "aictl: cls=%p pc=%p pawnoff=%d mapped=%lld\n", g_ctlCls, g_pcCls, g_ctlPawnOff, st_ctl);
-    fclose(f);
+    bufPrintf(f, "pawntype: hook=%d on=%d boy=%d traps=%d asked=%lld asBoy=%lld\n", g_slotPT != 0, g_ptOn, g_ptBoy, g_nPtSub, st_pt, st_ptKill);
+    bufPrintf(f, "pawnmask: hook=%d asked=%lld asBoy=%lld\n", g_slotMT != 0, st_mt, st_mtKill);
+    bufPrintf(f, "keepsix: hook=%d on=%d destroy=%lld skipped=%lld\n", g_slotDA != 0, g_keepSix, st_da, st_daSkip);
+    bufPrintf(f, "aictl: cls=%p pc=%p pawnoff=%d mapped=%lld\n", g_ctlCls, g_pcCls, g_ctlPawnOff, st_ctl);
+}
+static void writeWhoOut(const char *msg)
+{
+    Buf b = {0}; whoAnswer(&b, msg);
+    FILE *f = fopen("ue4ss/Mods/LN2Couch/native/who_out.txt", "w");
+    if (f) { if (b.n) fwrite(b.p, 1, b.n, f); fclose(f); }
+    free(b.p);
 }
 
 /* who_spy.txt: entries that are new or changed since the last dump.
@@ -889,17 +911,14 @@ static void dumpSpy(int all)
     fclose(f);
 }
 
-__declspec(dllexport) int ln2_who(void *L)
+/* one request line "key=value" */
+static void whoLine(char *line, char *msg, size_t msgn)
 {
-    (void)L;
-    FILE *f = fopen("ue4ss/Mods/LN2Couch/native/who_req.txt", "r");
-    if (!f) { writeWhoOut("нет who_req.txt"); return 0; }
-    char line[512]; char msg[256] = "ok";
-    while (fgets(line, sizeof line, f)) {
+    do {
         char *eq = strchr(line, '='); if (!eq) continue;
         *eq = 0; char *k = line; char *v = eq + 1;
         v[strcspn(v, "\r\n")] = 0;
-        if (!strcmp(k, "install")) hookFunc(v, &g_slot, &g_prev, (void *)thunk, msg, sizeof msg);
+        if (!strcmp(k, "install")) hookFunc(v, &g_slot, &g_prev, (void *)thunk, msg, msgn);
         else if (!strcmp(k, "installgp")) { char m2[64]; hookFunc(v, &g_slotGP, &g_prevGP, (void *)thunkGP, m2, sizeof m2); }
         else if (!strcmp(k, "installgc")) { char m2[64]; hookFunc(v, &g_slotGC, &g_prevGC, (void *)thunkGC, m2, sizeof m2); }
         else if (!strcmp(k, "installpp")) { char m2[64]; hookFunc(v, &g_slotPP, &g_prevPP, (void *)thunkPP, m2, sizeof m2); }
@@ -956,7 +975,7 @@ __declspec(dllexport) int ln2_who(void *L)
             g_uoa = (unsigned char *)hexp(v); g_uoaOk = 0;
             if (g_slot) { void *fobj = (char *)g_slot - OFF_FUNC; if (readable((char *)fobj + 0xC, 4)) g_uoaOk = uoAlive(fobj, *(int *)((char *)fobj + 0xC)); }
             if (!g_uoaOk) g_uoa = 0;
-            snprintf(msg, sizeof msg, "список объектов: %s", g_uoaOk ? "проверен" : "НЕ сходится");
+            snprintf(msg, msgn, "список объектов: %s", g_uoaOk ? "проверен" : "НЕ сходится");
         }
         else if (!strcmp(k, "track")) trackAdd(hexp(v));
         else if (!strcmp(k, "untrackall")) g_ntrack = 0;
@@ -973,11 +992,19 @@ __declspec(dllexport) int ln2_who(void *L)
             void *pz = hexp(v); MEMORY_BASIC_INFORMATION mi;
             if (readable(pz, 4) && VirtualQuery(pz, &mi, sizeof mi) && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY)))
                 *(volatile int *)pz = 0;
-            else snprintf(msg, sizeof msg, "zero32: память не пишется");
+            else snprintf(msg, msgn, "zero32: память не пишется");
         }
         else if (!strcmp(k, "spy")) dumpSpy(atoi(v) == 2);
         else if (!strcmp(k, "stats")) { }
-    }
+    } while (0);
+}
+__declspec(dllexport) int ln2_who(void *L)
+{
+    (void)L;
+    FILE *f = fopen("ue4ss/Mods/LN2Couch/native/who_req.txt", "r");
+    if (!f) { writeWhoOut("нет who_req.txt"); return 0; }
+    char line[512]; char msg[256] = "ok";
+    while (fgets(line, sizeof line, f)) whoLine(line, msg, sizeof msg);
     fclose(f);
     writeWhoOut(msg);
     return 0;
@@ -1308,6 +1335,81 @@ __declspec(dllexport) int ln2_peek(void *L)
     }
     fclose(rq); fclose(out);
     return 0;
+}
+
+/* ======================================================================= ln2_direct */
+/*
+ * v0.9.349: requests without files. Every peekRun/whoCall used to write a request file, call the library and read an
+ * answer file; measured 23.12: about 2 ms per call, dozens of calls per mod tick. Here the request is the Lua string
+ * argument and the answer is the returned string. UE4SS exports the methods of its own Lua wrapper class
+ * (RC::LuaMadeSimple::Lua), so nothing is assumed about the layout of lua_State. If an export is missing, returns
+ * nothing (nil in Lua) and the mod keeps using the files.
+ *   ln2_direct("p<addr hex> <size>\n...")  -> one line per request, hex bytes or ERR (as ln2_peek, any number of lines)
+ *   ln2_direct("w<key>=<value>\n...")      -> the same text as who_out.txt
+ *   ln2_direct("t")                        -> "ok" (self test)
+ */
+typedef struct { const char *p; size_t n; } SView;
+typedef void  (*LuaCtorFn)(void *self, void *L);
+typedef void *(*LuaGetStrFn)(void *self, SView *ret, int idx);
+typedef void  (*LuaSetStrFn)(void *self, const char *p, size_t n);
+typedef int   (*LuaSizeFn)(void *self);
+typedef unsigned char (*LuaIsFn)(void *self, int idx);
+static LuaCtorFn fnLuaCtor; static LuaGetStrFn fnLuaGet; static LuaSetStrFn fnLuaSet; static LuaSizeFn fnLuaSize; static LuaIsFn fnLuaIs;
+static int g_luaApi = 0;   /* 0 not looked up, 1 found, -1 missing */
+static int luaApi(void)
+{
+    if (g_luaApi) return g_luaApi > 0;
+    HMODULE m = GetModuleHandleA("UE4SS.dll");
+    if (m) {
+        fnLuaCtor = (LuaCtorFn)(void *)GetProcAddress(m, "??0Lua@LuaMadeSimple@RC@@QEAA@PEAUlua_State@@@Z");
+        fnLuaGet  = (LuaGetStrFn)(void *)GetProcAddress(m, "?get_string@Lua@LuaMadeSimple@RC@@QEBA?AV?$basic_string_view@DU?$char_traits@D@std@@@std@@H@Z");
+        fnLuaSet  = (LuaSetStrFn)(void *)GetProcAddress(m, "?set_string@Lua@LuaMadeSimple@RC@@QEBAXPEBD_K@Z");
+        fnLuaSize = (LuaSizeFn)(void *)GetProcAddress(m, "?get_stack_size@Lua@LuaMadeSimple@RC@@QEBAHXZ");
+        fnLuaIs   = (LuaIsFn)(void *)GetProcAddress(m, "?is_string@Lua@LuaMadeSimple@RC@@QEBA_NH@Z");
+    }
+    g_luaApi = (fnLuaCtor && fnLuaGet && fnLuaSet && fnLuaSize && fnLuaIs) ? 1 : -1;
+    return g_luaApi > 0;
+}
+static void peekText(const char *q, Buf *b)
+{
+    static const char hx[] = "0123456789abcdef";
+    while (*q) {
+        char *e; unsigned long long a = strtoull(q, &e, 16); if (e == q) break;
+        q = e; long n = strtol(q, &e, 10); if (e == q) break;
+        q = e; while (*q == '\r' || *q == '\n' || *q == ' ') q++;
+        if (n <= 0 || n > 512 || !peek_rvOK((void *)(uintptr_t)a, (size_t)n)) { bufPrintf(b, "ERR\n"); continue; }
+        if (!bufRoom(b, (size_t)n * 2 + 1)) return;
+        const unsigned char *p = (const unsigned char *)(uintptr_t)a; char *o = b->p + b->n;
+        for (long i = 0; i < n; i++) { *o++ = hx[p[i] >> 4]; *o++ = hx[p[i] & 15]; }
+        *o++ = '\n'; b->n += (size_t)n * 2 + 1;
+    }
+}
+static void whoText(const char *q, Buf *b)
+{
+    char line[512], msg[256] = "ok";
+    while (*q) {
+        size_t k = strcspn(q, "\n"), c = k < sizeof line - 1 ? k : sizeof line - 1;
+        memcpy(line, q, c); line[c] = 0; whoLine(line, msg, sizeof msg);
+        q += k; if (*q) q++;
+    }
+    whoAnswer(b, msg);
+}
+__declspec(dllexport) int ln2_direct(void *L)
+{
+    /* the wrapper object is only fields (its constructor stores the state and zeroes the rest, 0xA8 bytes); 1 KB is ample */
+    unsigned long long self[128];
+    if (!L || !luaApi()) return 0;
+    memset(self, 0, sizeof self); fnLuaCtor(self, L);
+    if (fnLuaSize(self) != 1 || !fnLuaIs(self, 1)) return 0;
+    static Buf out; out.n = 0;
+    SView q = {0}; fnLuaGet(self, &q, 1);   /* also takes the argument off the stack; the caller still holds the string */
+    if (!q.p || !bufRoom(&out, 16)) return 0;
+    if (q.p[0] == 'p') peekText(q.p + 1, &out);
+    else if (q.p[0] == 'w') whoText(q.p + 1, &out);
+    else if (q.p[0] == 't') bufPrintf(&out, "ok");
+    else return 0;
+    fnLuaSet(self, out.p, out.n);
+    return 1;
 }
 
 /* ======================================================================= ln2_poke */

@@ -48,6 +48,8 @@ $game = 'Little_Nightmares_II_Enhanced-Win64-Shipping'
 $seq = 0
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $lastCheck = 0
+$mva = $null; $ver = 0
+try { $mmf = [System.IO.MemoryMappedFiles.MemoryMappedFile]::CreateOrOpen('Local\LN2Couch_pads', 1024); $mva = $mmf.CreateViewAccessor() } catch { $mva = $null }
 while ($true) {
     $seq++
     $sb = New-Object System.Text.StringBuilder
@@ -80,10 +82,20 @@ while ($true) {
         foreach ($e in $vq) { if ($e[0] -le $now) { [LN2XInput]::Vib([uint32]$e[1], [uint16]$e[2], [uint16]$e[2]) } else { [void]$keep.Add($e) } }
         $vq = $keep
     }
-    try {
+    # v0.9.350: через общую память — мод читает без диска. Файл остаётся запасным путём
+    if ($mva) {
+        try {
+            $by = [System.Text.Encoding]::ASCII.GetBytes($sb.ToString())
+            $ver += 2
+            $mva.Write(0, [int]($ver - 1)); [System.Threading.Thread]::MemoryBarrier()
+            $mva.WriteArray(8, $by, 0, $by.Length); $mva.Write(4, [int]$by.Length)
+            [System.Threading.Thread]::MemoryBarrier(); $mva.Write(0, [int]$ver)
+        } catch {}
+    }
+    if (-not $mva -or $mva.ReadInt32(1020) -ne 1 -or $seq % 20 -eq 1) { try {
         [System.IO.File]::WriteAllText($tmp, $sb.ToString())
         [System.IO.File]::Copy($tmp, $out, $true)
-    } catch {}
+    } catch {} }
     # раз в 3 с: если игры нет — выходим
     if ($sw.ElapsedMilliseconds - $lastCheck -gt 3000) {
         $lastCheck = $sw.ElapsedMilliseconds

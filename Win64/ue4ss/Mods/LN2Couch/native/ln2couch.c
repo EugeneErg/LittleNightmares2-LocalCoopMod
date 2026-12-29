@@ -27,6 +27,110 @@
 #include <stdlib.h>
 #include <math.h>
 
+/* growing text buffer: answers of the direct channel (ln2_direct) */
+typedef struct { char *p; size_t n, cap; } Buf;
+static int bufRoom(Buf *b, size_t more)
+{
+    if (b->n + more + 1 <= b->cap) return 1;
+    size_t c = b->cap ? b->cap : 4096; while (c < b->n + more + 1) c *= 2;
+    char *q = (char *)realloc(b->p, c); if (!q) return 0;
+    b->p = q; b->cap = c; return 1;
+}
+static void bufPrintf(Buf *b, const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt); int k = vsnprintf(NULL, 0, fmt, ap); va_end(ap);
+    if (k <= 0 || !bufRoom(b, (size_t)k)) return;
+    va_start(ap, fmt); vsnprintf(b->p + b->n, (size_t)k + 1, fmt, ap); va_end(ap);
+    b->n += (size_t)k;
+}
+
+/*
+ * v0.9.350: request/answer "files" in memory. Every ln2_* function reads <x>_req.txt and writes <x>_out.txt. When it is
+ * called through ln2_direct, these two kinds of files are memory buffers; any other path, and any call outside
+ * ln2_direct, is a real file as before. So the functions themselves stay unchanged (FILE/fopen/... are redefined below).
+ */
+typedef struct { FILE *f; int mem; const char *in; Buf b; char name[40]; } IOF;
+typedef struct IoCtx { const char *reqName, *req; Buf *out; DWORD tid; struct IoCtx *prev; } IoCtx;
+static IoCtx *g_io;
+static const char *ioBase(const char *p) { const char *q = p; for (; *p; p++) if (*p == '/' || *p == '\\') q = p + 1; return q; }
+static int ioEnds(const char *s, const char *e) { size_t a = strlen(s), b = strlen(e); return a >= b && !strcmp(s + a - b, e); }
+static IOF *io_open(const char *path, const char *mode)
+{
+    const char *n = ioBase(path);
+    IoCtx *c = g_io && g_io->tid == GetCurrentThreadId() ? g_io : NULL;
+    IOF *h = (IOF *)calloc(1, sizeof *h); if (!h) return NULL;
+    if (c && mode[0] == 'w' && ioEnds(n, "_out.txt") && strlen(n) < sizeof h->name) { h->mem = 2; strcpy(h->name, n); return h; }
+    if (c && mode[0] == 'r' && c->reqName && !strcmp(c->reqName, n)) { h->mem = 1; h->in = c->req; return h; }
+    h->f = fopen(path, mode);
+    if (!h->f) { free(h); return NULL; }
+    return h;
+}
+static int io_close(IOF *h)
+{
+    if (!h) return 0;
+    if (h->mem == 2 && g_io) { Buf *o = g_io->out; bufPrintf(o, "%s %llu\n", h->name, (unsigned long long)h->b.n);
+        if (h->b.n && bufRoom(o, h->b.n)) { memcpy(o->p + o->n, h->b.p, h->b.n); o->n += h->b.n; o->p[o->n] = 0; } }
+    free(h->b.p);
+    if (h->f) fclose(h->f);
+    free(h); return 0;
+}
+static int io_flush(IOF *h) { return h && h->f ? fflush(h->f) : 0; }
+static int io_printf(IOF *h, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
+static int io_printf(IOF *h, const char *fmt, ...)
+{
+    va_list ap; int k;
+    if (h->f) { va_start(ap, fmt); k = vfprintf(h->f, fmt, ap); va_end(ap); return k; }
+    va_start(ap, fmt); k = vsnprintf(NULL, 0, fmt, ap); va_end(ap);
+    if (k <= 0 || !bufRoom(&h->b, (size_t)k)) return k;
+    va_start(ap, fmt); vsnprintf(h->b.p + h->b.n, (size_t)k + 1, fmt, ap); va_end(ap);
+    h->b.n += (size_t)k; return k;
+}
+static size_t io_write(const void *p, size_t sz, size_t n, IOF *h)
+{
+    if (h->f) return fwrite(p, sz, n, h->f);
+    if (!bufRoom(&h->b, sz * n)) return 0;
+    memcpy(h->b.p + h->b.n, p, sz * n); h->b.n += sz * n; h->b.p[h->b.n] = 0; return n;
+}
+static char *io_gets(char *d, int n, IOF *h)
+{
+    if (h->f) return fgets(d, n, h->f);
+    if (!h->in || !*h->in || n < 2) return NULL;
+    int i = 0; while (i < n - 1 && h->in[0]) { char c = *h->in++; d[i++] = c; if (c == '\n') break; }
+    d[i] = 0; return d;
+}
+/* the formats used here: blanks, %<n>s %llx %d %ld %f */
+static int io_scanf(IOF *h, const char *fmt, ...)
+{
+    va_list ap; int got = 0; va_start(ap, fmt);
+    if (h->f) { got = vfscanf(h->f, fmt, ap); va_end(ap); return got; }
+    const char *q = h->in ? h->in : "";
+    while (*fmt) {
+        if (*fmt == ' ') { fmt++; continue; }
+        if (*fmt != '%') break;
+        fmt++; int w = 0, l = 0; while (*fmt >= '0' && *fmt <= '9') w = w * 10 + *fmt++ - '0';
+        while (*fmt == 'l') { l++; fmt++; }
+        char t = *fmt++; char *e = NULL;
+        q += strspn(q, " \t\r\n");
+        if (!*q) { if (!got) got = -1; break; }
+        if (t == 's') { char *d = va_arg(ap, char *); int k = 0; while (*q && !strchr(" \t\r\n", *q) && k < w) d[k++] = *q++; d[k] = 0; got++; continue; }
+        if (t == 'x') { unsigned long long v = strtoull(q, &e, 16); if (e == q) break; if (l == 2) *va_arg(ap, unsigned long long *) = v; else *va_arg(ap, unsigned *) = (unsigned)v; }
+        else if (t == 'd') { long v = strtol(q, &e, 10); if (e == q) break; if (l) *va_arg(ap, long *) = v; else *va_arg(ap, int *) = (int)v; }
+        else if (t == 'f') { float v = strtof(q, &e); if (e == q) break; *va_arg(ap, float *) = v; }
+        else break;
+        q = e; got++;
+    }
+    h->in = q; va_end(ap); return got;
+}
+#define FILE    IOF
+#define fopen   io_open
+#define fclose  io_close
+#define fflush  io_flush
+#define fprintf io_printf
+#define fwrite  io_write
+#define fgets   io_gets
+#define fscanf  io_scanf
+
+
 /* v0.9.0: УНИВЕРСАЛЬНЫЕ АДРЕСА (любая сборка Enhanced, не только Steam). Вместо жёстких адресов exe — образцы байтов
  * («??» — любой байт: цели переходов и ссылки на данные, которые у сборок разные), найденные один раз в разделе кода
  * игры. Образцы сделаны по сборке Steam Enhanced (exe 90 082 816 байт) инструментом mksig.py; у каждого там ровно одно
@@ -851,23 +955,6 @@ static int hookFunc(const char *v, void ***slot, NativeFn *prev, void *fn, char 
     return 1;
 }
 
-/* growing text buffer: answers of the direct channel (ln2_direct) */
-typedef struct { char *p; size_t n, cap; } Buf;
-static int bufRoom(Buf *b, size_t more)
-{
-    if (b->n + more + 1 <= b->cap) return 1;
-    size_t c = b->cap ? b->cap : 4096; while (c < b->n + more + 1) c *= 2;
-    char *q = (char *)realloc(b->p, c); if (!q) return 0;
-    b->p = q; b->cap = c; return 1;
-}
-static void bufPrintf(Buf *b, const char *fmt, ...)
-{
-    va_list ap; va_start(ap, fmt); int k = vsnprintf(NULL, 0, fmt, ap); va_end(ap);
-    if (k <= 0 || !bufRoom(b, (size_t)k)) return;
-    va_start(ap, fmt); vsnprintf(b->p + b->n, (size_t)k + 1, fmt, ap); va_end(ap);
-    b->n += (size_t)k;
-}
-
 static void whoAnswer(Buf *f, const char *msg)
 {
     bufPrintf(f, "%s\ninstalled=%d gp=%d gc=%d playpal=%d names=%d on=%d block=%d owner=%d slot=%p prev=%p mono=%p clone=%p offs=%d,%d,%d,%d excl=%d radius=%.0f\n",
@@ -1346,7 +1433,10 @@ __declspec(dllexport) int ln2_peek(void *L)
  * nothing (nil in Lua) and the mod keeps using the files.
  *   ln2_direct("p<addr hex> <size>\n...")  -> one line per request, hex bytes or ERR (as ln2_peek, any number of lines)
  *   ln2_direct("w<key>=<value>\n...")      -> the same text as who_out.txt
- *   ln2_direct("t")                        -> "ok" (self test)
+ *   ln2_direct("c<function>\n<x_req.txt>\n<request text>") -> runs any ln2_* function; for each answer file
+ *                                             "<x_out.txt> <length>\n<text>"
+ *   ln2_direct("m")                        -> state of the pads from pad_reader.ps1 (shared memory), "" if none
+ *   ln2_direct("t")                        -> "ok2" (self test)
  */
 typedef struct { const char *p; size_t n; } SView;
 typedef void  (*LuaCtorFn)(void *self, void *L);
@@ -1394,6 +1484,44 @@ static void whoText(const char *q, Buf *b)
     }
     whoAnswer(b, msg);
 }
+static int callText(void *L, const char *q, Buf *out)
+{
+    char fn[48], rn[40]; size_t k = strcspn(q, "\n");
+    if (k >= sizeof fn || !q[k]) return 0;
+    memcpy(fn, q, k); fn[k] = 0; q += k + 1;
+    k = strcspn(q, "\n"); if (k >= sizeof rn || !q[k]) return 0;
+    memcpy(rn, q, k); rn[k] = 0; q += k + 1;
+    HMODULE me = NULL;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(void *)&g_io, &me)) return 0;
+    if (strncmp(fn, "ln2_", 4) || !strcmp(fn, "ln2_direct")) return 0;
+    int (*f)(void *) = (int (*)(void *))(void *)GetProcAddress(me, fn);
+    if (!f) return 0;
+    IoCtx c = { rn[0] ? rn : NULL, q, out, GetCurrentThreadId(), g_io };
+    g_io = &c; f(L); g_io = c.prev;
+    return 1;
+}
+/* shared memory from pad_reader.ps1: int version (odd while writing), int length, text */
+static void padsText(Buf *out)
+{
+    static volatile int *m; static DWORD tryAt;
+    if (!m) {
+        DWORD t = GetTickCount(); if (tryAt && t - tryAt < 1000) return;
+        tryAt = t ? t : 1;
+        HANDLE h = OpenFileMappingA(FILE_MAP_WRITE, FALSE, "Local\\LN2Couch_pads"); if (!h) return;
+        m = (volatile int *)MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, 1024); CloseHandle(h); if (!m) return;
+        m[255] = 1;   /* tells pad_reader.ps1 that the memory is read, so the file is needed only as a rare spare */
+    }
+    for (int i = 0; i < 50; i++) {
+        int v = m[0]; MemoryBarrier();
+        int n = m[1]; char b[1000];
+        if (!(v & 1) && n > 0 && n < (int)sizeof b) {
+            memcpy(b, (const char *)m + 8, (size_t)n); b[n] = 0; MemoryBarrier();
+            if (m[0] == v) { bufPrintf(out, "%s", b); return; }
+        }
+        if (!v) return;
+        YieldProcessor();
+    }
+}
 __declspec(dllexport) int ln2_direct(void *L)
 {
     /* the wrapper object is only fields (its constructor stores the state and zeroes the rest, 0xA8 bytes); 1 KB is ample */
@@ -1401,14 +1529,18 @@ __declspec(dllexport) int ln2_direct(void *L)
     if (!L || !luaApi()) return 0;
     memset(self, 0, sizeof self); fnLuaCtor(self, L);
     if (fnLuaSize(self) != 1 || !fnLuaIs(self, 1)) return 0;
-    static Buf out; out.n = 0;
+    Buf out = {0};   /* own buffer per call: a game function called from here can lead back into Lua and here again */
     SView q = {0}; fnLuaGet(self, &q, 1);   /* also takes the argument off the stack; the caller still holds the string */
     if (!q.p || !bufRoom(&out, 16)) return 0;
+    out.p[0] = 0;
     if (q.p[0] == 'p') peekText(q.p + 1, &out);
     else if (q.p[0] == 'w') whoText(q.p + 1, &out);
-    else if (q.p[0] == 't') bufPrintf(&out, "ok");
-    else return 0;
+    else if (q.p[0] == 't') bufPrintf(&out, "ok2");
+    else if (q.p[0] == 'm') padsText(&out);
+    else if (q.p[0] == 'c') { if (!callText(L, q.p + 1, &out)) { free(out.p); return 0; } }
+    else { free(out.p); return 0; }
     fnLuaSet(self, out.p, out.n);
+    free(out.p);
     return 1;
 }
 

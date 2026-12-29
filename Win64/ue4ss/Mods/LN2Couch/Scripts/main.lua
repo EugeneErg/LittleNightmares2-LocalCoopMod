@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.349"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.350"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -819,8 +819,119 @@ function perfPart(k, fn)
 end
 FindAllOf = perfPart("поиск всех объектов класса (FindAllOf)", FindAllOf)
 FindFirstOf = perfPart("поиск первого объекта класса (FindFirstOf)", FindFirstOf)
-StaticFindObject = perfPart("поиск объекта по имени (StaticFindObject)", StaticFindObject)
-io.open = perfPart("открытие файлов (io.open)", io.open)
+-- v0.9.350: ПОИСК ПО ИМЕНИ БЕЗ ПОВТОРОВ. Замер 29.12: StaticFindObject — 3,2 мс за вызов, 32 раза в секунду, треть всего времени
+-- мода: правила отдельных мест (выход из печи, зона обрушения) каждый такт искали объекты уровней, которых в памяти нет.
+-- 1) найденное помним как «адрес + индекс» и отдаём, пока таблица объектов движка подтверждает, что это тот же живой объект;
+--    (и имя, и владелец те же: на том же месте мог лечь другой объект);
+-- 2) объект уровня («/Game/…/LVL.LVL:PersistentLevel.Имя») уже раз не нашёлся, а такого уровня среди загруженных по-прежнему
+--    нет — ответ «нет» без поиска.
+-- Список загруженных уровней — один раз за такт. Иначе — обычный поиск
+SFO = SFO or { ref = {}, miss = {}, lvF = -1, lv = nil, sig = nil }
+do
+  local raw = perfPart("поиск объекта по имени (StaticFindObject)", StaticFindObject)
+  local function levels()
+    local fr = SFO.now and SFO.now() or nil
+    if fr and SFO.lvF == fr then return SFO.lv end
+    local list = FindAllOf("Level") or {}
+    local set, n = {}, 0
+    for _, l in ipairs(list) do
+      pcall(function()
+        if not l:IsValid() then return end
+        local nm = l:GetOuter():GetFName():ToString()   -- мир уровня носит имя уровня (LVL_4_130_CollapsingHallway)
+        if nm and nm ~= "" then set[nm] = true; n = n + 1 end
+      end)
+    end
+    SFO.lvF = fr; SFO.lv = n > 0 and set or nil
+    return SFO.lv
+  end
+  StaticFindObject = function(path, ...)
+    if type(path) ~= "string" or select("#", ...) > 0 then return raw(path, ...) end
+    local ready = refAlive and refOf and CreateInvalidObject and WHO and WHO.uoaAddr and DIRECT and DIRECT.fn
+    if not ready then return raw(path) end
+    local r = SFO.ref[path]
+    if r then
+      if refAlive(r) then local q = peekRun({ { r.a + 0x18, 16 } }); if q and q[1] == r.id then return r.o end end
+      SFO.ref[path] = nil
+    end
+    local lvl = path:match("%.([^%.:]+):PersistentLevel%.")
+    if lvl and SFO.now and SFO.miss[path] then
+      local set = levels()
+      if set and not set[lvl] then SFO.skipped = (SFO.skipped or 0) + 1; return CreateInvalidObject() end
+    end
+    local o = raw(path)
+    local ok, alive = pcall(function() return o ~= nil and o:IsValid() end)
+    if ok and alive then
+      SFO.miss[path] = nil
+      local q = refOf(o)
+      if q and refAlive(q) then local d = peekRun({ { q.a + 0x18, 16 } }); if d and d[1] ~= "ERR" then q.id = d[1]; SFO.ref[path] = q end end
+    else SFO.miss[path] = true end
+    return o
+  end
+end
+-- v0.9.350: файлы — по именам. Запросы и ответы библиотеки (native/*_req.txt, *_out.txt) — в памяти, без диска: запись
+-- запроса запоминается, вызов функции библиотеки уходит через ln2_direct вместе с запросом, чтение ответа — из памяти.
+-- Места, которые этим пользуются, не менялись. Нет прямого канала — настоящие файлы, как раньше
+NIO = NIO or { req = nil, last = {}, out = {} }
+do
+  local raw = io.open
+  local names = {}
+  local function counted(path, ...)
+    local k = names[path]
+    if not k then k = "  в том числе: файл " .. (tostring(path):match("[^/\\]+$") or tostring(path)); names[path] = k end
+    local t0 = os.clock(); local r = table.pack(raw(path, ...)); perfAdd(k, os.clock() - t0)
+    return table.unpack(r, 1, r.n)
+  end
+  local function memReader(text)
+    local at, h = 1, {}
+    function h:read(what)
+      what = tostring(what or "l"):gsub("^%*", "")
+      if what:sub(1, 1) == "a" then local r = text:sub(at); at = #text + 1; return r end
+      if at > #text then return nil end
+      local e = text:find("\n", at, true)
+      local r = text:sub(at, (e or #text + 1) - 1); at = (e or #text) + 1
+      return r
+    end
+    function h:lines() return function() return h:read("l") end end
+    function h:close() return true end
+    return h
+  end
+  io.open = function(path, mode)
+    if type(path) == "string" and DIRECT and DIRECT.fn then
+      local n = path:match("/native/([%w_]+%.txt)$")
+      if n and mode == "w" and n:find("_req%.txt$") then
+        local parts, h = {}, {}
+        function h:write(...) for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end; return h end
+        function h:close() NIO.req = { name = n, text = table.concat(parts) }; return true end
+        return h
+      elseif n and (mode == nil or mode == "r") and NIO.out[n] then return memReader(NIO.out[n]) end
+    end
+    return counted(path, mode)
+  end
+  -- функции нашей библиотеки: вызов — через прямой канал
+  local rawLib = package and package.loadlib
+  if rawLib then
+    package.loadlib = function(path, fname, ...)
+      local fn, e1, e2 = rawLib(path, fname, ...)
+      if not fn or type(fn) ~= "function" or fname == "ln2_direct" or not tostring(path):find("/ln2couch%.dll$") then return fn, e1, e2 end
+      return function(...)
+        -- запрос не писали заново — тот же, что в прошлый раз (как было с файлом)
+        local rq = NIO.req or NIO.last[fname]; NIO.req = nil; NIO.last[fname] = rq
+        local d = directCall and directCall("c" .. fname .. "\n" .. (rq and rq.name or "") .. "\n" .. (rq and rq.text or ""))
+        if not d then
+          -- прямого канала нет: запрос, если он уже ушёл в память, — в файл
+          if rq then local f = raw(DIR .. "native/" .. rq.name, "w"); if f then f:write(rq.text); f:close() end end
+          return fn(...)
+        end
+        local at = 1
+        while at <= #d do
+          local e = d:find("\n", at, true); if not e then break end
+          local n, len = d:sub(at, e - 1):match("^(%S+) (%d+)$"); if not n then break end
+          NIO.out[n] = d:sub(e + 1, e + tonumber(len)); at = e + 1 + tonumber(len)
+        end
+      end
+    end
+  end
+end
 local FAO_RAW = FindAllOf
 local FAO_DYING = { PlayerController = true, BP_PlayerPawnController_C = true, BP_PlayerPawn_C = true, BP_SixPawn_C = true,
   PlayerCameraManager = true, CameraManager = true, CameraActor = true, AIController = true, BP_PlaypalAIController_C = true }
@@ -874,7 +985,8 @@ local function try(label, f, ...)
   return ok, r
 end
 
-local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по умолчанию Шестая под ИИ; Back на 2-м геймпаде — взять управление
+local S; SFO.now = function() return S and S.frames end
+S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по умолчанию Шестая под ИИ; Back на 2-м геймпаде — взять управление
 -- v0.9.252: СЛЕД ПЕРЕХВАТОВ. Три фатала 14.12 (13:22, 13:28, 13:32) при пересоздании героев — последняя строка журнала одна и
 -- та же, а в steps.txt перехваты не пишутся. На окно после смерти/появления героев (HOOKTRACE.untilF) каждый перехват пишет
 -- в steps.txt «хук> путь» — следующий фатал покажет, в каком перехвате
@@ -985,7 +1097,7 @@ function directCall(req)
     if package and package.loadlib then fn, err = package.loadlib(NATIVE_DLL, "ln2_direct") end
     if fn then
       local ok, r = pcall(fn, "t")
-      if ok and r == "ok" then DIRECT.fn = fn else err = "проба не прошла: " .. tostring(r) end
+      if ok and r == "ok2" then DIRECT.fn = fn else err = "проба не прошла: " .. tostring(r) end
     end
     if DIRECT.fn then log("библиотека: прямой канал работает (без файлов)")
     else log("библиотека: прямого канала нет (%s) — работаю через файлы", tostring(err)) end
@@ -5893,8 +6005,18 @@ function vib(slot, pattern)
   pcall(function() local f = io.open(DIR .. "vib.txt", "a"); if f then f:write(string.format("%d %s\n", slot, pattern)); f:close() end end)
 end
 function readPads()
-  local f = io.open(DIR .. "pads.txt", "r"); if not f then return false end
-  local line = f:read(); f:close()
+  -- v0.9.350: за такт читаем один раз и через общую память (pad_reader.ps1 → ln2_direct «m»); файл — запасной путь
+  if PADS.readF == S.frames then return PADS.readR end
+  PADS.readF = S.frames; PADS.readR = false
+  PADS.readR = readPadsNow() and true or false
+  return PADS.readR
+end
+function readPadsNow()
+  local line = directCall and directCall("m") or nil
+  if not line or line == "" then
+    local f = io.open(DIR .. "pads.txt", "r"); if not f then return false end
+    line = f:read(); f:close()
+  end
   if not line or line == "" then return false end
   local seq = line:match("^seq=(%d+)")
   if not seq then return false end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.352"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.353"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4327,6 +4327,7 @@ function curtainTick()
   pcall(ventSixTick)
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)
   SPT("ct: p2DeathTick"); pcall(p2DeathTick)
+  pcall(deathSoundBack)   -- v0.9.353
   pcall(gapFadeTick)
   pcall(sixWakeTick)
   SPT("ct: p2TraitTick"); pcall(p2TraitTick)
@@ -18279,6 +18280,20 @@ end
 -- обоих игроков; камеру игрока 1 после перезапуска игра очищает сама, а камера игрока 2 теперь переживает перезапуск
 -- (v0.9.269 — раньше погибала вместе с контроллером, и затемнение уходило с ней). Снимаем его у игрока 2, когда игра
 -- пересоздала героев — тем же вызовом, что кладёт (цвет с A = 0, без перехода)
+-- v0.9.353: ЗВУК ПОСЛЕ СМЕРТИ ШЕСТОЙ. Пользователь 29.12: «после смерти Шестой часть звуков пропадает, после смерти Моно
+-- восстанавливается». Код игры: сценарий смерти (BP_Hunter_CloseKill_DeathHandler и др.) уводит общий параметр Wwise DeathFade в 1
+-- (приглушить); возвращает его в 0 родная функция возврата звука (exe 0x1267240), но только если у объекта звука стоит отметка
+-- «игрок погиб» (+0x25A), её ставит функция смерти ИГРОКА (0x125E1D0). Для напарницы её никто не зовёт — звук оставался
+-- приглушённым до следующей смерти Моно. Возвращаем тем же параметром, время — из настроек смерти игры
+function deathSoundBack()
+  if not P2DEATH.sndBack or S.frames % 3 ~= 0 then return end
+  local nm = monoNameNow()   -- ждём факта: игра создала нового Моно
+  if not nm or nm == P2DEATH.monoName then return end
+  P2DEATH.sndBack = nil
+  local ms = math.floor((deathFadeTime() or 2.0) * 1000)
+  local ok, e = pcall(function() StaticFindObject("/Script/AkAudio.Default__AkGameplayStatics"):SetRTPCValue(nil, 0.0, ms, nil, FName("DeathFade")) end)
+  log("смерть: звук после гибели Шестой возвращаю, как игра после гибели Моно (DeathFade → 0 за %d мс): %s", ms, ok and "да" or tostring(e))
+end
 function p2OverlayClear(why)
   local n = 0
   for _, pc in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
@@ -27654,6 +27669,7 @@ function playpalBoundsTick()
             pcall(function() sixVictim = SIXP and SIXP.on and valid(S.six) and nmOf(ctx):find(S.six:GetFName():ToString(), 1, true) ~= nil end)
             if P2DEATH and sixVictim then
               P2DEATH.monoName = monoNameNow(); P2DEATH.respawns = PRESPN or 0
+              P2DEATH.sndBack = true   -- v0.9.353
               -- v0.9.268: как игра после ConfirmKill игрока (exe: execConfirmKill 0x1322E50 → SetOverlayColorFade(камера игрока,
               -- чёрный, 1.0, время из SpawningAndDeathSystemsProjectSettings+0x2C, 6)): то же затемнение и то же время —
               -- из настроек игры, не подобранное. Нет значения — 3,5 с (прежнее) и запись в журнал

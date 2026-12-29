@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.350"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.351"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -796,13 +796,15 @@ function perfDump()
   if PERF.size > 200000 then pcall(function() os.remove(DIR .. "perf_prev.txt"); os.rename(DIR .. "perf.txt", DIR .. "perf_prev.txt") end); PERF.size = 0 end
   local f = io.open(DIR .. "perf.txt", "a")
   if f then
-    f:write(string.format("%s %s — за %.1f с, тактов мода %d (%.1f в с), журнал %s, экран %s, канал %s. Время мода в мс за секунду:\n", os.date("%H:%M:%S"), VERSION, span, PERF.frames, PERF.frames / span,
-      LOGS_ON and "вкл" or "выкл", (SPL and SPL.on) and "разделён" or "общий", (DIRECT and DIRECT.fn) and "прямой" or "файлы"))
+    f:write(string.format("%s %s — за %.1f с, тактов мода %d (%.1f в с), журнал %s, экран %s, канал %s, кооператив %s; кадров %.1f в с, дольше 34 мс — %d, дольше 50 мс — %d, худший %.0f мс. Время мода в мс за секунду:\n", os.date("%H:%M:%S"), VERSION, span, PERF.frames, PERF.frames / span,
+      LOGS_ON and "вкл" or "выкл", (SPL and SPL.on) and "разделён" or "общий", (DIRECT and DIRECT.fn) and "прямой" or "файлы",
+      PERF.coop and "вкл" or "выкл", (PERF.fn or 0) / span, PERF.f30 or 0, PERF.f20 or 0, (PERF.fmax or 0) * 1000))
     for i = 1, math.min(#rows, 60) do local r = rows[i]; f:write(string.format("%8.2f мс/с  %8d вызовов  %s\n", r.t * 1000 / span, r.n, r.k)) end
     f:write("\n"); PERF.size = PERF.size + 60 * 70
     f:close()
   end
   PERF.t, PERF.n, PERF.since, PERF.frames = {}, {}, now, 0
+  PERF.fn, PERF.f30, PERF.f20, PERF.fmax = 0, 0, 0, 0
 end
 -- пошаговый след: если игра упадёт/зависнет, последняя строка в trail.txt
 -- покажет, на каком шаге
@@ -843,6 +845,12 @@ do
     end
     SFO.lvF = fr; SFO.lv = n > 0 and set or nil
     return SFO.lv
+  end
+  -- загружен ли уровень (имя вида LVL_3_260_…); nil — неизвестно
+  function SFO.loaded(name)
+    if not SFO.now then return nil end
+    local set = levels(); if not set then return nil end
+    return set[name] == true
   end
   StaticFindObject = function(path, ...)
     if type(path) ~= "string" or select("#", ...) > 0 then return raw(path, ...) end
@@ -5486,7 +5494,13 @@ function p2CamFrame(dtFixed)
 end
 if LoopInGameThreadWithDelay and not P2CAM.loop then
   P2CAM.loop = true
+  p2CamFrame = perfWrap("p2CamFrame (каждый кадр)", p2CamFrame)
+  phFrame = perfWrap("phFrame (каждый кадр)", phFrame)
+  if SPL.wideFrame then SPL.wideFrame = perfWrap("wideFrame (каждый кадр)", SPL.wideFrame) end
   LoopInGameThreadWithDelay(1, function()
+    -- v0.9.351: частота кадров на глаз не оценить — считаем: цикл срабатывает не чаще раза за кадр
+    do local t = os.clock(); if PERF.ft then local d = t - PERF.ft; PERF.fn = (PERF.fn or 0) + 1; if d > (PERF.fmax or 0) then PERF.fmax = d end
+      if d > 0.034 then PERF.f30 = (PERF.f30 or 0) + 1 end; if d > 0.05 then PERF.f20 = (PERF.f20 or 0) + 1 end end; PERF.ft = t end
     local ok, e = pcall(p2CamFrame); if not ok and not P2CAM.err then P2CAM.err = true; log("камера игрока 2 (покадрово): ошибка %s", tostring(e)) end
     local okW, eW = pcall(SPL.wideFrame); if not okW and not P2CAM.wideErr then P2CAM.wideErr = true; log("экран: шире на выводе — ошибка %s", tostring(eW)) end
     local ok2, e2 = pcall(phFrame); if not ok2 and not P2CAM.phErr then P2CAM.phErr = true; log("подсадка (покадрово): ошибка %s", tostring(e2)) end
@@ -20658,7 +20672,7 @@ function propWeaponTick()
           propWpnUndo(d, "ролик " .. e.after .. " сброшен (кадр 0, не идёт)", e); PROPWPN.done[key] = nil
         end
       end
-    elseif S.coop then
+    elseif S.coop and SFO.loaded(e.lvl) ~= false then   -- v0.9.351: уровня нет — не искать (обход всех StaticMeshActor — 40 мс, рывок раз в 2 с)
       local pipe = propWpnFind(e.lvl, e.actor, "StaticMeshActor")
       local seq = pipe and propWpnFind(e.lvl, e.after, "LevelSequenceActor")
       -- v0.9.297: ролик рук сам двигает эту трубу — ждать его КОНЦА (не «стоит не в начале»: это и середина)
@@ -32774,6 +32788,7 @@ local function TickInGame()
   local ok = try("Tick", Tick); if not ok then guardClear() end
   perfAdd("ТАКТ МОДА ЦЕЛИКОМ", os.clock() - t0)
   PERF.frames = PERF.frames + 1
+  PERF.coop = S.coop
   if PERF.frames % 30 == 0 then pcall(perfDump) end
 end
 -- ГЛАВНАЯ ПРИЧИНА СЛУЧАЙНЫХ ФАТАЛОВ (v0.80–v0.90): такт запускался из

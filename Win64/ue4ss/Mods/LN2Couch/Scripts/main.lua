@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.351"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.352"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -24147,6 +24147,68 @@ function listenerFollow()
     h:K2_SetActorLocationAndRotation(l, r, false, {}, true)
   end)
 end
+-- v0.9.352: РАЗБОР (только при включённом журнале). Пользователь 29.12: «после смерти Шестой часть звуков пропадает, а после
+-- смерти Моно восстанавливается». Сравниваем две смерти: какие звуковые вызовы (события, состояния, параметры Wwise, функции
+-- звука игры) сделала игра от гибели до 20 с после пересоздания героев. Объектов-владельцев в перехвате не трогаем
+SDD = SDD or { hooked = false, seen = {} }
+function sndDeathHooks()
+  if SDD.hooked or not LOGS_ON then return end
+  SDD.hooked = true
+  local n = 0
+  local function add(path, args)
+    local short = path:match("[^%.]+$")
+    local ok = pcall(function() RegisterHook(path, function(ctx, a1, a2, a3)
+      if not SDD.who then return end
+      local t = {}
+      if args >= 1 and a1 then t[#t + 1] = argStr(a1) end
+      if args >= 2 and a2 then t[#t + 1] = argStr(a2) end
+      if args >= 3 and a3 then t[#t + 1] = argStr(a3) end
+      local l = short .. "(" .. table.concat(t, ", ") .. ")"
+      local c = SDD.seen[l]; SDD.seen[l] = (c or 0) + 1
+      if not c then log("звук смерти [%s, %.1f с]: %s", SDD.who, os.clock() - SDD.t0, l) end
+    end) end)
+    if ok then n = n + 1 end
+  end
+  local G, C = "/Script/AkAudio.AkGameplayStatics:", "/Script/AkAudio.AkComponent:"
+  for f, a in pairs({ SetState = 3, SetRTPCValue = 2, PostEvent = 1, PostEventAttached = 1, PostEventByName = 1, StopAll = 0, StopActor = 0, StopAllAmbientSounds = 0, StartAllAmbientSounds = 0, SetBusConfig = 1, SetOutputBusVolume = 1, UseReverbVolumes = 1, WakeupFromSuspend = 0, Suspend = 0 }) do add(G .. f, a) end
+  for f, a in pairs({ PostAkEvent = 1, PostAkEventByName = 1, PostAssociatedAkEvent = 1, SetRTPCValue = 2, SetSwitch = 3, SetOutputBusVolume = 1, SetListeners = 0, Stop = 0 }) do add(C .. f, a) end
+  -- функции звука самой игры — только по имени, без параметров
+  local names = {}
+  pcall(function()
+    StaticFindObject("/Script/Helios.Default__AudioSystemsBlueprintLibrary"):GetClass():ForEachFunction(function(fn)
+      local fnm = fn:GetFName():ToString()
+      if not (fnm:find("^Get") or fnm:find("^Is") or fnm:find("^Has")) then names[#names + 1] = fnm end
+    end)
+  end)
+  for _, f in ipairs(names) do add("/Script/Helios.AudioSystemsBlueprintLibrary:" .. f, 0) end
+  log("звук смерти: перехватов %d; функции звука игры: %s", n, table.concat(names, ", "))
+end
+function sndDeathTick()
+  if not LOGS_ON then SDD.who = nil; return end
+  sndDeathHooks()
+  local m, x = nil, nil
+  if not (RSPW and RSPW.pending) then
+    if valid(S.mono) then pcall(function() m = S.mono:IsAlive() end) end
+    if valid(S.six) then pcall(function() x = S.six:IsAlive() end) end
+  end
+  if not SDD.who and (m == false or x == false) then
+    SDD.who = (m == false and x == false) and "оба" or (m == false and "Моно" or "Шестая")
+    SDD.t0, SDD.seen, SDD.backAt = os.clock(), {}, nil
+    SDD.mono = addrOf(S.mono)
+    log("звук смерти [%s]: начало", SDD.who)
+  elseif SDD.who then
+    if not SDD.backAt and m == true and x ~= false and addrOf(S.mono) ~= SDD.mono then SDD.backAt = os.clock(); log("звук смерти [%s, %.1f с]: герои снова живы", SDD.who, os.clock() - SDD.t0) end
+    if (SDD.backAt and os.clock() - SDD.backAt > 20) or os.clock() - SDD.t0 > 90 then
+      local n = 0; for _ in pairs(SDD.seen) do n = n + 1 end
+      local z, lst, l2, nl = "?", LSN.last or "?", "нет", 0
+      pcall(function() local v = AUD.mc:GetCurrentAudioVolume(); z = valid(v) and v:GetFName():ToString() or "улица" end)
+      pcall(function() if LS2.comp and valid(LS2.comp) then l2 = "есть" end end)
+      for _ in pairs(AMB.set or {}) do nl = nl + 1 end
+      log("звук смерти [%s]: конец, разных вызовов %d; слушатели %s; второй слушатель %s; фон отдан Моно %d; зона Моно %s; экран %s", SDD.who, n, lst, l2, nl, z, SPL.on and "разделён" or "общий")
+      SDD.who = nil
+    end
+  end
+end
 function listenerTick()
   if not S.coopEver then return end
   if not S.coop then
@@ -32170,6 +32232,7 @@ local function Tick()
   pcall(curtainTick)
   pcall(castSceneTick)   -- v0.9.182: и пока Шестая у ИИ (такт игрока 2 тогда не идёт)
   pcall(storyResetTick)
+  if S.frames % 5 == 1 then pcall(sndDeathTick) end   -- v0.9.352: разбор
   do local okR, eR = pcall(sixPairRec); if not okR and not SKR.err then SKR.err = true; log("запись пары: ошибка %s", tostring(eR)) end end
   do local okK, eK = pcall(sixKillTick); if not okK and not SK.err then SK.err = true; log("бросок Шестой: ошибка %s", tostring(eK)) end end
   do local okB, eB = pcall(bfTick); if not okB and not BF.err then BF.err = true; log("хулиганы: ошибка %s", tostring(eB)) end end

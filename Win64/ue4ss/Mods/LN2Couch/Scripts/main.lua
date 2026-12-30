@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.355"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.356"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -799,7 +799,7 @@ function perfDump()
     f:write(string.format("%s %s — за %.1f с, тактов мода %d (%.1f в с), журнал %s, экран %s, канал %s, кооператив %s; кадров %.1f в с, дольше 34 мс — %d, дольше 50 мс — %d, худший %.0f мс. Время мода в мс за секунду:\n", os.date("%H:%M:%S"), VERSION, span, PERF.frames, PERF.frames / span,
       LOGS_ON and "вкл" or "выкл", (SPL and SPL.on) and "разделён" or "общий", (DIRECT and DIRECT.fn) and "прямой" or "файлы",
       PERF.coop and "вкл" or "выкл", (PERF.fn or 0) / span, PERF.f30 or 0, PERF.f20 or 0, (PERF.fmax or 0) * 1000))
-    for i = 1, math.min(#rows, 60) do local r = rows[i]; f:write(string.format("%8.2f мс/с  %8d вызовов  %s\n", r.t * 1000 / span, r.n, r.k)) end
+    for i = 1, math.min(#rows, 90) do local r = rows[i]; f:write(string.format("%8.2f мс/с  %8d вызовов  %s\n", r.t * 1000 / span, r.n, r.k)) end
     f:write("\n"); PERF.size = PERF.size + 60 * 70
     f:close()
   end
@@ -818,6 +818,14 @@ function perfPart(k, fn)
   if type(fn) ~= "function" then return fn end
   k = "  в том числе: " .. k; PERF.part[k] = true
   return perfWrap(k, fn)
+end
+do   -- v0.9.356: и по классам — какие поиски повторяются
+  local raw, names = FindAllOf, {}
+  FindAllOf = function(cn, ...)
+    local k = names[cn]; if not k then k = "  в том числе: FindAllOf " .. tostring(cn); names[cn] = k end
+    local t0 = os.clock(); local r = raw(cn, ...); perfAdd(k, os.clock() - t0)
+    return r
+  end
 end
 FindAllOf = perfPart("поиск всех объектов класса (FindAllOf)", FindAllOf)
 FindFirstOf = perfPart("поиск первого объекта класса (FindFirstOf)", FindFirstOf)
@@ -20056,21 +20064,23 @@ function sixGestureComp(six)
   return gi
 end
 -- v0.9.355: пока зовёт — новые нажатия не в счёт. Пользователь: «нажал 5 раз подряд, все 5 отработали сразу, она перебивала саму
--- себя; пока уже зовёт, не надо звать». Зовёт = идёт жест или ещё звучит голос; длина голоса — из самого звука игры
--- (AkAudioEvent, MaximumDuration)
+-- себя; пока уже зовёт, не надо звать». Зовёт = идёт жест или ещё звучит голос.
+-- v0.9.356: длина звука в этой игре не записана (MaximumDuration = 0, журнал 30.12 14:57:22) — спрашиваем сам звуковой компонент
+-- Шестой, есть ли на нём незаконченные звуки (AkComponent.HasActiveEvents). Если звуки на нём были и до зова (дыхание и т. п.),
+-- по нему конец голоса не узнать — тогда только жест. Предел 4 с — на случай, если следом начался другой, долгий звук
+function sixVoiceActive()
+  local r = nil
+  pcall(function() local c = S.six.mAudioComponent; if valid(c) then r = c:HasActiveEvents() == true end end)
+  return r
+end
 function sixCalling()
   if SIXP.giOn then return true end
-  return SIXP.voiceEnd ~= nil and os.clock() < SIXP.voiceEnd
-end
-function callVoiceLen(name)
-  local d = nil
-  pcall(function() d = akEvent(name).MaximumDuration end)
-  if type(d) ~= "number" or d ~= d or d <= 0 or d > 10 then
-    if not SIXP.vlSaid then SIXP.vlSaid = true; log("Шестая-игрок: зов — длина голоса %s неизвестна (%s), новый зов — после жеста", name, tostring(d)) end
-    return 0
-  end
-  if not SIXP.vlSaid then SIXP.vlSaid = true; log("Шестая-игрок: зов — голос %s длится %.2f с", name, d) end
-  return d
+  local v = SIXP.voice; if not v then return false end
+  local dt = os.clock() - v.t
+  if v.six == addrOf(S.six) and dt < 4 and sixVoiceActive() == true then return true end
+  if not SIXP.vlSaid then SIXP.vlSaid = true; log("Шестая-игрок: зов — к новому нажатию голос кончился (прошло %.2f с)", dt) end
+  SIXP.voice = nil
+  return false
 end
 function sixPlayerCall(second)
   if second then return end
@@ -20081,8 +20091,10 @@ function sixPlayerCall(second)
     SIXP.giT = os.clock()
     SIXP.giDiag = S.frames
     local vn = S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud"
+    local before = sixVoiceActive()
     pcall(function() sixVoice(vn) end)
-    SIXP.voiceEnd = os.clock() + callVoiceLen(vn)
+    SIXP.voice = before == false and { t = os.clock(), six = addrOf(S.six) } or nil
+    if before ~= false and not SIXP.vbSaid then SIXP.vbSaid = true; log("Шестая-игрок: зов — конец голоса по компоненту не узнать (звуки до зова: %s), жду только жест", tostring(before)) end
     log("Шестая-игрок: зов — жест как у Моно (TryStartGesturing)%s", ok and "" or (" — ошибка " .. tostring(e)))
     if ok then return end
   end
@@ -32838,6 +32850,10 @@ pcall(function()
     end
   end
   PERF.wrapped = n
+  -- v0.9.356: части решения о разделении экрана
+  if RC then RC.pick = perfWrap("  часть: RC.pick (комната камеры)", RC.pick); RC.inVol = perfWrap("  часть: RC.inVol", RC.inVol) end
+  if SPL then for _, k in ipairs({ "alive", "aspect", "wideTick" }) do if SPL[k] then SPL[k] = perfWrap("  часть: SPL." .. k, SPL[k]) end end end
+  camZonesAt = perfWrap("  часть: camZonesAt (зоны камеры)", camZonesAt)
 end)
 -- v6.23: пошаговое отключение мода (см. шапку v6.23)
 MP = MP or { step = nil }

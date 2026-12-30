@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.360"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.361"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12606,6 +12606,8 @@ function sixKillTick()
     -- v0.9.359: ВЫЙТИ РАНЬШЕ. Сцена игры — один хулиган, а в драке их трое: 14.5 с у тела — это игрок 2 вне боя. Хулиган
     -- мёртв, Шестая приземлилась (путь прыжка кончается на 1.05 с — запись пары) — новый толчок стика заканчивает анимацию.
     -- Стик, который держали ещё с разбега, не считается: сначала отпустить. Не трогать стик — сцена доигрывает целиком
+    -- v0.9.361: ТОЛЬКО КОГДА КОНЧИЛАСЬ И ЕГО АНИМАЦИЯ. Пользователь: «Шестая не доиграла и вернулась под моё управление, а хулиган
+    -- продолжил биться головой об пол» — вышла на 1.53 с (запись 30.12), а его парная смерть идёт 4.85 с: бьёт его она
     if SK.busy.killed and skNow() < SK.busy.endT then
       local st, m = nil, 0
       pcall(function() st = PADS.slots[pickP2Slot()]; m = math.sqrt((st.lx or 0)^2 + (st.ly or 0)^2) end)
@@ -12663,8 +12665,10 @@ function sixKillTick()
   if not valid(oc) then oc = compOf(S.six, "AnimationOverrideComponent") end
   local ok, e = pcall(function() oc:PlayAnimationSequenceOverride2(anim, 0, false, 0, 0.1, 0.2) end)
   local len = 21.6; pcall(function() len = anim:GetPlayLength() end)
+  local dieLen = 4.85   -- длина его парной смерти; точное — у самой анимации
+  pcall(function() local v = LoadAsset("/Game/GameplayLogic/DeathHandlers/BullyDeath_SixRevange.BullyDeath_SixRevange").mAnimation:GetPlayLength(); if type(v) == "number" and v > 1 then dieLen = v end end)
   local hold = { x = bl.X, y = bl.Y, z = bl.Z, yaw = yaw + SK_OFF.dyaw }
-  SK.busy = { t0 = skNow(), yaw = yaw, six = addrOf(S.six), hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, landT = skNow() + SK_OFF.landAt, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
+  SK.busy = { t0 = skNow(), yaw = yaw, six = addrOf(S.six), hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, landT = skNow() + SK_OFF.killAt + dieLen, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
   skStart(best)
   log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; путь %.0f см веду покадрово (%s, тела не мешают %d/4), анимация %s", SK.busy.bully, bd, math.sqrt(tx * tx + ty * ty), sc and "движение анимации выключено" or "движение анимации НЕ выключилось", nb, ok and "идёт" or tostring(e))
   do local f = io.open(DIR .. "pair_rec.txt", "a"); if f then

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.367"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.368"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18315,11 +18315,20 @@ function checkpointSixReach(v)
   if not (last and last.hash and POS.root) then return end
   CKS.reach = CKS.reach or {}
   if CKS.reach[last.hash] then return end
+  -- v0.9.368: запись должна быть ЭТОЙ точки. Сразу после сохранения POS.last ещё прежняя — место Шестой в коридоре попало в запись
+  -- точки похищения (49715EF0, 30.12 21:40:30)
+  local fn = st:GetFullName(); local path0 = fn:match("^%S+%s+(.+)$") or fn
+  if (last.start or posInfoStart(last.hash)) ~= path0 then return end
+  local lby = last.by; if lby == nil then pcall(function() lby = posRead(POS.root .. "\\" .. last.hash .. "\\pos.txt").by end) end
+  if lby == "six" then CKS.reach[last.hash] = true; return end   -- взяла она сама: её место уже — начало точки
   local p2 = P2PAWN(); if not valid(p2) then return end
   local c = posOf(p2)
   if c.mode ~= 1 then return end
   c.room = posRoomOf(p2)
-  local sc, wc = posSpotFor(c, "BP_PlaypalSixSpawner_C", "BP_HeliosPlayerStart_C", "место Шестой", "точка Моно")
+  -- v0.9.368: рядом с началом этой точки (на самом начале встанет Моно), а не «ближайшее место в комнате под ногами»
+  local sc, wc = nil, nil
+  pcall(function() local q = cpStartLoc(st); local _, b, _, w2 = posSpots(q, q); sc, wc = b, w2 end)
+  if not sc then sc, wc = posSpotFor(c, "BP_PlaypalSixSpawner_C", "BP_HeliosPlayerStart_C", "место Шестой", "точка Моно") end
   local path = POS.root .. "\\" .. last.hash .. "\\pos.txt"
   local f = io.open(path, "r"); if not f then return end
   local lines = {}
@@ -31309,6 +31318,57 @@ function posSpots(m, c)
   end
   return sm, sc, wm, wc
 end
+-- v0.9.368: КТО ВЗЯЛ ТОЧКУ — КТО СТОЯЛ В ЕЁ ЗОНЕ В МИГ СОХРАНЕНИЯ. Пользователь: «Шестая шла вперёд, сохранилась; Моно был в другой
+-- зоне; после возврата Моно перенёсся к Шестой». Запись 7C8A2088 (30.12, 21:40): Шестая (-1152,4993) внутри CheckpointVolume9
+-- (центр -950,4950, рамка 400×128), Моно в 35 м (-1513,1468), а by = mono. v0.9.286 считала, что за Шестую точку засчитывает только
+-- мод; но с признаком «игрок» (v8.27) её засчитывает сама игра — зона уже сработала до checkpointSixTick, bySix пуст (мост lk11)
+function cpCurrent()
+  for _, st in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
+    local cur = false; pcall(function() cur = valid(st) and st:IsCurrentCheckpoint() == true end)
+    if cur then local fn = st:GetFullName(); return st, fn:match("^%S+%s+(.+)$") or fn end
+  end
+end
+function cpStartLoc(st)
+  local full = st:GetFullName()
+  local o = POSST and POSST.orig and POSST.orig[full]
+  local l = o and o.loc or st:K2_GetActorLocation()
+  return { x = l.X, y = l.Y, z = l.Z, yaw = o and o.rot.Yaw or st:K2_GetActorRotation().Yaw, room = posLevelOfName(full) }
+end
+function cpTaker(t)
+  local st, path = cpCurrent(); if not st then return nil end
+  if CKS and CKS.bySix and CKS.bySix[path] then return "six", st end
+  for _, v in ipairs(FindAllOf("CheckpointVolume") or {}) do
+    local who = nil
+    pcall(function()
+      if not valid(v) or not valid(v.mPlayerStart) or addrOf(v.mPlayerStart) ~= addrOf(st) then return end
+      local o, e = {}, {}
+      v:GetActorBounds(false, o, e, false)
+      if not o.X or not e.X or e.X <= 0 then return end
+      -- запас — радиус и полурост капсулы: зона срабатывает от касания
+      local function inside(p) return math.abs(p.x - o.X) <= e.X + 40 and math.abs(p.y - o.Y) <= e.Y + 40 and math.abs(p.z - o.Z) <= e.Z + 60 end
+      for _, q in ipairs(POS.ring) do
+        if q.w >= t - 3 and q.w <= t + 1.5 then
+          if inside(q.m) then who = "mono"; return elseif inside(q.c) then who = "six"; return end
+        end
+      end
+    end)
+    if who then return who, st end
+  end
+  return nil, st
+end
+-- начало точки, которой принадлежит запись (info.json хранителя точек); false — неизвестно
+function posInfoStart(hash)
+  local rs = POS.infoStart and POS.infoStart[hash]
+  if rs == nil and POS.root then
+    rs = false
+    pcall(function()
+      local f = io.open(POS.root .. "\\" .. hash .. "\\info.json", "r")
+      if f then local tx = f:read("*a"); f:close(); local sp = tx:match('"startPath"%s*:%s*"([^"]+)"'); if sp and sp ~= "" then rs = sp end end
+    end)
+    if rs then POS.infoStart = POS.infoStart or {}; POS.infoStart[hash] = rs end
+  end
+  return rs
+end
 function posTick()
   if not S.coop then return end
   if not valid(S.pc1) then return end
@@ -31348,7 +31408,7 @@ function posTick()
       if not p then return end
       local cm = posOf(S.mono)
       local d = math.sqrt((cm.x - p.m.x)^2 + (cm.y - p.m.y)^2 + (cm.z - p.m.z)^2)
-      if d > 5000 then log("позиции: точка %s — Моно появился в %.0f м от записанного места, это другое место — не переставляю", hash:sub(1, 8), d / 100); return end
+      if d > 5000 and p.by ~= "six" then log("позиции: точка %s — Моно появился в %.0f м от записанного места, это другое место — не переставляю", hash:sub(1, 8), d / 100); return end
       POS.cur = { p = p, hash = hash, why = why }
       if not posMonoFromRecord(p, "такт мест") then return end
       if POS.deferMono then log("позиции: точка %s — Моно пока стоит, где его поставила игра: перейдёт, когда клон встанет на его место", hash:sub(1, 8)); return end
@@ -31357,6 +31417,12 @@ function posTick()
       log("позиции: точка %s (%s) — Моно %s сразу (был в %.0f см)", hash:sub(1, 8), why, ok1 and "на месте" or "не переставлен", d)
     end)
     if not ok then log("позиции: ошибка %s", tostring(e)) end
+  end
+  -- v0.9.368: ждал клона — а Шестая-игрок уже стоит: идёт на своё место (раньше при ней ждал до 60 с с чёрным экраном)
+  if POS.deferMono and posCoopOn() and SIXP and SIXP.on and valid(S.six) then
+    local ready = false
+    pcall(function() ready = S.six.CharacterMovement.MovementMode == 1 and not monoLocked(S.mono) end)
+    if ready then posDeferMonoGo("Шестая уже стоит") end
   end
   if POS.stage == 1 and posCoopOn() and not (SIXP and SIXP.on) then
     POS.stage = 2
@@ -31415,6 +31481,16 @@ function posReqTick()
             end)
           end
           pcall(function() sm, sc, wm, wc = posSpots(mr, cr) end)
+          local taker, tst = nil, nil
+          pcall(function() taker, tst = cpTaker(t) end)
+          -- v0.9.368: взяла Шестая — её место = начало этой точки (как у игры для взявшего). Раньше — ближайшее место в комнате, на полу
+          -- которой стоит: точка класса (C21A9388) взята с пола коридора → её отбросило в начало коридора, на 35 м назад
+          if taker == "six" then pcall(function()
+            local q = cpStartLoc(tst)
+            if floorZAt(q.x, q.y, q.z, { S.mono, P2PAWN() }) then sc = { x = q.x, y = q.y, z = q.z, yaw = q.yaw }; wc = "начало точки " .. tst:GetFName():ToString() end
+            -- Моно был в той же комнате и получил то же начало — ему место рядом
+            if (sm.x - sc.x)^2 + (sm.y - sc.y)^2 < 60 * 60 and math.abs(sm.z - sc.z) < 100 then local _, b2 = posSpots(q, q); if b2 then sm = b2; wm = "рядом с началом точки" end end
+          end) end
           o:write(string.format("mono\t%.1f\t%.1f\t%.1f\t%.1f\n", sm.x, sm.y, sm.z, sm.yaw))
           o:write(string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f\n", sc.x, sc.y, sc.z, sc.yaw))
           o:write(string.format("rawmono\t%.1f\t%.1f\t%.1f\t%.1f\t%s\n", best.m.x, best.m.y, best.m.z, best.m.yaw, tostring(best.m.room)))
@@ -31427,15 +31503,11 @@ function posReqTick()
           for _, a in ipairs(best.ar or {}) do o:write("arm\t" .. a .. "\n"); arl[#arl + 1] = a end
           -- v0.9.286: кто взял точку: Шестая — только если её взял за неё мод (checkpointSixTick), иначе — Моно (игра засчитывает
           -- только героя игрока 1)
-          local by = "mono"
-          pcall(function()
-            for _, st in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
-              if valid(st) and st:IsCurrentCheckpoint() then local fn = st:GetFullName(); if CKS and CKS.bySix and CKS.bySix[fn:match("^%S+%s+(.+)$") or fn] then by = "six" end end
-            end
-          end)
+          local by = taker or "mono"
+          local curPath = nil; pcall(function() local _, pth = cpCurrent(); curPath = pth end)
           o:write("by\t" .. by .. "\n")
           o:close()
-          POS.last = { hash = hash, m = best.m, c = best.c, steps = stl, arms = arl, by = by }
+          POS.last = { hash = hash, m = best.m, c = best.c, steps = stl, arms = arl, by = by, start = curPath }
           log("позиции: точка %s — взял(а) %s", hash:sub(1, 8), by == "six" and "Шестая" or "Моно")
           if #arl > 0 then log("шаги сценариев: в миг точки %s взведено — %s (после загрузки взведу снова)", hash:sub(1, 8), table.concat(arl, ", ")) end
           if #stl > 0 then log("шаги сценариев: в миг точки %s в работе — %s (после загрузки доведу до конца)", hash:sub(1, 8), table.concat(stl, ", ")) end
@@ -31901,7 +31973,7 @@ function posEarlyTick()
           if not p then return end
           local l = o:K2_GetActorLocation()
           local d = math.sqrt((l.X - p.m.x)^2 + (l.Y - p.m.y)^2 + (l.Z - p.m.z)^2)
-          if d > 5000 then log("позиции: точка %s — Моно появился в %.0f м от записанного места, это другое место — не переставляю", hash:sub(1, 8), d / 100); return end
+          if d > 5000 and p.by ~= "six" then log("позиции: точка %s — Моно появился в %.0f м от записанного места, это другое место — не переставляю", hash:sub(1, 8), d / 100); return end
           if not posMonoFromRecord(p, "появление") then return end
           local ok1 = POS.deferMono ~= nil
           if not POS.deferMono then

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.372"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.373"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -31967,6 +31967,33 @@ function pinTick(force)
           local k = string.format("%x", addrOf(a)); want[k] = 4
           PINS.why = PINS.why or {}; PINS.why[k] = "сценарий только за Моно " .. cls
         end
+      end
+    end
+  end)
+  -- v0.9.373: КТО В КОМНАТЕ С ВРАГАМИ — ТОТ ДЛЯ ЕЁ СЦЕНАРИЯ И «ИГРОК». Пользователь: «училка перешла во вторую стадию, но не пришла на шум; это
+  -- связано с Моно». Запись 23:40:27: шкаф уронила Шестая (LVL_2_140), Моно в 50 м в коридоре; учительница создана, но сценарий дал ей
+  -- DetectionOnDemand(место шума, «игрок») с далёким Моно — она вошла в класс и встала. Мост lk25: та же команда с Шестой — пришла,
+  -- ударила, вернулась. Правило: в зоне группы врагов уровня (MetaGroupActivationVolume) ровно один герой — он «игрок» для сценария этого
+  -- уровня; оба или никого — как было. Привязки точнее (зона сцены, постановка, «только Моно») важнее
+  pcall(function()
+    if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.mono) and valid(S.six)) then SCN.room = nil; return end
+    if not SCN.room or S.frames - (SCN.roomAt or -99) >= 6 or force then
+      SCN.roomAt = S.frames
+      local rm = {}
+      for _, v in ipairs(FindAllOf("MetaGroupActivationVolume") or {}) do pcall(function()
+        if not valid(v) or v:GetFName():ToString():find("^Default__") then return end
+        local lsa = v:GetOuter().LevelScriptActor; if not valid(lsa) then return end
+        local k = string.format("%x", addrOf(lsa))
+        local q = rm[k] or { m = false, c = false, n = cname(lsa) }; rm[k] = q
+        if v:IsOverlappingActor(S.mono) then q.m = true end
+        if v:IsOverlappingActor(S.six) then q.c = true end
+      end) end
+      SCN.room = rm
+    end
+    for k, q in pairs(SCN.room) do
+      if q.m ~= q.c and not want[k] then
+        want[k] = q.c and 1 or 4
+        PINS.why = PINS.why or {}; PINS.why[k] = (q.c and "в комнате с врагами только Шестая " or "в комнате с врагами только Моно ") .. q.n
       end
     end
   end)

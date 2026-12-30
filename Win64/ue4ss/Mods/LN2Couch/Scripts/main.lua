@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.330"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.358"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -791,19 +791,163 @@ function perfDump()
   local rows = {}
   for k, t in pairs(PERF.t) do rows[#rows + 1] = { k = k, t = t, n = PERF.n[k] } end
   table.sort(rows, function(a, b) return a.t > b.t end)
-  local f = io.open(DIR .. "perf.txt", "w")
+  -- v0.9.349: последние замеры не затираются: до ~200 КБ в perf.txt, прошлое — в perf_prev.txt
+  PERF.size = PERF.size or 1e9
+  if PERF.size > 200000 then pcall(function() os.remove(DIR .. "perf_prev.txt"); os.rename(DIR .. "perf.txt", DIR .. "perf_prev.txt") end); PERF.size = 0 end
+  local f = io.open(DIR .. "perf.txt", "a")
   if f then
-    f:write(string.format("%s %s — за %.1f с, тактов мода %d (%.1f в с). Время мода в мс за секунду:\n", os.date("%H:%M:%S"), VERSION, span, PERF.frames, PERF.frames / span))
-    for i = 1, math.min(#rows, 40) do local r = rows[i]; f:write(string.format("%8.2f мс/с  %8d вызовов  %s\n", r.t * 1000 / span, r.n, r.k)) end
+    f:write(string.format("%s %s — за %.1f с, тактов мода %d (%.1f в с), журнал %s, экран %s, канал %s, кооператив %s; кадров %.1f в с, дольше 34 мс — %d, дольше 50 мс — %d, худший %.0f мс. Время мода в мс за секунду:\n", os.date("%H:%M:%S"), VERSION, span, PERF.frames, PERF.frames / span,
+      LOGS_ON and "вкл" or "выкл", (SPL and SPL.on) and "разделён" or "общий", (DIRECT and DIRECT.fn) and "прямой" or "файлы",
+      PERF.coop and "вкл" or "выкл", (PERF.fn or 0) / span, PERF.f30 or 0, PERF.f20 or 0, (PERF.fmax or 0) * 1000))
+    for i = 1, math.min(#rows, 90) do local r = rows[i]; f:write(string.format("%8.2f мс/с  %8d вызовов  %s\n", r.t * 1000 / span, r.n, r.k)) end
+    f:write("\n"); PERF.size = PERF.size + 60 * 70
     f:close()
   end
   PERF.t, PERF.n, PERF.since, PERF.frames = {}, {}, now, 0
+  PERF.fn, PERF.f30, PERF.f20, PERF.fmax = 0, 0, 0, 0
 end
 -- пошаговый след: если игра упадёт/зависнет, последняя строка в trail.txt
 -- покажет, на каком шаге
 local function step(s) log("шаг: %s", s) end
 -- v3.99: удаляемые движком игроки, герои и камеры — не в счёт (до уборки
 -- мусора они ещё находятся поиском, но пользоваться ими нельзя)
+-- v0.9.349: замер — и общие «кирпичи», из которых складывается время проверок. Время вложенное: оно уже входит в строки
+-- проверок выше, складывать их нельзя
+PERF.part = {}
+function perfPart(k, fn)
+  if type(fn) ~= "function" then return fn end
+  k = "  в том числе: " .. k; PERF.part[k] = true
+  return perfWrap(k, fn)
+end
+do   -- v0.9.356: и по классам — какие поиски повторяются
+  local raw, names = FindAllOf, {}
+  FindAllOf = function(cn, ...)
+    local k = names[cn]; if not k then k = "  в том числе: FindAllOf " .. tostring(cn); names[cn] = k end
+    local t0 = os.clock(); local r = raw(cn, ...); perfAdd(k, os.clock() - t0)
+    return r
+  end
+end
+FindAllOf = perfPart("поиск всех объектов класса (FindAllOf)", FindAllOf)
+FindFirstOf = perfPart("поиск первого объекта класса (FindFirstOf)", FindFirstOf)
+-- v0.9.350: ПОИСК ПО ИМЕНИ БЕЗ ПОВТОРОВ. Замер 29.12: StaticFindObject — 3,2 мс за вызов, 32 раза в секунду, треть всего времени
+-- мода: правила отдельных мест (выход из печи, зона обрушения) каждый такт искали объекты уровней, которых в памяти нет.
+-- 1) найденное помним как «адрес + индекс» и отдаём, пока таблица объектов движка подтверждает, что это тот же живой объект;
+--    (и имя, и владелец те же: на том же месте мог лечь другой объект);
+-- 2) объект уровня («/Game/…/LVL.LVL:PersistentLevel.Имя») уже раз не нашёлся, а такого уровня среди загруженных по-прежнему
+--    нет — ответ «нет» без поиска.
+-- Список загруженных уровней — один раз за такт. Иначе — обычный поиск
+SFO = SFO or { ref = {}, miss = {}, lvF = -1, lv = nil, sig = nil }
+do
+  local raw = perfPart("поиск объекта по имени (StaticFindObject)", StaticFindObject)
+  local function levels()
+    local fr = SFO.now and SFO.now() or nil
+    if fr and SFO.lvF == fr then return SFO.lv end
+    local list = FindAllOf("Level") or {}
+    local set, n = {}, 0
+    for _, l in ipairs(list) do
+      pcall(function()
+        if not l:IsValid() then return end
+        local nm = l:GetOuter():GetFName():ToString()   -- мир уровня носит имя уровня (LVL_4_130_CollapsingHallway)
+        if nm and nm ~= "" then set[nm] = true; n = n + 1 end
+      end)
+    end
+    SFO.lvF = fr; SFO.lv = n > 0 and set or nil
+    return SFO.lv
+  end
+  -- загружен ли уровень (имя вида LVL_3_260_…); nil — неизвестно
+  function SFO.loaded(name)
+    if not SFO.now then return nil end
+    local set = levels(); if not set then return nil end
+    return set[name] == true
+  end
+  StaticFindObject = function(path, ...)
+    if type(path) ~= "string" or select("#", ...) > 0 then return raw(path, ...) end
+    local ready = refAlive and refOf and CreateInvalidObject and WHO and WHO.uoaAddr and DIRECT and DIRECT.fn
+    if not ready then return raw(path) end
+    local r = SFO.ref[path]
+    if r then
+      if refAlive(r) then local q = peekRun({ { r.a + 0x18, 16 } }); if q and q[1] == r.id then return r.o end end
+      SFO.ref[path] = nil
+    end
+    local lvl = path:match("%.([^%.:]+):PersistentLevel%.")
+    if lvl and SFO.now and SFO.miss[path] then
+      local set = levels()
+      if set and not set[lvl] then SFO.skipped = (SFO.skipped or 0) + 1; return CreateInvalidObject() end
+    end
+    local o = raw(path)
+    local ok, alive = pcall(function() return o ~= nil and o:IsValid() end)
+    if ok and alive then
+      SFO.miss[path] = nil
+      local q = refOf(o)
+      if q and refAlive(q) then local d = peekRun({ { q.a + 0x18, 16 } }); if d and d[1] ~= "ERR" then q.id = d[1]; SFO.ref[path] = q end end
+    else SFO.miss[path] = true end
+    return o
+  end
+end
+-- v0.9.350: файлы — по именам. Запросы и ответы библиотеки (native/*_req.txt, *_out.txt) — в памяти, без диска: запись
+-- запроса запоминается, вызов функции библиотеки уходит через ln2_direct вместе с запросом, чтение ответа — из памяти.
+-- Места, которые этим пользуются, не менялись. Нет прямого канала — настоящие файлы, как раньше
+NIO = NIO or { req = nil, last = {}, out = {} }
+do
+  local raw = io.open
+  local names = {}
+  local function counted(path, ...)
+    local k = names[path]
+    if not k then k = "  в том числе: файл " .. (tostring(path):match("[^/\\]+$") or tostring(path)); names[path] = k end
+    local t0 = os.clock(); local r = table.pack(raw(path, ...)); perfAdd(k, os.clock() - t0)
+    return table.unpack(r, 1, r.n)
+  end
+  local function memReader(text)
+    local at, h = 1, {}
+    function h:read(what)
+      what = tostring(what or "l"):gsub("^%*", "")
+      if what:sub(1, 1) == "a" then local r = text:sub(at); at = #text + 1; return r end
+      if at > #text then return nil end
+      local e = text:find("\n", at, true)
+      local r = text:sub(at, (e or #text + 1) - 1); at = (e or #text) + 1
+      return r
+    end
+    function h:lines() return function() return h:read("l") end end
+    function h:close() return true end
+    return h
+  end
+  io.open = function(path, mode)
+    if type(path) == "string" and DIRECT and DIRECT.fn then
+      local n = path:match("/native/([%w_]+%.txt)$")
+      if n and mode == "w" and n:find("_req%.txt$") then
+        local parts, h = {}, {}
+        function h:write(...) for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end; return h end
+        function h:close() NIO.req = { name = n, text = table.concat(parts) }; return true end
+        return h
+      elseif n and (mode == nil or mode == "r") and NIO.out[n] then return memReader(NIO.out[n]) end
+    end
+    return counted(path, mode)
+  end
+  -- функции нашей библиотеки: вызов — через прямой канал
+  local rawLib = package and package.loadlib
+  if rawLib then
+    package.loadlib = function(path, fname, ...)
+      local fn, e1, e2 = rawLib(path, fname, ...)
+      if not fn or type(fn) ~= "function" or fname == "ln2_direct" or not tostring(path):find("/ln2couch%.dll$") then return fn, e1, e2 end
+      return function(...)
+        -- запрос не писали заново — тот же, что в прошлый раз (как было с файлом)
+        local rq = NIO.req or NIO.last[fname]; NIO.req = nil; NIO.last[fname] = rq
+        local d = directCall and directCall("c" .. fname .. "\n" .. (rq and rq.name or "") .. "\n" .. (rq and rq.text or ""))
+        if not d then
+          -- прямого канала нет: запрос, если он уже ушёл в память, — в файл
+          if rq then local f = raw(DIR .. "native/" .. rq.name, "w"); if f then f:write(rq.text); f:close() end end
+          return fn(...)
+        end
+        local at = 1
+        while at <= #d do
+          local e = d:find("\n", at, true); if not e then break end
+          local n, len = d:sub(at, e - 1):match("^(%S+) (%d+)$"); if not n then break end
+          NIO.out[n] = d:sub(e + 1, e + tonumber(len)); at = e + 1 + tonumber(len)
+        end
+      end
+    end
+  end
+end
 local FAO_RAW = FindAllOf
 local FAO_DYING = { PlayerController = true, BP_PlayerPawnController_C = true, BP_PlayerPawn_C = true, BP_SixPawn_C = true,
   PlayerCameraManager = true, CameraManager = true, CameraActor = true, AIController = true, BP_PlaypalAIController_C = true }
@@ -857,7 +1001,8 @@ local function try(label, f, ...)
   return ok, r
 end
 
-local S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по умолчанию Шестая под ИИ; Back на 2-м геймпаде — взять управление
+local S; SFO.now = function() return S and S.frames end
+S = { coop = false, frames = 0, keyPrev = {}, p2ai = true }  -- по умолчанию Шестая под ИИ; Back на 2-м геймпаде — взять управление
 -- v0.9.252: СЛЕД ПЕРЕХВАТОВ. Три фатала 14.12 (13:22, 13:28, 13:32) при пересоздании героев — последняя строка журнала одна и
 -- та же, а в steps.txt перехваты не пишутся. На окно после смерти/появления героев (HOOKTRACE.untilF) каждый перехват пишет
 -- в steps.txt «хук> путь» — следующий фатал покажет, в каком перехвате
@@ -865,8 +1010,27 @@ HOOKTRACE = { untilF = -1 }
 if not RH_WRAPPED then
   RH_WRAPPED = true
   local rawRH = RegisterHook
+  -- v0.9.348: ПОКА ИГРА ПЕРЕСОЗДАЁТ ГЕРОЕВ, ПЕРЕХВАТЫ ИХ НЕ ВИДЯТ. Фатал 23.12 21:07:51 (UE4SS+0x3E8195, valid() у удалённого
+  -- объекта — тот же класс, что 14.12): возврат к точке, последний перехват — PatternLibrary:RetrieveValidPlayerPawn (враг
+  -- спрашивает «игрока»), он брал героя игрока 2 и Моно, сохранённых в такте. Правило «в перехватах сохранённых героев не
+  -- трогать» нарушали ещё ~20 перехватов — закрыто здесь для всех разом: от RespawnPlayer до новых героев (RSPW.pending,
+  -- снимается по факту) S.mono, S.six и AV.pawn на время вызова пусты, ответ игре — как без мода. Перехваты самого
+  -- возрождения и смерти не трогаем: они сравнивают адреса и имена
+  local HEROLESS = { GetHeliosPlayerPawn = 1, GetHeliosPlaypalPawn = 1, GetPlayerPawn = 1, GetPlayerCharacter = 1, GetPawnType = 1,
+    Player = 1, RetrieveValidPlayerPawn = 1, AISmartPointOrder = 1, AISmartPointOrder_Actor = 1, ReleaseGrab = 1, OnForceApplied = 1, ChangeMask = 1 }
+  local function heroless(f, ...)
+    local m, x, a = S.mono, S.six, AV and AV.pawn
+    S.mono, S.six = nil, nil; if AV then AV.pawn = nil end
+    local res = table.pack(pcall(f, ...))
+    if S.mono == nil then S.mono = m end
+    if S.six == nil then S.six = x end
+    if AV and AV.pawn == nil then AV.pawn = a end
+    if res[1] then return table.unpack(res, 2, res.n) end
+    return nil
+  end
   RegisterHook = function(path, pre, post)
     local short = tostring(path):match("[^/]+$") or tostring(path)
+    local careful = HEROLESS[tostring(path):match(":([%w_]+)$") or ""] ~= nil
     local function tr(f, tag)
       if type(f) ~= "function" then return f end
       return function(...)
@@ -876,6 +1040,7 @@ if not RH_WRAPPED then
           local k = tag .. path
           if HOOKTRACE.last ~= k or HOOKTRACE.lastF ~= S.frames then HOOKTRACE.last = k; HOOKTRACE.lastF = S.frames; pcall(SPT, k) end
         end
+        if careful and RSPW and RSPW.pending then return heroless(f, ...) end
         return f(...)
       end
     end
@@ -936,8 +1101,32 @@ function whoToStrAddr()
 end
 WHO_ON = false
 WHO_ENABLED = true
+-- v0.9.349: РАЗГОВОР С БИБЛИОТЕКОЙ БЕЗ ФАЙЛОВ. Замер 23.12 (v0.9.347, perf.txt): мод занимал 590 мс каждой секунды, такт —
+-- 78 мс, 7,6 тактов/с вместо 30; один peekRun ≈ 2 мс (heroSpawnGuard: 180 вызовов, в каждом один peekRun, 2,2 мс), потому
+-- что запрос и ответ шли через файлы на диске. Теперь запрос — строка-аргумент, ответ — возвращённая строка (ln2_direct,
+-- через функции Lua, которые UE4SS экспортирует сам). Нет их или проба не прошла — работаем по-старому, через файлы
+DIRECT = DIRECT or {}
+function directCall(req)
+  if DIRECT.fn == nil then
+    DIRECT.fn = false
+    local fn, err = nil, "нет package.loadlib"
+    if package and package.loadlib then fn, err = package.loadlib(NATIVE_DLL, "ln2_direct") end
+    if fn then
+      local ok, r = pcall(fn, "t")
+      if ok and r == "ok2" then DIRECT.fn = fn else err = "проба не прошла: " .. tostring(r) end
+    end
+    if DIRECT.fn then log("библиотека: прямой канал работает (без файлов)")
+    else log("библиотека: прямого канала нет (%s) — работаю через файлы", tostring(err)) end
+  end
+  if not DIRECT.fn then return nil end
+  local ok, r = pcall(DIRECT.fn, req)
+  if ok and type(r) == "string" then return r end
+  return nil
+end
 function whoCall(t)
   if not WHO.fn then return nil end
+  local d = directCall("w" .. table.concat(t, "\n") .. "\n")
+  if d then return d end
   local f = io.open(DIR .. "native/who_req.txt", "w"); if not f then return nil end
   for _, l in ipairs(t) do f:write(l, "\n") end
   f:close()
@@ -1057,7 +1246,7 @@ function whoTick()
     WHO_ON = on
   end
   -- v0.9.171: тип «мальчик» для смертельных ловушек — только пока Шестая у игрока 2
-  local pt = (on and SIX_PLAYER and SIXP and SIXP.on and WHO.ptOk) and true or false
+  local pt = (on and SIX_PLAYER and SIXP and SIXP.on and WHO.ptOk and not (SK and SK.busy)) and true or false   -- v0.9.348: в броске её не бьют
   if pt ~= WHO.pt then WHO.pt = pt; whoCall({ "pton=" .. (pt and 1 or 0) }); log("смертельные ловушки: Шестая игрока 2 для них %s", pt and "как Моно (тип «мальчик»)" or "напарница (как в игре)") end
   if on and S.frames % 900 == 450 then
     local pts = whoCall({ "stats=1" }) or ""; local pl = pts:match("pawntype:[^\n]+"); if pl and pl ~= WHO.lastPt then WHO.lastPt = pl; log("смертельные ловушки: %s", pl) end
@@ -1998,6 +2187,17 @@ function peekRun(reqs)
   -- обрезались: refsMake на 141 деталь LVL_4_117 вернул 64 ссылки — на экране Моно прятались 64 детали из 141 (стена
   -- обоев видна; так же в любой части больше 64 деталей). Режем на пачки по 64, ответы склеиваем по порядку
   local out = {}
+  -- v0.9.349: прямой канал — без файлов и без деления на пачки
+  if DIRECT.fn ~= false and #reqs > 0 then
+    local q = {}
+    for j = 1, #reqs do q[j] = string.format("%x %d", reqs[j][1], reqs[j][2]) end
+    local d = directCall("p" .. table.concat(q, "\n") .. "\n")
+    if d then
+      for l in d:gmatch("[^\n]+") do out[#out + 1] = l end
+      for j = #out + 1, #reqs do out[j] = "ERR" end
+      return out
+    end
+  end
   for s0 = 1, math.max(#reqs, 1), 64 do
     local f = io.open(DIR .. "native/peek_req.txt", "w"); if not f then return nil end
     for j = s0, math.min(s0 + 63, #reqs) do local r = reqs[j]; f:write(string.format("%x %d\n", r[1], r[2])) end
@@ -2386,6 +2586,7 @@ function rmTick()
 end
 SPR = SPR or {}
 function sprTick()
+  if not LOGS_ON then return end   -- v0.9.349: только разбор для журнала, без журнала не нужен
   if not (S.coop and valid(S.pc1)) then return end
   local cm = nil; pcall(function() cm = S.pc1.PlayerCameraManager end)
   if not valid(cm) then return end
@@ -3162,6 +3363,26 @@ function curtainCoopPossible()
   pcall(function() for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do if valid(a) then sp = true end end end)
   if sp then return true, "есть спаунер напарницы" end
   return false, "Шестой-напарницы в мире нет"
+end
+-- v0.9.345: РАЗБОР «ЭКРАН ЧЁРНЫЙ 20 С» (20.12 21:36:24, LVL_2_201 после смерти: «не дождался: кооператив»). Пишем, чего именно
+-- не хватило кооперативу: Шестая (чья), спаунер, состояние клона
+function curtainLateWhy()
+  local r = {}
+  local can, why = curtainCoopPossible()
+  r[#r + 1] = "ждать было чего: " .. tostring(can) .. " (" .. tostring(why) .. ")"
+  r[#r + 1] = "coop=" .. tostring(S.coop) .. " AV=" .. tostring(AV and AV.state) .. " пешка=" .. tostring(AV and valid(AV.pawn)) .. " Моно=" .. tostring(valid(S.mono)) .. " Шестая=" .. tostring(valid(S.six))
+  for _, a in ipairs(FindAllOf("BP_SixPawn_C") or {}) do pcall(function()
+    if not valid(a) then return end
+    local c = nil; pcall(function() c = a.Controller end)
+    local l = a:K2_GetActorLocation()
+    r[#r + 1] = string.format("Шестая %s (%.0f,%.0f,%.0f) у %s", a:GetFName():ToString(), l.X, l.Y, l.Z, valid(c) and cname(c) or "никого")
+  end) end
+  for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do pcall(function()
+    if not valid(a) then return end
+    local p = nil; pcall(function() p = a.mPawnReference end)
+    r[#r + 1] = string.format("спаунер %s %s", a:GetFullName():match("([^/%.]+%.[^/]+)$") or "?", valid(p) and "создал" or "пуст")
+  end) end
+  log("занавес (разбор): %s", table.concat(r, " | "))
 end
 function curtainReady()
   if not (S.coop and AV and AV.state == "on" and valid(AV.pawn) and valid(S.mono)) then
@@ -4114,6 +4335,7 @@ function curtainTick()
   pcall(ventSixTick)
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)
   SPT("ct: p2DeathTick"); pcall(p2DeathTick)
+  pcall(deathSoundBack)   -- v0.9.353
   pcall(gapFadeTick)
   pcall(sixWakeTick)
   SPT("ct: p2TraitTick"); pcall(p2TraitTick)
@@ -4202,6 +4424,7 @@ function curtainTick()
   if CURT.okN >= 10 or late then
     CURT.on = false; CURT.fade = 1.0
     log("занавес: открываю (%s, %.1f с)", late and ("не дождался: " .. tostring(CURT.why)) or "всё на местах", (S.frames - CURT.at) / 30)
+    if late then pcall(curtainLateWhy) end   -- v0.9.345
   end
 end
 
@@ -4954,9 +5177,24 @@ end
 function RC.toWorld(c, yaw, lx, ly, lz)
   return { X = c.X + lx * math.cos(yaw) - ly * math.sin(yaw), Y = c.Y + lx * math.sin(yaw) + ly * math.cos(yaw), Z = c.Z + lz }
 end
+-- v0.9.357: место и размер зоны камеры — один раз за такт. Замер 30.12 (разделённый экран): inVol ~145 раз за такт, 4,4 мс из 17,7 —
+-- выбор комнаты двух героев и сверка зон спрашивали у движка одни и те же ~30 зон заново. За такт зона не двигается
+RC.vol = { f = -1, t = {} }
+function RC.volOf(a)
+  local V = RC.vol
+  if V.f ~= S.frames then V.f = S.frames; V.t = {} end
+  local k = a:GetAddress()
+  local r = V.t[k]
+  if r == nil then
+    local pv = a.mEditablePlayerVolume
+    if valid(pv) then local c, yaw, e = RC.box(pv); r = { { X = c.X, Y = c.Y, Z = c.Z }, yaw, { X = e.X, Y = e.Y, Z = e.Z } } else r = false end
+    V.t[k] = r
+  end
+  return r
+end
 function RC.inVol(a, p, mx, mz)
-  local pv = a.mEditablePlayerVolume; if not valid(pv) then return false end
-  local c, yaw, e = RC.box(pv)
+  local v = RC.volOf(a); if not v then return false end
+  local c, yaw, e = v[1], v[2], v[3]
   local lx, ly, lz = RC.toLocal(c, yaw, p)
   return math.abs(lx) <= e.X + (mx or 0) and math.abs(ly) <= e.Y + (mx or 0) and math.abs(lz) <= e.Z + (mz or 0), e.X * e.Y
 end
@@ -5280,7 +5518,13 @@ function p2CamFrame(dtFixed)
 end
 if LoopInGameThreadWithDelay and not P2CAM.loop then
   P2CAM.loop = true
+  p2CamFrame = perfWrap("p2CamFrame (каждый кадр)", p2CamFrame)
+  phFrame = perfWrap("phFrame (каждый кадр)", phFrame)
+  if SPL.wideFrame then SPL.wideFrame = perfWrap("wideFrame (каждый кадр)", SPL.wideFrame) end
   LoopInGameThreadWithDelay(1, function()
+    -- v0.9.351: частота кадров на глаз не оценить — считаем: цикл срабатывает не чаще раза за кадр
+    do local t = os.clock(); if PERF.ft then local d = t - PERF.ft; PERF.fn = (PERF.fn or 0) + 1; if d > (PERF.fmax or 0) then PERF.fmax = d end
+      if d > 0.034 then PERF.f30 = (PERF.f30 or 0) + 1 end; if d > 0.05 then PERF.f20 = (PERF.f20 or 0) + 1 end end; PERF.ft = t end
     local ok, e = pcall(p2CamFrame); if not ok and not P2CAM.err then P2CAM.err = true; log("камера игрока 2 (покадрово): ошибка %s", tostring(e)) end
     local okW, eW = pcall(SPL.wideFrame); if not okW and not P2CAM.wideErr then P2CAM.wideErr = true; log("экран: шире на выводе — ошибка %s", tostring(eW)) end
     local ok2, e2 = pcall(phFrame); if not ok2 and not P2CAM.phErr then P2CAM.phErr = true; log("подсадка (покадрово): ошибка %s", tostring(e2)) end
@@ -5799,8 +6043,18 @@ function vib(slot, pattern)
   pcall(function() local f = io.open(DIR .. "vib.txt", "a"); if f then f:write(string.format("%d %s\n", slot, pattern)); f:close() end end)
 end
 function readPads()
-  local f = io.open(DIR .. "pads.txt", "r"); if not f then return false end
-  local line = f:read(); f:close()
+  -- v0.9.350: за такт читаем один раз и через общую память (pad_reader.ps1 → ln2_direct «m»); файл — запасной путь
+  if PADS.readF == S.frames then return PADS.readR end
+  PADS.readF = S.frames; PADS.readR = false
+  PADS.readR = readPadsNow() and true or false
+  return PADS.readR
+end
+function readPadsNow()
+  local line = directCall and directCall("m") or nil
+  if not line or line == "" then
+    local f = io.open(DIR .. "pads.txt", "r"); if not f then return false end
+    line = f:read(); f:close()
+  end
   if not line or line == "" then return false end
   local seq = line:match("^seq=(%d+)")
   if not seq then return false end
@@ -11903,6 +12157,25 @@ function castWalkDiag()
     log("постановка (разбор): Моно (%d, %d, %d) режим %s | Шестая %s | этап %s", f(m.X), f(m.Y), f(m.Z), tostring(mode), x and string.format("(%d, %d, %d)", f(x.X), f(x.Y), f(x.Z)) or "-", tostring(c.st))
   end)
 end
+-- v0.9.333: РАЗБОР «ШЕСТАЯ НЕ ИДЁТ К ТОЧКЕ» (20.12 20:00:34–20:01:02: ни приказ, ни навигатор не сдвинули её ни на см,
+-- 624 см до SP_SixWaitsForPlayer; точка и место Шестой на навсетке — мост nv115a). Пишем всё, что может держать её на месте
+function castWalkWhy(c, six)
+  local r = {}
+  local function add(k, f) local ok, v = pcall(f); r[#r + 1] = k .. "=" .. tostring(ok and v or "?") end
+  add("контроллер", function() return cname(six.Controller) end)
+  add("ИИ мода", function() return valid(c.ai) and cname(c.ai) .. (c.ai == six.Controller and "(владеет)" or "(не владеет)") or "нет" end)
+  add("режим", function() return six.CharacterMovement.MovementMode end)
+  add("скорость", function() local v = six:GetVelocity(); return string.format("%.0f", math.sqrt(v.X ^ 2 + v.Y ^ 2)) end)
+  add("макс", function() return string.format("%.0f", six.CharacterMovement.MaxWalkSpeed) end)
+  add("движение вкл", function() return six.CharacterMovement:IsActive() end)
+  add("такт пешки", function() return six:IsActorTickEnabled() end)
+  add("такт контроллера", function() return six.Controller:IsActorTickEnabled() end)
+  add("ввод движения игнор", function() return six.Controller:IsMoveInputIgnored() end)
+  add("навигатор", function() return valid(c.ai) and valid(c.ai.mNavigator) and cname(c.ai.mNavigator) or "нет" end)
+  add("навигатор идёт", function() return c.ai.mNavigator:IsMoving() end)
+  add("блок мода", function() return tostring(SIXP.castHold) .. "/" .. tostring(SIXP.resetting) end)
+  log("постановка (разбор): Шестая не идёт — %s", table.concat(r, ", "))
+end
 function castWalkTick()
   pcall(castWalkDiag)
   if CASTWALK then pcall(castReoverlap, CASTWALK) end
@@ -11966,6 +12239,7 @@ function castWalkTick()
       c.mode = "nav"; pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(six) end)
       pcall(function() c.ai.mNavigator:BlueprintMoveTo({ X = t.X, Y = t.Y, Z = t.Z }, fw) end)
       log("постановка: %s — приказ «иди сюда» за 3 с не сдвинул Шестую (%.0f см) — веду навигатором", c.name, d)
+      pcall(castWalkWhy, c, six)
     end
     local near = (c.mode == "order") and 70 or 40   -- приказ игры останавливает в радиусе принятия (~50 см)
     if d <= near or (c.mode == "order" and S.frames - c.walkAt > 30 and c.lastD and math.abs(c.lastD - d) < 1 and d < 120) or S.frames - c.walkAt > 300 then
@@ -11979,6 +12253,7 @@ function castWalkTick()
       CASTARRIVED = S.frames + 900
       c.reovAt = S.frames + 10
       log("постановка: %s — %s (%.0f см, %s), Шестая остаётся у ИИ — действие точки играет её ИИ", c.name, d <= 120 and "дошла" or "10 с не дошла", d, c.mode or "?")
+      if d > 120 then pcall(castWalkWhy, c, six) end
     end
     return
   end
@@ -11999,6 +12274,373 @@ function castWalkTick()
     if st ~= c.lastSt then log("постановка: %s — статус приказа %s", c.name, tostring(st)); c.lastSt = st end
     if st == 4 or st == 5 or not st or S.frames - c.playAt > 600 then castWalkEnd(st == 4 and "действие выполнено" or (st == 5 and "действие прервано" or "20 с / приказа нет")) end
   end
+end
+-- v0.9.335: ЖИВЫЕ ХУЛИГАНЫ ВМЕСТО РОЛИКА ПОХИЩЕНИЯ (кооператив). Решение пользователя (20.12): Шестая добегает до своего места,
+-- фигуры ролика доигрывают, пока не окружат её, потом — настоящие хулиганы на их местах, Моно выбирается из шкафа сам,
+-- Шестая — снова у игрока 2 и убегает (драться научим позже, на уровне, где она умеет). Запись rec115d: окружили к кадру 185,
+-- хват — 188. Опыты: хулигана создаёт свой BP_BullySpawner (mIgnoreIfCharacterExists=false, мост sp115g); прототип bt115d —
+-- хулиганы ожили, но стояли спиной (поворот спаунера 0) и шли к Моно: Шестая до конца действия сцены была у ИИ (14 с хвата).
+-- Таблица — данные: новая сцена = новая строка. Объекты между тактами не храним — только имена (урок фатала 19:55)
+-- v0.9.337: у каждой фигуры свой кадр — перед её броском. Пользователь (v0.9.336): «заменились после того, как
+-- анимационные прыгнули, а не перед». Запись rec115d (тело фигуры): из-под стола — бросок к Шестой 175→188; с пола — ползёт
+-- 109–191 без броска; из шкафа — выпрыгивает 203–208 (до этого внутри шкафа: живой там застревал — bt115d стоял всё время).
+-- Первая замена: Моно выпускается, Шестая — игроку 2. Ролик — на паузу после последней
+BF_SCENES = {
+  { lvl = "LVL_2_115_BulliesTakeSix", seq = "BP_HeliosLevelSequence_5",
+    puppets = { { "Bully_UnderDeskGrabSix", 174 }, { "Bully_OnFloor", 174 }, { "Bully_InTheLocker_01", 208 } }, trap = "PP_BullyTrapLocker_C" },
+}
+BF = BF or { done = {}, spawned = {}, hidden = {}, swapped = {} }
+BF.swapped = BF.swapped or {}
+function bfFind(cls, lvl, name)
+  for _, a in ipairs(FindAllOf(cls) or {}) do
+    local hit = false
+    pcall(function() if valid(a) and a:GetFName():ToString() == name and (not lvl or a:GetFullName():find("/" .. lvl .. ".", 1, true)) then hit = true end end)
+    if hit then return a end
+  end
+end
+function bfSpawnBully(x, y, z, yaw, skm, src)
+  local cls = StaticFindObject("/Game/GameplayLogic/Spawn/BP_BullySpawner.BP_BullySpawner_C")
+  if not valid(cls) then return nil end
+  local gs = UEHelpers.GetGameplayStatics()
+  local h = math.rad(yaw) / 2
+  local t = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = { X = x, Y = y, Z = z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+  local a = gs:BeginDeferredActorSpawnFromClass(S.pc1, cls, t, 1, S.pc1)
+  if not valid(a) then return nil end
+  -- v0.9.336: облик — как у фигуры ролика. Пользователь: «хулиганы бывают разные, есть без половины головы, как в ролике, а
+  -- появились с целой головой». Спаунер берёт сетку из своего SKM (у образца SKM_Bully_01; у спаунера уровня — своя)
+  if valid(skm) then pcall(function() a.SKM = skm end) end
+  a.mIgnoreIfCharacterExists = false   -- у образца true: хулиган уже есть в мире → SpawnAI молча не создаёт (exe 0x1145C90, +0x25C)
+  local sp = gs:FinishSpawningActor(a, t)
+  if not valid(sp) then return nil end
+  sp.mIgnoreIfCharacterExists = false
+  local p = nil; pcall(function() p = sp.mPawnReference end)
+  if not valid(p) then pcall(function() sp:SpawnAI() end); pcall(function() p = sp.mPawnReference end) end
+  if valid(p) then pcall(function() p:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, false) end) end
+  -- сетку ставим и самой пешке: применяет ли спаунер SKM при создании — не проверено
+  if valid(p) and valid(skm) then pcall(function() local m = p.Mesh; if valid(m) and m.SkeletalMesh ~= skm then m:SetSkeletalMesh(skm, false) end end) end
+  -- и материалы фигуры (облик может задаваться и ими, не только сеткой)
+  if valid(p) and valid(src) then pcall(function()
+    local m = p.Mesh
+    for i = 0, src:GetNumMaterials() - 1 do local mt = src:GetMaterial(i); if valid(mt) then m:SetMaterial(i, mt) end end
+  end) end
+  return sp, p
+end
+-- v0.9.338: спрятать фигуру так, чтобы ролик её не показал снова. Пользователь (v0.9.337): «и реальные появились, и
+-- анимационные остались». Журнал 20:32:58–33:01: ролик шёл дальше (174 → 211) — его дорожка видимости каждый кадр ставит
+-- актёру bHidden заново. Прячем ещё и сетку (видимость компонента ролик не трогает) и подтверждаем каждый такт до сброса
+function bfHide(a, on)
+  pcall(function() a:SetActorHiddenInGame(on) end)
+  pcall(function() a.SkeletalMeshComponent:SetVisibility(not on, true) end)
+end
+function bfSwapOne(sc, nm, fr)
+  local a = bfFind("SkeletalMeshActor", sc.lvl, nm)
+  if not a then return nm .. ": фигуры нет" end
+  local out = nm .. ": ?"
+  local ok, e = pcall(function()
+    local sl = nil; pcall(function() local l = S.six:K2_GetActorLocation(); sl = { X = l.X, Y = l.Y, Z = l.Z } end)
+    local c = a.SkeletalMeshComponent
+    local l = c:GetSocketLocation(c:GetBoneName(1))   -- тело фигуры (корень актёра ролика не двигается — rec115b)
+    local yaw = 0
+    if sl then yaw = math.deg(math.atan(sl.Y - l.Y, sl.X - l.X)) end   -- лицом к Шестой: они бегут к ней
+    bfHide(a, true)
+    BF.hidden[#BF.hidden + 1] = { lvl = sc.lvl, name = nm }
+    local floorZ = (sl and sl.Z or l.Z) + 13   -- центр хулигана над полом Шестой (спаунер уровня: -768 при полу -841)
+    local skm = nil; pcall(function() skm = c.SkeletalMesh end)
+    local sp, p = bfSpawnBully(l.X, l.Y, floorZ, yaw, skm, c)
+    if valid(sp) then BF.spawned[#BF.spawned + 1] = { sp = sp:GetFName():ToString(), p = valid(p) and p:GetFName():ToString() or nil } end
+    local pm = "?"; pcall(function() pm = p.Mesh.SkeletalMesh:GetFName():ToString() end)
+    out = string.format("%s (кадр %d) → %s (%.0f,%.0f) поворот %.0f, облик %s (у фигуры %s)", nm, fr, valid(p) and p:GetFName():ToString() or "НЕ создан", l.X, l.Y, yaw, pm, valid(skm) and skm:GetFName():ToString() or "?")
+  end)
+  if not ok then out = nm .. ": ошибка " .. tostring(e) end
+  return out
+end
+-- первая замена: Моно выбирается сам, Шестая — игроку 2 (и враги видят её как игрока)
+function bfFirst(sc)
+  local trap = "-"
+  if sc.trap then for _, t in ipairs(FindAllOf(sc.trap) or {}) do pcall(function() if valid(t) and t:GetFullName():find("/" .. sc.lvl .. ".", 1, true) then t.bCanCrawlOut = true; t:CE_StartEscape(); trap = "выпускает Моно" end end) end end
+  pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(S.six) end)
+  pcall(castWalkEnd, "живые хулиганы вместо ролика")
+  pcall(castLock, false)
+  return trap
+end
+-- смерть/перезапуск/загрузка: всё вернуть как было, сцена снова впереди
+function bfReset(why)
+  if #BF.spawned == 0 and #BF.hidden == 0 and not next(BF.done) and not next(BF.swapped) then return end
+  local n = 0
+  for _, e in ipairs(BF.spawned) do
+    pcall(function()
+      local sp = bfFind("BP_BullySpawner_C", nil, e.sp)
+      if valid(sp) then pcall(function() sp:DespawnAI() end); pcall(function() sp:K2_DestroyActor() end); n = n + 1 end
+      if e.p then local p = bfFind("BP_BullyPawn_C", nil, e.p); if valid(p) then pcall(function() p:K2_DestroyActor() end) end end
+    end)
+  end
+  for _, h in ipairs(BF.hidden) do pcall(function() local a = bfFind("SkeletalMeshActor", h.lvl, h.name); if valid(a) then bfHide(a, false) end end) end
+  for _, sc in ipairs(BF_SCENES) do
+    if BF.done[sc.lvl .. ":" .. sc.seq] or BF.swapped[sc.lvl .. ":" .. sc.seq] then
+      pcall(function() local s = bfFind("BP_HeliosLevelSequence_C", sc.lvl, sc.seq); if valid(s) then s.SequencePlayer:Stop() end end)
+    end
+  end
+  BF.spawned, BF.hidden, BF.done, BF.swapped = {}, {}, {}, {}
+  log("хулиганы: %s — свои хулиганы убраны (%d), фигуры ролика и ролик как были", why, n)
+end
+-- v0.9.358: решение пользователя (30.12): «хулиганов пока не льём» — вместе с битвой, только с dev_fight.txt. Без файла
+-- сцена похищения — ролик игры, как в v0.9.330
+function bfTick()
+  if not SIX_FIGHT then return end
+  if S.frames % 2 ~= 0 then return end
+  -- спрятанные фигуры держим спрятанными (ролик идёт дальше до последней замены)
+  if S.frames % 10 == 0 then for _, h in ipairs(BF.hidden) do pcall(function() local a = bfFind("SkeletalMeshActor", h.lvl, h.name); if valid(a) then bfHide(a, true) end end) end end
+  if not (S.coop and SIX_PLAYER and valid(S.six) and valid(S.mono)) then return end
+  for _, sc in ipairs(BF_SCENES) do
+    local key = sc.lvl .. ":" .. sc.seq
+    if not BF.done[key] then
+      local s = bfFind("BP_HeliosLevelSequence_C", sc.lvl, sc.seq)
+      if s then
+        local pl = nil; pcall(function() pl = s.SequencePlayer end)
+        local playing, fr = false, 0
+        pcall(function() playing = pl:IsPlaying() end)
+        pcall(function() fr = pl:GetCurrentTime().Time.FrameNumber.Value end)
+        if playing and type(fr) == "number" then
+          BF.swapped[key] = BF.swapped[key] or {}
+          local sw, left, made = BF.swapped[key], 0, {}
+          for _, pu in ipairs(sc.puppets) do
+            local nm, at = pu[1], pu[2]
+            if not sw[nm] then
+              if fr >= at then
+                local first = next(sw) == nil
+                sw[nm] = true
+                made[#made + 1] = bfSwapOne(sc, nm, fr)
+                if first then made[#made + 1] = "шкаф " .. bfFirst(sc) .. "; Шестая — игроку 2" end
+              else left = left + 1 end
+            end
+          end
+          if left == 0 then BF.done[key] = true; pcall(function() pl:Pause() end); made[#made + 1] = "ролик на паузе" end
+          if #made > 0 then log("хулиганы: %s, кадр %d — %s", sc.seq, fr, table.concat(made, "; ")) end
+        end
+      end
+    end
+  end
+end
+-- v0.9.332/335: НОВЫЙ МОНО = ИГРА ВЕРНУЛА СЮЖЕТ К ТОЧКЕ (смерть, перезапуск, загрузка). Память мода о ходе сюжета в этом мире
+-- больше не верна: 20.12 19:43 после смерти ролик похищения у хулиганов снова в начале, но NEED.played помнил «сыгран» →
+-- CloseLocker ушла только Шестой (фильтр 4), шкафчик не падал на Моно; занавес помнил «Шестую забрал сюжет»
+-- (CURT.noCoopWorld), хотя на точке Шестая есть. Сыгранность ролика снова считается по его месту (seqPlayed), сюжетная
+-- пропажа Шестой — заново, если случится. v0.9.335: отдельный такт (был внутри posTick — тот молчит без кооператива)
+STORYRST = STORYRST or {}
+function storyResetTick()
+  local ma = valid(S.mono) and addrOf(S.mono) or nil
+  if not ma or ma == STORYRST.monoA then return end
+  local first = STORYRST.monoA == nil
+  STORYRST.monoA = ma
+  if first then return end
+  NEED.played = {}; PFE.sixScene = {}; GATE.seqPosLogged = {}
+  if CURT.noCoopWorld then CURT.noCoopWorld = nil; log("занавес: возврат к точке — «Шестую забрал сюжет» забыто, решаю заново") end
+  pcall(bfReset, "возврат к точке")
+end
+-- v0.9.339: ШЕСТАЯ-ИГРОК БРОСАЕТСЯ НА ХУЛИГАНА. Пользователь (20.12): «Нужно уметь броситься на хулигана, и тогда хулиган и
+-- Шестая отыграют анимацию, и хулиган умрёт»; «пусть всегда умеет». Как в игре (LVL_2_201, перехват hk6k 21:04): точка Шестой
+-- SmartPointActor_4 — за спиной хулигана, 384 см вперёд/7 вбок, хулиган смотрит на 5° левее неё; шаг Kill —
+-- ANIM_Six_BullyRevange_Jump (21.6 с), через 0.44 с — DeathSystem:Kill(хулиган, BullyDeath_SixRevange): у хулигана
+-- ANIM_Bully_JumpedBySix_OnlyKill (4.85 с), голова разбита, потом ANIM_Bully_JumpedBySix_Dead. Опыт jm6k: анимация через
+-- компонент подмены играет на месте (капсула стоит). Курок хвата (RT) игрока 2, живой хулиган ближе SK_REACH: Шестая
+-- доворачивается к нему, хулиган (не герой) встаёт туда и так, как в сцене игры, — анимация, смерть
+SK_REACH = 600
+-- v0.9.340: сюжетные точки Шестой, которые игрок 2 делает сам (ИИ им не отдаём). Пользователь (20.12, сцена мести): «Кооператив
+-- включён, при этом Шестая бегает под ИИ» → «давай пока тут уберём». Ключ — «уровень:актёр точки»
+SIX_P2_POINTS = {
+  ["LVL_2_201_TeacherBuildup_SixRevenge:SmartPointActor_4"] = "месть хулигану — бросок Шестой (RT)",
+}
+-- v0.9.347: ЗАМЕРЫ ПАРЫ (мосты pair7k/pair7m — обе анимации на куклах; запись pair_rec 23.12 20:59). Пользователь: «она его
+-- душила в одной точке, а он валялся в другой». jump — полный путь прыжка (357 см: v0.9.343 с масштабом 1; в записи
+-- v0.9.346 — 336 к 1.05 с, где её остановило его тело, и ещё ~20). 384 было неверно: это расстояние между точками сцены, а
+-- перед прыжком игра ещё подводит Шестую (ANIM_Six_BullyRevange). past/left — где её корень относительно его корня, когда
+-- её ладони у его шеи (ладони 8–12 см впереди неё, голова 45 см впереди него и 15 левее): на 35 см дальше и 16 левее.
+-- drift — путь прыжка идёт на 2.5° левее её поворота; dyaw — к концу она поворачивается на 5.5° влево, он лежит так же.
+-- killAt 0.44: его голова падает (0.15–0.25 с его анимации) вместе с её ладонями (0.6–0.75 с её). endAt: шею сворачивает до
+-- 12.5 с, к 14.5 уже поднялась. Время — игровое (os.clock при малом числе кадров бежит быстрее анимации)
+SK_OFF = { jump = 357, past = 35, left = 16, drift = 2.5, dyaw = -5.5, killAt = 0.44, endAt = 14.5 }
+function skNow()
+  local t = nil; pcall(function() t = UEHelpers.GetGameplayStatics():GetTimeSeconds(S.pc1) end)
+  return type(t) == "number" and t or os.clock()
+end
+-- его тело её больше не останавливает (запись: стала в 44 см от него, не долетев 74); обратно не включаем — он мёртв
+function skNoBlock(a, b)
+  local n = 0
+  for _, x in ipairs({ { a, b }, { b, a } }) do
+    for _, f in ipairs({ "CapsuleComponent", "Mesh" }) do
+      if pcall(function() x[1][f]:IgnoreActorWhenMoving(x[2], true) end) then n = n + 1 end
+    end
+  end
+  return n
+end
+-- v0.9.343 (пользователь): «хулиган сдвинулся — так не надо, пусть прыгает к тому месту, где он» и «после убийства Шестая ещё
+-- секунд десять просто стоит — давай срежем». Хулигана больше не двигаем (только разворачиваем спиной к ней — так падает его
+-- парная анимация); прыжок Шестой растягиваем/сжимаем до расстояния до него: корневое движение анимации × (расстояние / 384)
+-- (SetAnimRootMotionTranslationScale), подмена без запрета движения. Конец — на 11.6 с из 21.6 (последние ~10 с она стоит)
+SK = SK or { rt = false }
+-- v0.9.346: ХУЛИГАН ПРОДОЛЖАЛ БЕЖАТЬ НАВСТРЕЧУ. Пользователь (v0.9.345): «хулиган пропал (убийство было без него)». Журнал
+-- 23.12 20:53:36–38: он уже выбрал Шестую целью и бежал к ней (466 → 408 → 346 см), прыжок посчитан на 346, а до смерти
+-- ещё 0.44 с — снятые приказы погоню не остановили. В сцене игры он стоит. До мига смерти держим его там, где он был в
+-- начале прыжка (не переносим), без скорости и спиной к Шестой
+-- v0.9.348: ХУЛИГАН БИЛ ЕЁ В ПОЛЁТЕ. Пользователь: «напала и повалила, но умерла». Журнал 21:07:25–26, запись: бросок с 147 см,
+-- хулиган уже замахнулся — его анимация удара каждый кадр двигала и разворачивала его лицом к ней (yaw −130 вместо 36), и его
+-- захват убил её в тот же миг, что она его. Теперь с начала броска: удар оборван, ИИ хулигана спит, удары сквозь неё (тип
+-- «напарница», как у Шестой под ИИ), она неуязвима до конца броска
+function skBullyAI(b, on)
+  pcall(function()
+    local c = b.Controller; if not valid(c) then return end
+    c:SetActorTickEnabled(on)
+    for _, x in ipairs(c:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.ActorComponent")) or {}) do pcall(function() x:get():SetComponentTickEnabled(on) end) end
+  end)
+end
+function skStart(b)
+  pcall(function() local oc = compOf(b, "AnimationOverrideComponent"); if valid(oc) then oc:StopAnimationSequenceOverride(true) end end)
+  skBullyAI(b, false)
+  pcall(function() WHO.pt = false; whoCall({ "pton=0" }) end)
+  pcall(function() local hd = dcomp(S.six, "HealthAndDamageComponent"); if valid(hd) then hd.mImmuneToDamage = true end end)
+end
+function skHold(b)
+  if not valid(b) then return end
+  pcall(function() if valid(b.Controller) then b.Controller:StopMovement() end end)
+  pcall(function() b.CharacterMovement:StopMovementImmediately() end)
+  local h = SK.busy.hold
+  if h then pcall(function() b:K2_SetActorLocationAndRotation({ X = h.x, Y = h.y, Z = h.z }, { Pitch = 0, Yaw = h.yaw, Roll = 0 }, false, {}, true) end) end
+end
+-- v0.9.346: ЗАПИСЬ ПАРЫ (разбор) — native/../pair_rec.txt: где Шестая, хулиган и его тело каждый такт, пока они рядом. Работает и
+-- без кооператива — чтобы сравнить бросок игрока с тем, как это делает сама игра
+SKR = SKR or { n = 0 }
+function sixPairRec()
+  if SKR.n > 12000 then return end
+  if not (SK and SK.busy) then SKR.on = false; return end   -- v0.9.349: только во время броска (раньше — вся игра, искажало замер)
+  if S.frames % 10 ~= 0 and not SKR.on then return end
+  local six = nil
+  for _, a in ipairs(FindAllOf("BP_SixPawn_C") or {}) do if valid(a) then six = a end end
+  if not six then SKR.on = false; return end
+  local sl = six:K2_GetActorLocation()
+  local function bone(a)
+    local o = {}
+    for _, i in ipairs({ 1, 3 }) do pcall(function() local m = a.Mesh; local l = m:GetSocketLocation(m:GetBoneName(i)); o[#o + 1] = string.format("%.0f,%.0f,%.0f", l.X, l.Y, l.Z) end) end
+    return table.concat(o, ";")
+  end
+  local r, near = {}, false
+  for _, cn in ipairs({ "BP_BullyPawn_C", "BP_DeadPawn_Bully_C" }) do
+    for _, a in ipairs(FindAllOf(cn) or {}) do pcall(function()
+      if not valid(a) then return end
+      local l = a:K2_GetActorLocation()
+      if math.sqrt((l.X - sl.X)^2 + (l.Y - sl.Y)^2) > 900 then return end
+      near = true
+      if not SKR.on then return end
+      local vis = "?"; pcall(function() vis = tostring(a.Mesh:IsVisible()) end)
+      r[#r + 1] = string.format("%s:%s %.0f,%.0f,%.0f y%.0f спрятан=%s виден=%s т=%s", cn == "BP_BullyPawn_C" and "Х" or "МЁРТВ", a:GetFName():ToString():match("_(%d+)$") or "?", l.X, l.Y, l.Z, a:K2_GetActorRotation().Yaw, tostring(a.bHidden), vis, bone(a))
+    end) end
+  end
+  SKR.on = near
+  if not near or #r == 0 then return end
+  local f = io.open(DIR .. "pair_rec.txt", SKR.n == 0 and "w" or "a")
+  if not f then return end
+  SKR.n = SKR.n + 1
+  f:write(string.format("%.3f %s%s Ш %.0f,%.0f,%.0f y%.0f т=%s | %s\n", os.clock(), S.coop and "кооп" or "один", SK.busy and " БРОСОК" or "", sl.X, sl.Y, sl.Z, six:K2_GetActorRotation().Yaw, bone(six), table.concat(r, " | ")))
+  f:close()
+end
+-- v0.9.349: БИТВА ШЕСТОЙ НЕ ДОДЕЛАНА — в выпуск не идёт. Бросок и сцена мести под игроком 2 работают только там, где рядом с
+-- модом лежит dev_fight.txt (на компьютере разработки; *.txt в git не попадают). Без файла — как в игре: в сцене мести
+-- Шестую ведёт ИИ. Доделали — убрать проверку SIX_FIGHT
+SIX_FIGHT = false
+do local f = io.open(DIR .. "dev_fight.txt", "r"); if f then SIX_FIGHT = true; f:close() end end
+function sixKillTick()
+  if not SIX_FIGHT then return end
+  -- герои пересозданы или Шестую забрали посреди броска — он кончился
+  if SK.busy and (RSPW and RSPW.pending or not valid(S.six) or addrOf(S.six) ~= SK.busy.six) then
+    SK.busy = nil; log("бросок Шестой: прерван — героев пересоздают")
+  end
+  if not (SIXP and SIXP.on and valid(S.six)) and not SK.busy then SK.rt = false; return end
+  if SK.busy then
+    local b = nil
+    if not SK.busy.killed then
+      for _, x in ipairs(FindAllOf("BP_BullyPawn_C") or {}) do if valid(x) and x:GetFName():ToString() == SK.busy.bully then b = x end end
+      skHold(b)
+    end
+    if skNow() >= SK.busy.killT and not SK.busy.killed then
+      SK.busy.killed = true
+      -- v0.9.341: из Lua нельзя: второй параметр Kill — мягкая ссылка (TSoftObjectPtr), UE4SS скопировал в неё объект →
+      -- фатал 21:19:42 (VCRUNTIME140 memcpy). v0.9.342: Kill зовёт ln2couch.dll (ln2_kill) — мягкая ссылка собрана движком
+      local da = StaticFindObject("/Game/GameplayLogic/DeathHandlers/BullyDeath_SixRevange.BullyDeath_SixRevange")
+      local res = "?"
+      if valid(b) and valid(da) then
+        if not SK.killFn and not SK.killFail then
+          local fn, err = nil, nil
+          if package and package.loadlib then fn, err = package.loadlib(DIR .. "native/ln2couch.dll", "ln2_kill") end
+          if fn then SK.killFn = fn else SK.killFail = true; log("бросок Шестой: ln2_kill не загрузилась — %s", tostring(err)) end
+        end
+        if SK.killFn then
+          local f = io.open(DIR .. "native/kill_req.txt", "w")
+          if f then
+            f:write(string.format("%X %X 0 0\n", b:GetAddress(), da:GetAddress())); f:close()
+            pcall(SK.killFn)
+            local o = io.open(DIR .. "native/kill_out.txt", "r"); if o then res = o:read("*l") or "?"; o:close() end
+          end
+        else res = "нет ln2_kill" end
+      else res = valid(b) and "нет данных смерти" or "хулигана нет" end
+      local pos = "?"; pcall(function() local l = S.six:K2_GetActorLocation(); pos = string.format("сдвиг Шестой %.0f см", math.sqrt((l.X - SK.busy.x0)^2 + (l.Y - SK.busy.y0)^2)) end)
+      if res ~= "OK" and valid(b) then skBullyAI(b, true) end   -- не умер — пусть живёт как жил
+      log("бросок Шестой: хулиган %s — смерть «от Шестой»: %s (%s)", SK.busy.bully, tostring(res), pos)
+    end
+    if skNow() >= SK.busy.endT then
+      local pos = "?"; pcall(function() local l = S.six:K2_GetActorLocation(); pos = string.format("(%.0f,%.0f), сдвиг %.0f см, мимо расчётного места на %.0f см", l.X, l.Y, math.sqrt((l.X - SK.busy.x0)^2 + (l.Y - SK.busy.y0)^2), math.sqrt((l.X - SK.busy.tx)^2 + (l.Y - SK.busy.ty)^2)) end)
+      pcall(function() local oc = S.anim.mAnimOverrideComponent; if not valid(oc) then oc = compOf(S.six, "AnimationOverrideComponent") end; oc:StopAnimationSequenceOverride(true) end)
+      pcall(function() S.six.AnimRootMotionTranslationScale = 1.0 end)
+      SK.busy = nil; log("бросок Шестой: закончен — Шестая снова у игрока 2, она в %s", pos)
+    end
+    return
+  end
+  local sl = nil; pcall(function() sl = pickP2Slot() end)
+  local st = sl and PADS.slots[sl]
+  local down = (st and st.rt and st.rt > 0.5) or false
+  local press = down and not SK.rt
+  SK.rt = down
+  if not press then return end
+  local mode = 0; pcall(function() mode = S.six.CharacterMovement.MovementMode end)
+  if mode ~= 1 then return end
+  local sl6 = S.six:K2_GetActorLocation()
+  local best, bd = nil, nil
+  for _, x in ipairs(FindAllOf("BP_BullyPawn_C") or {}) do
+    pcall(function()
+      if not valid(x) then return end
+      local alive = true; pcall(function() alive = x:IsAlive() end)
+      if not alive then return end
+      local l = x:K2_GetActorLocation()
+      if math.abs(l.Z - sl6.Z) > 150 then return end
+      local d = math.sqrt((l.X - sl6.X)^2 + (l.Y - sl6.Y)^2)
+      if d <= SK_REACH and (not bd or d < bd) then best, bd = x, d end
+    end)
+  end
+  if not best then return end
+  local anim = StaticFindObject("/Game/Characters/Six/Animations/ANIM_Six_BullyRevange_Jump.ANIM_Six_BullyRevange_Jump")
+  if not valid(anim) then pcall(function() anim = LoadAsset("/Game/Characters/Six/Animations/ANIM_Six_BullyRevange_Jump.ANIM_Six_BullyRevange_Jump") end) end
+  if not valid(anim) then pcall(function() LoadAsset("/Game/GameplayLogic/DeathHandlers/BullyDeath_SixRevange.BullyDeath_SixRevange") end); log("бросок Шестой: анимации нет"); return end
+  pcall(function() LoadAsset("/Game/GameplayLogic/DeathHandlers/BullyDeath_SixRevange.BullyDeath_SixRevange") end)
+  local bl = best:K2_GetActorLocation()
+  -- куда должен прийти её корень, чтобы ладони легли ему на шею
+  local ux, uy = (bl.X - sl6.X) / math.max(bd, 1), (bl.Y - sl6.Y) / math.max(bd, 1)
+  local tx = bl.X + ux * SK_OFF.past + uy * SK_OFF.left - sl6.X   -- «влево» в осях движка: (uy, -ux)
+  local ty = bl.Y + uy * SK_OFF.past - ux * SK_OFF.left - sl6.Y
+  local yaw = math.deg(math.atan(ty, tx)) + SK_OFF.drift
+  pcall(function() S.six:K2_SetActorRotation({ Pitch = 0, Yaw = yaw, Roll = 0 }, false) end)
+  local nb = skNoBlock(S.six, best)
+  pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(best) end)
+  pcall(function() best:K2_SetActorRotation({ Pitch = 0, Yaw = yaw + SK_OFF.dyaw, Roll = 0 }, false) end)
+  local scale = math.sqrt(tx * tx + ty * ty) / SK_OFF.jump
+  -- v0.9.344: SetAnimRootMotionTranslationScale в этой сборке не UFunction (мост rm6k: «attempt to call a TrivialObject»),
+  -- а свойство ACharacter.AnimRootMotionTranslationScale читается и пишется (BP_SixPawn_C < … < Character)
+  local sc = pcall(function() S.six.AnimRootMotionTranslationScale = scale end)
+  local oc = nil; pcall(function() oc = S.anim.mAnimOverrideComponent end)
+  if not valid(oc) then oc = compOf(S.six, "AnimationOverrideComponent") end
+  local ok, e = pcall(function() oc:PlayAnimationSequenceOverride2(anim, 0, false, 0, 0.1, 0.2) end)
+  local len = 21.6; pcall(function() len = anim:GetPlayLength() end)
+  local hold = { x = bl.X, y = bl.Y, z = bl.Z, yaw = yaw + SK_OFF.dyaw }
+  SK.busy = { six = addrOf(S.six), hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
+  skStart(best)
+  log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; прыжок ×%.2f (%s, тела не мешают %d/4), анимация %s", SK.busy.bully, bd, scale, sc and "масштаб задан" or "масштаб не задан", nb, ok and "идёт" or tostring(e))
 end
 function castSceneTick()
   pcall(castWalkTick)
@@ -17223,7 +17865,7 @@ function p2MortalTick()
     pcall(function()
       local hd, mh = dcomp(six, "HealthAndDamageComponent"), dcomp(S.mono, "HealthAndDamageComponent")
       if not (valid(hd) and valid(mh)) then return end
-      local want = mh.mImmuneToDamage
+      local want = mh.mImmuneToDamage or (SK ~= nil and SK.busy ~= nil)   -- v0.9.348: в броске неуязвима, потом снова как Моно
       if hd.mImmuneToDamage ~= want then
         if P2MORT.a ~= addrOf(six) then P2MORT.a, P2MORT.hd, P2MORT.orig = addrOf(six), refOf(hd), hd.mImmuneToDamage end
         hd.mImmuneToDamage = want
@@ -17441,6 +18083,42 @@ end
 -- «внутри ли он зоны» в функции нет: зона, в которую вошла Шестая игрока 2 и которая ещё не сработала
 -- (HasAlreadyTriggered), получает OnOverlap(зона, Моно) — точку игра ставит сама (условие зоны проверяет тоже сама)
 CKS = CKS or { said = {} }
+-- v0.9.334: ШЕСТАЯ ДОШЛА ДО ТОЧКИ, КОТОРУЮ УЖЕ ВЗЯЛ МОНО. Пользователь (20.12): «Шестая не сохраняет точки — опять начинала
+-- далеко». Журнал 20:11:46: точку BulliesTakeSix взял Моно, Шестая в миг сохранения была позади (её место записано в 23 м, в
+-- LVL_2_110) — после смерти спаунер Шестой ушёл туда. Игра запоминает место в миг сохранения, а Шестая-игрок проходит точку
+-- позже. Теперь, когда Шестая (игрок 2, на земле) входит в зону ТЕКУЩЕЙ точки, её место в записи этой точки (pos.txt:
+-- clone/rawclone, POS.last) заменяется местом, где она её прошла — один раз на запись
+function checkpointSixReach(v)
+  local st = nil; pcall(function() st = v.mPlayerStart end)
+  if not (valid(st) and st:IsCurrentCheckpoint()) then return end
+  -- запись текущей точки: сделанная в этом запуске (POS.last) или та, с которой загрузились (posCurrent)
+  local last = POS and POS.last
+  if not (last and last.hash) then local h = nil; pcall(function() h = posCurrent() end); if h and h ~= "" then last = { hash = h } end end
+  if not (last and last.hash and POS.root) then return end
+  CKS.reach = CKS.reach or {}
+  if CKS.reach[last.hash] then return end
+  local p2 = P2PAWN(); if not valid(p2) then return end
+  local c = posOf(p2)
+  if c.mode ~= 1 then return end
+  c.room = posRoomOf(p2)
+  local sc, wc = posSpotFor(c, "BP_PlaypalSixSpawner_C", "BP_HeliosPlayerStart_C", "место Шестой", "точка Моно")
+  local path = POS.root .. "\\" .. last.hash .. "\\pos.txt"
+  local f = io.open(path, "r"); if not f then return end
+  local lines = {}
+  for l in f:lines() do
+    l = l:gsub("\r$", "")
+    if l:match("^clone\t") then l = string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f", sc.x, sc.y, sc.z, sc.yaw or 0)
+    elseif l:match("^rawclone\t") then l = string.format("rawclone\t%.1f\t%.1f\t%.1f\t%.1f\t%s", c.x, c.y, c.z, c.yaw or 0, tostring(c.room)) end
+    lines[#lines + 1] = l
+  end
+  f:close()
+  local o = io.open(path, "w"); if not o then return end
+  o:write(table.concat(lines, "\n") .. "\n"); o:close()
+  CKS.reach[last.hash] = true
+  last.c = { x = sc.x, y = sc.y, z = sc.z, yaw = sc.yaw }
+  if POS.snap and POS.snap.hash == last.hash and POS.snap.p then POS.snap.p.c = last.c end
+  log("контрольные точки: Шестая дошла до точки %s (%s) — её место в записи точки теперь здесь: %s (комната %s)", last.hash:sub(1, 8), v:GetFName():ToString(), wc, tostring(c.room))
+end
 function checkpointSixTick()
   if S.frames % 10 ~= 3 then return end
   if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.six) and valid(S.mono)) then return end
@@ -17453,7 +18131,7 @@ function checkpointSixTick()
       v:GetActorBounds(false, o, e, false)
       if not (o.X and math.abs(sl.X - o.X) <= e.X and math.abs(sl.Y - o.Y) <= e.Y and math.abs(sl.Z - o.Z) <= e.Z) then return end
       local done = true; pcall(function() done = v:HasAlreadyTriggered() end)
-      if done then return end
+      if done then pcall(checkpointSixReach, v); return end
       local k = addrOf(v)
       if CKS.said[k] and S.frames - CKS.said[k] < 300 then return end
       CKS.said[k] = S.frames
@@ -17628,6 +18306,20 @@ end
 -- обоих игроков; камеру игрока 1 после перезапуска игра очищает сама, а камера игрока 2 теперь переживает перезапуск
 -- (v0.9.269 — раньше погибала вместе с контроллером, и затемнение уходило с ней). Снимаем его у игрока 2, когда игра
 -- пересоздала героев — тем же вызовом, что кладёт (цвет с A = 0, без перехода)
+-- v0.9.353: ЗВУК ПОСЛЕ СМЕРТИ ШЕСТОЙ. Пользователь 29.12: «после смерти Шестой часть звуков пропадает, после смерти Моно
+-- восстанавливается». Код игры: сценарий смерти (BP_Hunter_CloseKill_DeathHandler и др.) уводит общий параметр Wwise DeathFade в 1
+-- (приглушить); возвращает его в 0 родная функция возврата звука (exe 0x1267240), но только если у объекта звука стоит отметка
+-- «игрок погиб» (+0x25A), её ставит функция смерти ИГРОКА (0x125E1D0). Для напарницы её никто не зовёт — звук оставался
+-- приглушённым до следующей смерти Моно. Возвращаем тем же параметром, время — из настроек смерти игры
+function deathSoundBack()
+  if not P2DEATH.sndBack or S.frames % 3 ~= 0 then return end
+  local nm = monoNameNow()   -- ждём факта: игра создала нового Моно
+  if not nm or nm == P2DEATH.monoName then return end
+  P2DEATH.sndBack = nil
+  local ms = math.floor((deathFadeTime() or 2.0) * 1000)
+  local ok, e = pcall(function() StaticFindObject("/Script/AkAudio.Default__AkGameplayStatics"):SetRTPCValue(nil, 0.0, ms, nil, FName("DeathFade")) end)
+  log("смерть: звук после гибели Шестой возвращаю, как игра после гибели Моно (DeathFade → 0 за %d мс): %s", ms, ok and "да" or tostring(e))
+end
 function p2OverlayClear(why)
   local n = 0
   for _, pc in ipairs(FindAllOf("BP_PlayerPawnController_C") or {}) do
@@ -19389,14 +20081,38 @@ function sixGestureComp(six)
   log("Шестая-игрок: зов — компонент жеста %s (%s)", made and "добавлен" or "уже был", #t > 0 and table.concat(t, ", ") or "связи на месте")
   return gi
 end
+-- v0.9.355: пока зовёт — новые нажатия не в счёт. Пользователь: «нажал 5 раз подряд, все 5 отработали сразу, она перебивала саму
+-- себя; пока уже зовёт, не надо звать». Зовёт = идёт жест или ещё звучит голос.
+-- v0.9.356: длина звука в этой игре не записана (MaximumDuration = 0, журнал 30.12 14:57:22) — спрашиваем сам звуковой компонент
+-- Шестой, есть ли на нём незаконченные звуки (AkComponent.HasActiveEvents). Если звуки на нём были и до зова (дыхание и т. п.),
+-- по нему конец голоса не узнать — тогда только жест. Предел 4 с — на случай, если следом начался другой, долгий звук
+function sixVoiceActive()
+  local r = nil
+  pcall(function() local c = S.six.mAudioComponent; if valid(c) then r = c:HasActiveEvents() == true end end)
+  return r
+end
+function sixCalling()
+  if SIXP.giOn then return true end
+  local v = SIXP.voice; if not v then return false end
+  local dt = os.clock() - v.t
+  if v.six == addrOf(S.six) and dt < 4 and sixVoiceActive() == true then return true end
+  if not SIXP.vlSaid then SIXP.vlSaid = true; log("Шестая-игрок: зов — к новому нажатию голос кончился (прошло %.2f с)", dt) end
+  SIXP.voice = nil
+  return false
+end
 function sixPlayerCall(second)
   if second then return end
   local gi = sixGestureComp(S.six)
   if valid(gi) then
     local ok, e = pcall(function() gi:TryStartGesturing() end)
     SIXP.giOn = ok and S.frames or nil
+    SIXP.giT = os.clock()
     SIXP.giDiag = S.frames
-    pcall(function() sixVoice(S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud") end)
+    local vn = S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud"
+    local before = sixVoiceActive()
+    pcall(function() sixVoice(vn) end)
+    SIXP.voice = before == false and { t = os.clock(), six = addrOf(S.six) } or nil
+    if before ~= false and not SIXP.vbSaid then SIXP.vbSaid = true; log("Шестая-игрок: зов — конец голоса по компоненту не узнать (звуки до зова: %s), жду только жест", tostring(before)) end
     log("Шестая-игрок: зов — жест как у Моно (TryStartGesturing)%s", ok and "" or (" — ошибка " .. tostring(e)))
     if ok then return end
   end
@@ -19865,13 +20581,23 @@ function heroesSameRoom()
 end
 -- v0.9.294: в части уровня есть несыгранный ролик, который двигает Шестую (сцена-постановка, как похищение у хулиганов)
 PFE.sixScene = PFE.sixScene or {}
+-- v0.9.331: true — есть ролик со сценой Шестой; false — нет; nil — НЕ ИЗВЕСТНО (ролик не прочитан). Раньше «не прочитан»
+-- считался «нет», и зона сцены уходила только Шестой: 20.12 19:04 похищение у хулиганов — ролик BP_HeliosLevelSequence_5
+-- не прочитан («нет Sequence»), CloseLocker (в игре — Моно, фильтр 2) стала только для Шестой → шкафчик не падал на Моно.
+-- Неизвестное не кэшируется надолго (через 30 кадров — снова)
 function levelHasSixScene(lv)
   local c = PFE.sixScene[lv]
-  if c and S.frames - c.at < 300 then return c.v end
-  local v = false
+  if c and S.frames - c.at < (c.v == nil and 30 or 300) then return c.v end
+  local v, unknown = false, false
   for _, a in ipairs(FindAllOf("LevelSequenceActor") or {}) do
-    pcall(function() if not v and valid(a) and a:GetFullName():find("/" .. lv .. ".", 1, true) and not seqPlayed(a) and seqBindsSix(a) == true then v = true end end)
+    pcall(function()
+      if not v and valid(a) and a:GetFullName():find("/" .. lv .. ".", 1, true) and not seqPlayed(a) then
+        local b = seqBindsSix(a)
+        if b == true then v = true elseif b == nil then unknown = true end
+      end
+    end)
   end
+  if not v and unknown then v = nil end
   PFE.sixScene[lv] = { at = S.frames, v = v }
   return v
 end
@@ -20011,7 +20737,7 @@ function propWeaponTick()
           propWpnUndo(d, "ролик " .. e.after .. " сброшен (кадр 0, не идёт)", e); PROPWPN.done[key] = nil
         end
       end
-    elseif S.coop then
+    elseif S.coop and SFO.loaded(e.lvl) ~= false then   -- v0.9.351: уровня нет — не искать (обход всех StaticMeshActor — 40 мс, рывок раз в 2 с)
       local pipe = propWpnFind(e.lvl, e.actor, "StaticMeshActor")
       local seq = pipe and propWpnFind(e.lvl, e.after, "LevelSequenceActor")
       -- v0.9.297: ролик рук сам двигает эту трубу — ждать его КОНЦА (не «стоит не в начале»: это и середина)
@@ -20116,8 +20842,10 @@ function pawnFilterTick()
         local castBoth = false
         if cast and not skip then
           local lv = ""; pcall(function() lv = v:GetFullName():match("/(LVL_[^%.]+)%.") or "" end)
-          castBoth = not levelHasSixScene(lv)
-          if PFE.castSixSaid ~= tostring(a) .. tostring(castBoth) then PFE.castSixSaid = tostring(a) .. tostring(castBoth); log("зоны: %s — зона сцены: %s", v:GetFName():ToString(), castBoth and "включает только Шестая (приказ — ей; сцена без её ролика)" or "только Моно (в части уровня ролик со сценой Шестой — постановка)") end
+          local hs = levelHasSixScene(lv)
+          if hs == nil then skip = true end   -- v0.9.331: сцена не прочитана — зона как в игре, пока не прочитаем
+          castBoth = hs == false
+          if not skip and PFE.castSixSaid ~= tostring(a) .. tostring(castBoth) then PFE.castSixSaid = tostring(a) .. tostring(castBoth); log("зоны: %s — зона сцены: %s", v:GetFName():ToString(), castBoth and "включает только Шестая (приказ — ей; сцена без её ролика)" or "только Моно (в части уровня ролик со сценой Шестой — постановка)") end
         end
         -- v0.9.295 (пользователь): «триггер срабатывает только на Шестую». Зона даёт приказ напарнице — включает её сама
         -- Шестая (дошла — делает своё), Моно — нет. Фильтр: Шестая (4) без Моно (2); исходный — в PFE.orig
@@ -20394,6 +21122,22 @@ function orlTick()
       -- Теперь: приказ сюжетной точки — ИИ сразу; после итога/действия — снова игроку 2 (sixPlayerTick). Пока у ИИ — для
       -- врагов напарница (признак «игрок» только при SIXP.on). Сцены, которые ведут игроки (playerScenePoint), — orlHandToAi
       -- не отдаёт (v0.9.279)
+      -- v0.9.340: сюжетные точки, которые теперь делает сам игрок 2 (SIX_P2_POINTS): приказ снимаем, Шестая остаётся у него
+      local own = nil
+      pcall(function()
+        local full = spl:GetFullName()
+        local lv = full:match("/(LVL_[^%.]+)%.") or ""
+        local an = full:match("PersistentLevel%.([^%.]+)") or ""
+        own = SIX_FIGHT and SIX_P2_POINTS[lv .. ":" .. an] or nil
+      end)
+      -- v0.9.348: и когда Шестая ещё не у игрока 2 (сразу после смерти: журнал 21:07:34 — приказ пришёл раньше, чем мод её
+      -- взял, условие SIXP.on не прошло, и она ушла ИИ до конца сцены)
+      if own and (SIXP.on or (S.coop and SIX_PLAYER)) then
+        r.stage = "p2own"
+        pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(S.six) end)
+        log("эстафета приказа: %s — сюжетная точка, которую делает игрок 2 (%s): приказ снят, Шестая у игрока 2", nm, own)
+        return
+      end
       r.stage = "ai"
       log("эстафета приказа: %s — сюжетная точка (%s: %s, до неё %.0f см) — ведёт ИИ, как в игре", nm, c, tostring(why), d)
       if SIXP.on then orlHandToAi(r, "сюжетная точка") end
@@ -22586,6 +23330,8 @@ function seqBindsSix(a)
   if GATE.seqSix[key] ~= nil then return GATE.seqSix[key] end
   local seq, ms = nil, nil
   pcall(function() local pl = a.SequencePlayer; if valid(pl) then local s = pl.Sequence; if valid(s) then seq = s end end end)
+  -- v0.9.331: плеер ролика бывает без Sequence до первого запуска — GetSequence актёра загружает ролик по его ссылке
+  if not seq then pcall(function() local s = a:GetSequence(); if valid(s) then seq = s end end) end
   pcall(function() if seq then local m = seq.MovieScene; if valid(m) then ms = m end end end)
   if not ms then
     if not GATE.logged["noms" .. key] then GATE.logged["noms" .. key] = true; log("зоны сцены: ролик %s — сцену прочитать не удалось (%s)", a:GetFName():ToString(), seq and "нет MovieScene" or "нет Sequence") end
@@ -23465,6 +24211,68 @@ function listenerFollow()
     local l, r = cm:GetCameraLocation(), cm:GetCameraRotation()
     h:K2_SetActorLocationAndRotation(l, r, false, {}, true)
   end)
+end
+-- v0.9.352: РАЗБОР (только при включённом журнале). Пользователь 29.12: «после смерти Шестой часть звуков пропадает, а после
+-- смерти Моно восстанавливается». Сравниваем две смерти: какие звуковые вызовы (события, состояния, параметры Wwise, функции
+-- звука игры) сделала игра от гибели до 20 с после пересоздания героев. Объектов-владельцев в перехвате не трогаем
+SDD = SDD or { hooked = false, seen = {} }
+function sndDeathHooks()
+  if SDD.hooked or not LOGS_ON then return end
+  SDD.hooked = true
+  local n = 0
+  local function add(path, args)
+    local short = path:match("[^%.]+$")
+    local ok = pcall(function() RegisterHook(path, function(ctx, a1, a2, a3)
+      if not SDD.who then return end
+      local t = {}
+      if args >= 1 and a1 then t[#t + 1] = argStr(a1) end
+      if args >= 2 and a2 then t[#t + 1] = argStr(a2) end
+      if args >= 3 and a3 then t[#t + 1] = argStr(a3) end
+      local l = short .. "(" .. table.concat(t, ", ") .. ")"
+      local c = SDD.seen[l]; SDD.seen[l] = (c or 0) + 1
+      if not c then log("звук смерти [%s, %.1f с]: %s", SDD.who, os.clock() - SDD.t0, l) end
+    end) end)
+    if ok then n = n + 1 end
+  end
+  local G, C = "/Script/AkAudio.AkGameplayStatics:", "/Script/AkAudio.AkComponent:"
+  for f, a in pairs({ SetState = 3, SetRTPCValue = 2, PostEvent = 1, PostEventAttached = 1, PostEventByName = 1, StopAll = 0, StopActor = 0, StopAllAmbientSounds = 0, StartAllAmbientSounds = 0, SetBusConfig = 1, SetOutputBusVolume = 1, UseReverbVolumes = 1, WakeupFromSuspend = 0, Suspend = 0 }) do add(G .. f, a) end
+  for f, a in pairs({ PostAkEvent = 1, PostAkEventByName = 1, PostAssociatedAkEvent = 1, SetRTPCValue = 2, SetSwitch = 3, SetOutputBusVolume = 1, SetListeners = 0, Stop = 0 }) do add(C .. f, a) end
+  -- функции звука самой игры — только по имени, без параметров
+  local names = {}
+  pcall(function()
+    StaticFindObject("/Script/Helios.Default__AudioSystemsBlueprintLibrary"):GetClass():ForEachFunction(function(fn)
+      local fnm = fn:GetFName():ToString()
+      if not (fnm:find("^Get") or fnm:find("^Is") or fnm:find("^Has")) then names[#names + 1] = fnm end
+    end)
+  end)
+  for _, f in ipairs(names) do add("/Script/Helios.AudioSystemsBlueprintLibrary:" .. f, 0) end
+  log("звук смерти: перехватов %d; функции звука игры: %s", n, table.concat(names, ", "))
+end
+function sndDeathTick()
+  if not LOGS_ON then SDD.who = nil; return end
+  sndDeathHooks()
+  local m, x = nil, nil
+  if not (RSPW and RSPW.pending) then
+    if valid(S.mono) then pcall(function() m = S.mono:IsAlive() end) end
+    if valid(S.six) then pcall(function() x = S.six:IsAlive() end) end
+  end
+  if not SDD.who and (m == false or x == false) then
+    SDD.who = (m == false and x == false) and "оба" or (m == false and "Моно" or "Шестая")
+    SDD.t0, SDD.seen, SDD.backAt = os.clock(), {}, nil
+    SDD.mono = addrOf(S.mono)
+    log("звук смерти [%s]: начало", SDD.who)
+  elseif SDD.who then
+    if not SDD.backAt and m == true and x ~= false and addrOf(S.mono) ~= SDD.mono then SDD.backAt = os.clock(); log("звук смерти [%s, %.1f с]: герои снова живы", SDD.who, os.clock() - SDD.t0) end
+    if (SDD.backAt and os.clock() - SDD.backAt > 20) or os.clock() - SDD.t0 > 90 then
+      local n = 0; for _ in pairs(SDD.seen) do n = n + 1 end
+      local z, lst, l2, nl = "?", LSN.last or "?", "нет", 0
+      pcall(function() local v = AUD.mc:GetCurrentAudioVolume(); z = valid(v) and v:GetFName():ToString() or "улица" end)
+      pcall(function() if LS2.comp and valid(LS2.comp) then l2 = "есть" end end)
+      for _ in pairs(AMB.set or {}) do nl = nl + 1 end
+      log("звук смерти [%s]: конец, разных вызовов %d; слушатели %s; второй слушатель %s; фон отдан Моно %d; зона Моно %s; экран %s", SDD.who, n, lst, l2, nl, z, SPL.on and "разделён" or "общий")
+      SDD.who = nil
+    end
+  end
 end
 function listenerTick()
   if not S.coopEver then return end
@@ -26911,6 +27719,7 @@ function playpalBoundsTick()
             pcall(function() sixVictim = SIXP and SIXP.on and valid(S.six) and nmOf(ctx):find(S.six:GetFName():ToString(), 1, true) ~= nil end)
             if P2DEATH and sixVictim then
               P2DEATH.monoName = monoNameNow(); P2DEATH.respawns = PRESPN or 0
+              P2DEATH.sndBack = true   -- v0.9.353
               -- v0.9.268: как игра после ConfirmKill игрока (exe: execConfirmKill 0x1322E50 → SetOverlayColorFade(камера игрока,
               -- чёрный, 1.0, время из SpawningAndDeathSystemsProjectSettings+0x2C, 6)): то же затемнение и то же время —
               -- из настроек игры, не подобранное. Нет значения — 3,5 с (прежнее) и запись в журнал
@@ -30301,6 +31110,7 @@ function posTick()
   local ma = valid(S.mono) and addrOf(S.mono) or nil
   if ma and ma ~= POS.monoA then
     POS.monoA = ma; POS.monoAt = S.frames; POS.stage = 0
+    if CURT.noCoopWorld then CURT.noCoopWorld = nil; log("занавес: возврат к точке — «Шестую забрал сюжет» забыто, решаю заново") end
     -- v8.17: загрузка/перезапуск точки — шаги сценариев, бывшие в работе в миг точки, довести до конца
     if POS.armed then pcall(function() local p = posLookup(); if p and ((p.steps and #p.steps > 0) or (p.arms and #p.arms > 0)) then STEPS.pending = { list = p.steps or {}, arms = p.arms or {}, at = S.frames, done = {} } end end) end
   end
@@ -31487,6 +32297,11 @@ local function Tick()
   SPT("тм: curtainTick")
   pcall(curtainTick)
   pcall(castSceneTick)   -- v0.9.182: и пока Шестая у ИИ (такт игрока 2 тогда не идёт)
+  pcall(storyResetTick)
+  if S.frames % 5 == 1 then pcall(sndDeathTick) end   -- v0.9.352: разбор
+  do local okR, eR = pcall(sixPairRec); if not okR and not SKR.err then SKR.err = true; log("запись пары: ошибка %s", tostring(eR)) end end
+  do local okK, eK = pcall(sixKillTick); if not okK and not SK.err then SK.err = true; log("бросок Шестой: ошибка %s", tostring(eK)) end end
+  do local okB, eB = pcall(bfTick); if not okB and not BF.err then BF.err = true; log("хулиганы: ошибка %s", tostring(eB)) end end
   SPT("тм: earlyTick")
   do local okEp, eEp = pcall(earlyTick); if not okEp and not EP.err then EP.err = true; log("второй игрок (до загрузки): ошибка %s", tostring(eEp)) end end
   SPT("тм: posRestartTick")
@@ -31767,11 +32582,14 @@ local function Tick()
       S.prevBtn2 = btn
       -- v7.21: ЗОВ Шестой-игрока (Y), как у клона: жест и голос, ни к чему не обязывает
       local yb = st and bit(st.buttons, 0x8000) or false
-      if SIX_PLAYER and SIXP.on and yb and not S.prevY2 then SIXP.callAt = S.frames end
+      -- v0.9.354: сразу по нажатию. Раньше ждали 8 тактов, «не начнёт ли игра жест сама», — у Шестой компонента жеста нет, игра
+      -- не начинает его никогда (v7.44); на деле это 0,5–0,7 с, а каждое новое нажатие начинало отсчёт заново. Пользователь:
+      -- «чтоб позвать, не достаточно нажать на Y, нужно потом ещё на любую» (журнал 30.12 14:48: зов через 8 тактов после последнего Y)
+      if SIX_PLAYER and SIXP.on and yb and not S.prevY2 and not sixCalling() then pcall(sixPlayerCall) end
       S.prevY2 = yb
-      if SIXP.callAt and S.frames - SIXP.callAt >= 8 then SIXP.callAt = nil; pcall(sixPlayerCall) end
       -- v7.44: жест держится, пока держат Y (не меньше 0,7 с), как у Моно
-      if SIXP.giOn and not yb and S.frames - SIXP.giOn >= 20 then pcall(sixPlayerCallStop) end
+      -- v0.9.354: 0,7 с — по часам, а не 20 тактов (такт дольше 33 мс, выходило до 1,7 с)
+      if SIXP.giOn and not yb and os.clock() - (SIXP.giT or 0) >= 0.7 then pcall(sixPlayerCallStop) end
       -- и зов Моно (Y первого геймпада или клавиатура) — для сравнения данных жеста
       local y1 = false
       pcall(function() y1 = (PADS.slots[0] and (PADS.slots[0].buttons // 0x8000) % 2 == 1) or isDown(S.pc1, "Gamepad_FaceButton_Top") or false end)
@@ -32037,9 +32855,12 @@ pcall(function() RegisterKeyBind(Key.F9, function() S.keyF9 = true; print("[LN2C
 pcall(function()
   -- v5.63: разведка — только с журналами
   for k, v in pairs(_G) do
-    if type(v) == "function" and (k:find("Recon") or k:find("Measure$")) then
+    -- v0.9.357: и эти — только пишут в журнал, а стоили ~2,5 мс за такт (и обход всех актёров — рывок 12–18 мс раз в 90 тактов)
+    if type(v) == "function" and (k:find("Recon") or k:find("Measure$") or k == "p2CtlWatchTick" or k == "enemyVanishTick" or k == "nomeWatch" or k == "aiWatchTick") then
       local f0 = v
-      _G[k] = function(...) if not LOGS_ON then return end; return f0(...) end
+      if k == "nomeWatch" then   -- её список гномов нужен режиму с клоном (tnswTick)
+        _G[k] = function(...) if not LOGS_ON and not (AV and AV.state == "on") then return end; return f0(...) end
+      else _G[k] = function(...) if not LOGS_ON then return end; return f0(...) end end
     end
   end
   local skip = { perfDump = true, Tick = true }
@@ -32050,6 +32871,10 @@ pcall(function()
     end
   end
   PERF.wrapped = n
+  -- v0.9.356: части решения о разделении экрана
+  if RC then RC.pick = perfWrap("  часть: RC.pick (комната камеры)", RC.pick); RC.inVol = perfWrap("  часть: RC.inVol", RC.inVol) end
+  if SPL then for _, k in ipairs({ "alive", "aspect", "wideTick" }) do if SPL[k] then SPL[k] = perfWrap("  часть: SPL." .. k, SPL[k]) end end end
+  camZonesAt = perfWrap("  часть: camZonesAt (зоны камеры)", camZonesAt)
 end)
 -- v6.23: пошаговое отключение мода (см. шапку v6.23)
 MP = MP or { step = nil }
@@ -32102,6 +32927,7 @@ local function TickInGame()
   local ok = try("Tick", Tick); if not ok then guardClear() end
   perfAdd("ТАКТ МОДА ЦЕЛИКОМ", os.clock() - t0)
   PERF.frames = PERF.frames + 1
+  PERF.coop = S.coop
   if PERF.frames % 30 == 0 then pcall(perfDump) end
 end
 -- ГЛАВНАЯ ПРИЧИНА СЛУЧАЙНЫХ ФАТАЛОВ (v0.80–v0.90): такт запускался из

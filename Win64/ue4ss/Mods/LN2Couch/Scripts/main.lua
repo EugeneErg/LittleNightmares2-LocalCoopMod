@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.368"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.369"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18346,6 +18346,41 @@ function checkpointSixReach(v)
   if POS.snap and POS.snap.hash == last.hash and POS.snap.p then POS.snap.p.c = last.c end
   log("контрольные точки: Шестая дошла до точки %s (%s) — её место в записи точки теперь здесь: %s (комната %s)", last.hash:sub(1, 8), v:GetFName():ToString(), wc, tostring(c.room))
 end
+-- v0.9.369: И НАОБОРОТ: МОНО ДОШЁЛ ДО ТОЧКИ, КОТОРУЮ ВЗЯЛА ШЕСТАЯ. Пользователь: «почему, если Шестая уже забрала контрольную точку,
+-- Моно потом не может её тоже активировать?». Зона игры срабатывает один раз (HasAlreadyTriggered). Место Моно в записи этой точки
+-- заменяется местом рядом с её началом (на самом начале — Шестая). Сохранение игры не переписываем — только место Моно
+function checkpointMonoReach(v)
+  local st = nil; pcall(function() st = v.mPlayerStart end)
+  if not (valid(st) and st:IsCurrentCheckpoint()) then return end
+  local last = POS and POS.last
+  if not (last and last.hash) then local h = nil; pcall(function() h = posCurrent() end); if h and h ~= "" then last = { hash = h } end end
+  if not (last and last.hash and POS.root) then return end
+  CKS.reachM = CKS.reachM or {}
+  if CKS.reachM[last.hash] then return end
+  local fn = st:GetFullName(); local path0 = fn:match("^%S+%s+(.+)$") or fn
+  if (last.start or posInfoStart(last.hash)) ~= path0 then return end
+  local path = POS.root .. "\\" .. last.hash .. "\\pos.txt"
+  local rec = posRead(path); if not rec then return end
+  if rec.by ~= "six" then CKS.reachM[last.hash] = true; return end   -- взял он сам: и так на начале точки
+  local m = posOf(S.mono); if m.mode ~= 1 then return end
+  local q = cpStartLoc(st)
+  local _, sm = posSpots(q, q); if not sm then return end
+  local f = io.open(path, "r"); if not f then return end
+  local lines = {}
+  for l in f:lines() do
+    l = l:gsub("\r$", "")
+    if l:match("^mono\t") then l = string.format("mono\t%.1f\t%.1f\t%.1f\t%.1f", sm.x, sm.y, sm.z, sm.yaw or 0)
+    elseif l:match("^rawmono\t") then l = string.format("rawmono\t%.1f\t%.1f\t%.1f\t%.1f\t%s", m.x, m.y, m.z, m.yaw or 0, tostring(posRoomOf(S.mono))) end
+    lines[#lines + 1] = l
+  end
+  f:close()
+  local o = io.open(path, "w"); if not o then return end
+  o:write(table.concat(lines, "\n") .. "\n"); o:close()
+  CKS.reachM[last.hash] = true
+  last.m = { x = sm.x, y = sm.y, z = sm.z, yaw = sm.yaw }
+  if POS.snap and POS.snap.hash == last.hash and POS.snap.p then POS.snap.p.m = last.m end
+  log("контрольные точки: Моно дошёл до точки %s, взятой Шестой, — его место в записи теперь у её начала", last.hash:sub(1, 8))
+end
 function checkpointSixTick()
   if S.frames % 10 ~= 3 then return end
   if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.six) and valid(S.mono)) then return end
@@ -18356,6 +18391,13 @@ function checkpointSixTick()
       if not valid(v) then return end
       local o, e = {}, {}
       v:GetActorBounds(false, o, e, false)
+      if o.X and e.X and e.X > 0 then
+        local ml = S.mono:K2_GetActorLocation()
+        if math.abs(ml.X - o.X) <= e.X and math.abs(ml.Y - o.Y) <= e.Y and math.abs(ml.Z - o.Z) <= e.Z then
+          local d2 = false; pcall(function() d2 = v:HasAlreadyTriggered() end)
+          if d2 then pcall(checkpointMonoReach, v) end
+        end
+      end
       if not (o.X and math.abs(sl.X - o.X) <= e.X and math.abs(sl.Y - o.Y) <= e.Y and math.abs(sl.Z - o.Z) <= e.Z) then return end
       local done = true; pcall(function() done = v:HasAlreadyTriggered() end)
       if done then pcall(checkpointSixReach, v); return end

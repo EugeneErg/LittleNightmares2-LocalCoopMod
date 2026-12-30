@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.373"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.374"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4466,6 +4466,7 @@ function teacherRecTick()
   for _, a in ipairs(FindAllOf("BP_TeacherPawn_C") or {}) do pcall(function() if valid(a) then local l = a:K2_GetActorLocation(); if l.X ~= 0 or l.Y ~= 0 then n = n + 1; where = string.format("%.0f,%.0f", l.X, l.Y) end end end) end
   local sig = tostring(t.hasReactedToPlayer) .. "|" .. tostring(t.DetectionEnabled) .. "|" .. n
   if sig == TCHR.last then return end
+  if TCHR.last == "" then local f0 = io.open(DIR .. "teacher_rec.txt", "a"); if f0 then f0:write("=== " .. VERSION .. " " .. os.date("%H:%M:%S") .. "\n"); f0:close() end end
   TCHR.last = sig
   local function pos(p) local r = "нет"; pcall(function() local l = p:K2_GetActorLocation(); r = string.format("%.0f,%.0f,%.0f р%s", l.X, l.Y, l.Z, tostring(p.CharacterMovement.MovementMode)) end); return r end
   local f = io.open(DIR .. "teacher_rec.txt", "a")
@@ -31980,20 +31981,27 @@ function pinTick(force)
     if not SCN.room or S.frames - (SCN.roomAt or -99) >= 6 or force then
       SCN.roomAt = S.frames
       local rm = {}
+      -- v0.9.374: СНАЧАЛА — НА ЧЬЁМ ПОЛУ СТОИТ. Мост lk26/lk27 (23:49): Моно прятался в классе (пол LVL_2_130), а зона группы Teacher_Classroom
+      -- комнаты LVL_2_140 захватывает и класс — «в зоне» были оба, правило v0.9.373 промолчало бы. Пол комнаты под Шестой — LVL_2_140.
+      -- В воздухе — последний известный пол
+      SCN.fm = posRoomOf(S.mono) or SCN.fm; SCN.fc = posRoomOf(S.six) or SCN.fc
       for _, v in ipairs(FindAllOf("MetaGroupActivationVolume") or {}) do pcall(function()
         if not valid(v) or v:GetFName():ToString():find("^Default__") then return end
         local lsa = v:GetOuter().LevelScriptActor; if not valid(lsa) then return end
         local k = string.format("%x", addrOf(lsa))
-        local q = rm[k] or { m = false, c = false, n = cname(lsa) }; rm[k] = q
+        local q = rm[k]
+        if not q then local lv = posLevelOfName(v:GetFullName()); q = { m = false, c = false, n = cname(lsa), fm = lv ~= nil and SCN.fm == lv, fc = lv ~= nil and SCN.fc == lv }; rm[k] = q end
         if v:IsOverlappingActor(S.mono) then q.m = true end
         if v:IsOverlappingActor(S.six) then q.c = true end
       end) end
       SCN.room = rm
     end
     for k, q in pairs(SCN.room) do
-      if q.m ~= q.c and not want[k] then
-        want[k] = q.c and 1 or 4
-        PINS.why = PINS.why or {}; PINS.why[k] = (q.c and "в комнате с врагами только Шестая " or "в комнате с врагами только Моно ") .. q.n
+      local m, cc = q.m, q.c
+      if q.fm ~= q.fc then m, cc = q.fm, q.fc end   -- на полу этой комнаты ровно один — он
+      if m ~= cc and not want[k] then
+        want[k] = cc and 1 or 4
+        PINS.why = PINS.why or {}; PINS.why[k] = (cc and "в комнате с врагами только Шестая " or "в комнате с врагами только Моно ") .. q.n
       end
     end
   end)

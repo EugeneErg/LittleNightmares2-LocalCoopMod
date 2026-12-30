@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.362"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.363"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12288,10 +12288,12 @@ end
 -- Первая замена: Моно выпускается, Шестая — игроку 2. Ролик — на паузу после последней
 BF_SCENES = {
   { lvl = "LVL_2_115_BulliesTakeSix", seq = "BP_HeliosLevelSequence_5",
-    puppets = { { "Bully_UnderDeskGrabSix", 174 }, { "Bully_OnFloor", 174 }, { "Bully_InTheLocker_01", 208 } }, trap = "PP_BullyTrapLocker_C" },
+    puppets = { { "Bully_UnderDeskGrabSix", 174 }, { "Bully_OnFloor", 174 }, { "Bully_InTheLocker_01", 208 } }, trap = "PP_BullyTrapLocker_C",
+    flee = 292, keepTo = 372, dolls = { "SKM_Six_Jumper_2", "SKM_Six_Jumper" } },
 }
 BF = BF or { done = {}, spawned = {}, hidden = {}, swapped = {} }
 BF.swapped = BF.swapped or {}
+BF.flee = BF.flee or {}
 function bfFind(cls, lvl, name)
   for _, a in ipairs(FindAllOf(cls) or {}) do
     local hit = false
@@ -12381,11 +12383,40 @@ function bfReset(why)
       pcall(function() local s = bfFind("BP_HeliosLevelSequence_C", sc.lvl, sc.seq); if valid(s) then s.SequencePlayer:Stop() end end)
     end
   end
-  BF.spawned, BF.hidden, BF.done, BF.swapped = {}, {}, {}, {}
+  BF.spawned, BF.hidden, BF.done, BF.swapped, BF.flee = {}, {}, {}, {}, {}
   log("хулиганы: %s — свои хулиганы убраны (%d), фигуры ролика и ролик как были", why, n)
 end
 -- v0.9.358: решение пользователя (30.12): «хулиганов пока не льём» — вместе с битвой, только с dev_fight.txt. Без файла
 -- сцена похищения — ролик игры, как в v0.9.330
+-- v0.9.363: ВСЕХ ПОБИЛИ — РОЛИК ДОИГРЫВАЕТ. Пользователь: «Шестая смогла всех убить, но остальные не убежали». Ролик стоял на
+-- паузе (кадр 208), а их побег в нём дальше: за шкафом — с 295, на шкафу — с 320. Байт-код директора ролика: после 292 —
+-- PlayerCrawlOut (304), Stop External Camera (346), Music_End, спаунер последнего настоящего хулигана (364), звуки бега — всё это
+-- сцене нужно; лишнее одно — Destroy Playpal (364), его пропускает ln2couch.dll (keepsix). Кусок 208–292 (тащат Шестую)
+-- перескакиваем; куклы ролика «Шестую тащат» прячем
+function bfFlee(sc, key)
+  if BF.flee[key] == "end" then return end
+  local s = bfFind("BP_HeliosLevelSequence_C", sc.lvl, sc.seq); if not s then return end
+  local pl = s.SequencePlayer
+  local fr = 0; pcall(function() fr = pl:GetCurrentTime().Time.FrameNumber.Value end)
+  if BF.flee[key] == nil then
+    for _, e in ipairs(BF.spawned) do
+      local p = e.p and bfFind("BP_BullyPawn_C", nil, e.p)
+      if p then local al = true; pcall(function() al = p:IsAlive() end); if al then return end end
+    end
+    BF.flee[key] = "play"
+    for _, nm in ipairs(sc.dolls or {}) do local a = bfFind("SkeletalMeshActor", sc.lvl, nm); if a then bfHide(a, true); BF.hidden[#BF.hidden + 1] = { lvl = sc.lvl, name = nm } end end
+    KEEPSIX.on = true; KEEPSIX.untilT = os.clock() + 2; pcall(whoCall, { "keepsix=1" })
+    local okJ, eJ = pcall(function() pl:JumpToFrame({ FrameNumber = { Value = sc.flee }, SubFrame = 0.0 }) end)
+    local fr2 = fr; pcall(function() fr2 = pl:GetCurrentTime().Time.FrameNumber.Value end)
+    pcall(function() pl:Play() end)
+    log("хулиганы: все свои убиты — ролик дальше, кадр %d → %d (%s), Шестую не удалять", fr, fr2, okJ and "прыжок" or tostring(eJ))
+    return
+  end
+  -- удаление Шестой стоит в ролике на кадре 364: держим запрет, пока ролик его не прошёл
+  local playing = false; pcall(function() playing = pl:IsPlaying() end)
+  if playing and fr < sc.keepTo then KEEPSIX.untilT = os.clock() + 2
+  else BF.flee[key] = "end"; log("хулиганы: ролик прошёл кадр %d (идёт %s) — Шестая %s", fr, tostring(playing), valid(S.six) and "на месте" or "ПРОПАЛА") end
+end
 function bfTick()
   if not SIX_FIGHT then return end
   if S.frames % 2 ~= 0 then return end
@@ -12394,6 +12425,7 @@ function bfTick()
   if not (S.coop and SIX_PLAYER and valid(S.six) and valid(S.mono)) then return end
   for _, sc in ipairs(BF_SCENES) do
     local key = sc.lvl .. ":" .. sc.seq
+    if BF.done[key] and sc.flee and S.frames % 6 == 0 then local okF, eF = pcall(bfFlee, sc, key); if not okF then BF.flee[key] = "end"; log("хулиганы: побег — ошибка %s", tostring(eF)) end end
     if not BF.done[key] then
       local s = bfFind("BP_HeliosLevelSequence_C", sc.lvl, sc.seq)
       if s then
@@ -31441,7 +31473,12 @@ function pinTick(force)
         -- телевизора касается его: «игрок» для него — Моно, без ожиданий и «дальнего героя»
         local tv = false; pcall(function() tv = cname(o):find("TVEvents", 1, true) ~= nil end)
         if tv then far = 4 end
-        if not scene and not waitScene and not tv then pcall(function()
+        -- v0.9.363: УПАВШИЙ ШКАФ — ТОЛЬКО МОНО, пока игра его не поднимет. Пользователь: «моно не вылез». Мост lk2–lk5 + байт-код
+        -- PP_BullyTrapLocker: шкаф прячет «игрока» (SetActorHiddenInGame), а когда тот вылез — спрашивает «игрока» снова и показывает.
+        -- Сцена к тому времени кончилась, ответ был «дальний герой» = Шестая: показали её, Моно стоял снаружи невидимым
+        local holds = false; pcall(function() holds = cname(o):find("BullyTrapLocker", 1, true) ~= nil and o.FallAlpha > 0 end)
+        if holds then far = 4 end
+        if not scene and not waitScene and not tv and not holds then pcall(function()
           local l = o:K2_GetActorLocation(); local m, x = S.mono:K2_GetActorLocation(), S.six:K2_GetActorLocation()
           local dm = math.sqrt((m.X - l.X)^2 + (m.Y - l.Y)^2 + (m.Z - l.Z)^2); local dx = math.sqrt((x.X - l.X)^2 + (x.Y - l.Y)^2 + (x.Z - l.Z)^2)
           if dx > dm + 50 then far = 1 end

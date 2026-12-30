@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.376"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.377"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4481,10 +4481,123 @@ function teacherRecTick()
   if f then f:write(string.format("%s тревога %s внимание %s видит %s учительниц %d %s | Моно %s | Шестая %s\n", os.date("%H:%M:%S"), tostring(t.hasReactedToPlayer), tostring(t.DetectionEnabled), tostring(t.shouldLinetrace), n, where,
     valid(S.mono) and pos(S.mono) or "нет", valid(S.six) and pos(S.six) or "нет")); f:close() end
 end
+-- v0.9.377: УЧИТЕЛЬНИЦА КЛАССА — ОДНА. Пользователь: «две версии учителя: до падения шкафа только тревогу включает, а Шестая может перебить хулиганов;
+-- после — умеет догонять. Меняются заметно: сначала вторая появляется, потом первая исчезает. Пусть умеет догонять всегда, а меняются незаметно».
+-- В игре: «первая» BP_TeacherClassroom_2 — фигура у доски (0,9300), ходить не умеет; «вторая» BP_TeacherPawn — живая. Мосты lk34/lk35: вторая, поставленная
+-- на место первой, оттуда бежит за героем и достаёт из-под парты.
+-- 1) тревога (AnimInstance.ReactToPlayer; грохот шкафа его не ставит) → через 1,5 с (столько игра сама держит первую при подмене — DelayReset
+--    в setTeacherPresent) вторая создаётся на месте первой, первая прячется в тот же такт; цель — кого заметили
+-- 2) шкаф: вторую создаёт сценарий LVL_2_140 — ставим её на место первой в самом его приказе (перехват DetectionOnDemand), первую прячем сразу
+-- 3) возврат к точке, когда учительница уже побывала в комнате: первая спрятана, вторую игра создаёт, только когда герой выходит из комнаты
+--    (PawnTriggerVolume2_3). Герой в классе — зовём это событие сами
+TSW = TSW or {}
+TSW_P = "/Game/Levels/School/SubLevels/LVL_2_130_ClassroomBlackboard.LVL_2_130_ClassroomBlackboard:PersistentLevel."
+function tswFirst()
+  local a = StaticFindObject(TSW_P .. "BP_TeacherClassroom_2"); if not valid(a) then return nil end
+  local l = a:K2_GetActorLocation(); if l.X == 0 and l.Y == 0 then return nil end   -- часть уровня не в мире
+  return a, l
+end
+function tswPawn(not_)
+  for _, a in ipairs(FindAllOf("BP_TeacherPawn_C") or {}) do
+    if valid(a) and a:GetFName():ToString() ~= not_ then local l = a:K2_GetActorLocation(); if l.X ~= 0 or l.Y ~= 0 then return a end end
+  end
+end
+function tswHide(first)
+  pcall(function() first.SKM_Teacher:SetHiddenInGame(true, false) end)
+  pcall(function() first:SetActorTickEnabled(false) end)
+  pcall(function() local rl = StaticFindObject(TSW_P .. "SM_Ruler"); if valid(rl) then rl:SetActorHiddenInGame(true); TSW.ruler = true end end)
+end
+function tswOn() return S.coop and SIX_PLAYER and SIXP and SIXP.on and valid(S.six) and valid(S.mono) end
+function tswShelf(en)
+  if not tswOn() then return end
+  local first, l = tswFirst(); if not first then return end
+  local me = en:GetFName():ToString()
+  if TSW.placed == me then return end
+  local old = tswPawn(me)
+  if first.SKM_Teacher.bHiddenInGame ~= true then
+    TSW.placed = me
+    local z = en:K2_GetActorLocation().Z
+    en:K2_SetActorLocationAndRotation({ X = l.X, Y = l.Y, Z = z }, { Pitch = 0, Yaw = -180, Roll = 0 }, false, {}, true)
+    tswHide(first)
+    keyRec("учитель: шкаф — вторая на месте первой, первая спрятана сразу")
+  elseif old and TSW.own == old:GetFName():ToString() then
+    TSW.placed = me
+    local q, y = old:K2_GetActorLocation(), old:K2_GetActorRotation().Yaw
+    local at = { X = q.X, Y = q.Y, Z = q.Z }
+    old:K2_DestroyActor(); TSW.own = nil
+    en:K2_SetActorLocationAndRotation(at, { Pitch = 0, Yaw = y, Roll = 0 }, false, {}, true)
+    keyRec("учитель: шкаф — новая на месте прежней")
+  end
+end
+function tswTick()
+  if S.frames % 2 ~= 1 then return end
+  if not tswOn() then return end
+  if TSW.monoA ~= addrOf(S.mono) then
+    TSW.monoA = addrOf(S.mono); TSW.own, TSW.placed, TSW.alarmAt, TSW.done, TSW.det = nil, nil, nil, nil, nil
+    TSW.back = S.frames
+    if TSW.ruler then TSW.ruler = nil; pcall(function() local rl = StaticFindObject(TSW_P .. "SM_Ruler"); if valid(rl) then rl:SetActorHiddenInGame(false) end end) end
+  end
+  if not TSW.det and S.frames % 6 ~= 1 then return end
+  local first, l = tswFirst(); if not first then return end
+  local hid = first.SKM_Teacher.bHiddenInGame == true
+  -- приказ «заметить» новой учительнице; не взялась (тревога 0) — ещё раз, до пяти
+  if TSW.det then
+    local d = TSW.det
+    if S.frames < d.at then return end
+    local a = tswPawn(); local h = d.six and S.six or S.mono
+    if not a or not h:IsAlive() or (d.n > 0 and a:GetAIAlertState() ~= 0) then TSW.det = nil; return end
+    if d.n >= 5 then TSW.det = nil; keyRec("учитель: за героем не пошла"); return end
+    d.n = d.n + 1; d.at = S.frames + 12
+    if d.n == 1 then pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(a) end) end
+    local q = h:K2_GetActorLocation()
+    a:DetectionOnDemand({ X = q.X, Y = q.Y, Z = q.Z }, h, 1)
+    return
+  end
+  -- 1) тревога
+  if not hid and not TSW.done then
+    local real = first.hasReactedToPlayer == true and valid(first.AnimInstance) and first.AnimInstance.ReactToPlayer == true
+    if not real then TSW.alarmAt = nil
+    elseif not TSW.alarmAt then
+      TSW.alarmAt = os.clock()
+      local al = first.Alerter
+      if valid(al) then TSW.six = addrOf(al) == addrOf(S.six)
+      else   -- услышала: ближний к ней герой (игра спрашивает «игрока» так же)
+        local function d(h) local q = h:K2_GetActorLocation(); return (q.X - l.X) ^ 2 + (q.Y - l.Y) ^ 2 end
+        TSW.six = d(S.six) < d(S.mono)
+      end
+    elseif os.clock() - TSW.alarmAt >= 1.5 and not tswPawn() then
+      TSW.done = true
+      local sp = StaticFindObject(TSW_P .. "BP_TeacherSpawner_InvestigateStudyRoom3"); if not valid(sp) then return end
+      sp:SpawnAI()
+      local a = tswPawn(); if not a then keyRec("учитель: тревога — вторая НЕ создана"); return end
+      TSW.own = a:GetFName():ToString(); TSW.placed = TSW.own
+      local z = a:K2_GetActorLocation().Z
+      pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(a) end)
+      a:K2_SetActorLocationAndRotation({ X = l.X, Y = l.Y, Z = z }, { Pitch = 0, Yaw = -180, Roll = 0 }, false, {}, true)
+      tswHide(first)
+      TSW.det = { at = S.frames + 3, n = 0, six = TSW.six }
+      keyRec("учитель: тревога — вторая на месте первой, идёт за " .. (TSW.six and "Шестой" or "Моно"))
+    end
+  end
+  -- 3) возврат: учительницы нет, а в классе герой
+  if TSW.back and S.frames - TSW.back > 30 then
+    if not hid or tswPawn() then TSW.back = nil; return end
+    local _, cp = cpCurrent()
+    if not cp or not (cp:find("LVL_2_130", 1, true) or cp:find("LVL_2_140", 1, true)) then TSW.back = nil; return end
+    local h = (posRoomOf(S.mono) == "LVL_2_130_ClassroomBlackboard" and S.mono) or (posRoomOf(S.six) == "LVL_2_130_ClassroomBlackboard" and S.six) or nil
+    if not h then return end   -- в классе никого: появится, когда кто-то выйдет, как в игре
+    TSW.back = nil
+    local lsa = nil; for _, x in ipairs(FindAllOf("LVL_2_130_ClassroomBlackboard_C") or {}) do if valid(x) then lsa = x end end
+    if not lsa then return end
+    local fn = nil; lsa:GetClass():ForEachFunction(function(f) local n = f:GetFName():ToString(); if n:find("^BndEvt__PawnTriggerVolume2_3_") then fn = n end end)
+    if fn then lsa[fn](lsa, h); keyRec("учитель: возврат — герой в классе, зову её появление") end
+  end
+end
 function curtainTick()
   pcall(p2StuckInputTick)
   pcall(enemyVanishTick)
   pcall(elevatorTick)
+  do local okT, eT = pcall(tswTick); if not okT and not TSW.err then TSW.err = true; keyRec("учитель: ошибка " .. tostring(eT)) end end
   pcall(liftPairTick); pcall(keyLockTick); pcall(teacherRecTick)   -- v0.9.372
   pcall(ventSixTick)
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)
@@ -17338,6 +17451,7 @@ function detOrderHook()
         if ENSEE.own then return end
         local en, who = ctx:get(), aAct:get()
         if not (valid(en) and valid(who)) then return end
+        if cname(en) == "BP_TeacherPawn_C" then local okT, eT = pcall(tswShelf, en); if not okT then keyRec("учитель: подмена — ошибка " .. tostring(eT)) end end
         if not (SIXP and SIXP.on and valid(S.six) and addrOf(who) == addrOf(S.six)) then detOrderRec(cname(en) .. " → " .. cname(who)); return end
         local ea, found, lifted = addrOf(en), false, false
         for _, a in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do

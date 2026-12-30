@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.358"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.359"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12458,7 +12458,7 @@ SIX_P2_POINTS = {
 -- drift — путь прыжка идёт на 2.5° левее её поворота; dyaw — к концу она поворачивается на 5.5° влево, он лежит так же.
 -- killAt 0.44: его голова падает (0.15–0.25 с его анимации) вместе с её ладонями (0.6–0.75 с её). endAt: шею сворачивает до
 -- 12.5 с, к 14.5 уже поднялась. Время — игровое (os.clock при малом числе кадров бежит быстрее анимации)
-SK_OFF = { jump = 357, past = 35, left = 16, drift = 2.5, dyaw = -5.5, killAt = 0.44, endAt = 14.5 }
+SK_OFF = { jump = 357, past = 35, left = 16, drift = 2.5, dyaw = -5.5, killAt = 0.44, endAt = 14.5, landAt = 1.05 }
 function skNow()
   local t = nil; pcall(function() t = UEHelpers.GetGameplayStatics():GetTimeSeconds(S.pc1) end)
   return type(t) == "number" and t or os.clock()
@@ -12585,6 +12585,15 @@ function sixKillTick()
       if res ~= "OK" and valid(b) then skBullyAI(b, true) end   -- не умер — пусть живёт как жил
       log("бросок Шестой: хулиган %s — смерть «от Шестой»: %s (%s)", SK.busy.bully, tostring(res), pos)
     end
+    -- v0.9.359: ВЫЙТИ РАНЬШЕ. Сцена игры — один хулиган, а в драке их трое: 14.5 с у тела — это игрок 2 вне боя. Хулиган
+    -- мёртв, Шестая приземлилась (путь прыжка кончается на 1.05 с — запись пары) — новый толчок стика заканчивает анимацию.
+    -- Стик, который держали ещё с разбега, не считается: сначала отпустить. Не трогать стик — сцена доигрывает целиком
+    if SK.busy.killed and skNow() < SK.busy.endT then
+      local st, m = nil, 0
+      pcall(function() st = PADS.slots[pickP2Slot()]; m = math.sqrt((st.lx or 0)^2 + (st.ly or 0)^2) end)
+      if m < 0.2 then SK.busy.free = true
+      elseif m > 0.5 and SK.busy.free and skNow() >= SK.busy.landT then SK.busy.endT = skNow(); log("бросок Шестой: игрок 2 толкнул стик — выхожу из анимации раньше") end
+    end
     if skNow() >= SK.busy.endT then
       local pos = "?"; pcall(function() local l = S.six:K2_GetActorLocation(); pos = string.format("(%.0f,%.0f), сдвиг %.0f см, мимо расчётного места на %.0f см", l.X, l.Y, math.sqrt((l.X - SK.busy.x0)^2 + (l.Y - SK.busy.y0)^2), math.sqrt((l.X - SK.busy.tx)^2 + (l.Y - SK.busy.ty)^2)) end)
       pcall(function() local oc = S.anim.mAnimOverrideComponent; if not valid(oc) then oc = compOf(S.six, "AnimationOverrideComponent") end; oc:StopAnimationSequenceOverride(true) end)
@@ -12638,7 +12647,7 @@ function sixKillTick()
   local ok, e = pcall(function() oc:PlayAnimationSequenceOverride2(anim, 0, false, 0, 0.1, 0.2) end)
   local len = 21.6; pcall(function() len = anim:GetPlayLength() end)
   local hold = { x = bl.X, y = bl.Y, z = bl.Z, yaw = yaw + SK_OFF.dyaw }
-  SK.busy = { six = addrOf(S.six), hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
+  SK.busy = { six = addrOf(S.six), hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, landT = skNow() + SK_OFF.landAt, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
   skStart(best)
   log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; прыжок ×%.2f (%s, тела не мешают %d/4), анимация %s", SK.busy.bully, bd, scale, sc and "масштаб задан" or "масштаб не задан", nb, ok and "идёт" or tostring(e))
 end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.353"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.354"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -20061,6 +20061,7 @@ function sixPlayerCall(second)
   if valid(gi) then
     local ok, e = pcall(function() gi:TryStartGesturing() end)
     SIXP.giOn = ok and S.frames or nil
+    SIXP.giT = os.clock()
     SIXP.giDiag = S.frames
     pcall(function() sixVoice(S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud") end)
     log("Шестая-игрок: зов — жест как у Моно (TryStartGesturing)%s", ok and "" or (" — ошибка " .. tostring(e)))
@@ -32532,11 +32533,14 @@ local function Tick()
       S.prevBtn2 = btn
       -- v7.21: ЗОВ Шестой-игрока (Y), как у клона: жест и голос, ни к чему не обязывает
       local yb = st and bit(st.buttons, 0x8000) or false
-      if SIX_PLAYER and SIXP.on and yb and not S.prevY2 then SIXP.callAt = S.frames end
+      -- v0.9.354: сразу по нажатию. Раньше ждали 8 тактов, «не начнёт ли игра жест сама», — у Шестой компонента жеста нет, игра
+      -- не начинает его никогда (v7.44); на деле это 0,5–0,7 с, а каждое новое нажатие начинало отсчёт заново. Пользователь:
+      -- «чтоб позвать, не достаточно нажать на Y, нужно потом ещё на любую» (журнал 30.12 14:48: зов через 8 тактов после последнего Y)
+      if SIX_PLAYER and SIXP.on and yb and not S.prevY2 then pcall(sixPlayerCall) end
       S.prevY2 = yb
-      if SIXP.callAt and S.frames - SIXP.callAt >= 8 then SIXP.callAt = nil; pcall(sixPlayerCall) end
       -- v7.44: жест держится, пока держат Y (не меньше 0,7 с), как у Моно
-      if SIXP.giOn and not yb and S.frames - SIXP.giOn >= 20 then pcall(sixPlayerCallStop) end
+      -- v0.9.354: 0,7 с — по часам, а не 20 тактов (такт дольше 33 мс, выходило до 1,7 с)
+      if SIXP.giOn and not yb and os.clock() - (SIXP.giT or 0) >= 0.7 then pcall(sixPlayerCallStop) end
       -- и зов Моно (Y первого геймпада или клавиатура) — для сравнения данных жеста
       local y1 = false
       pcall(function() y1 = (PADS.slots[0] and (PADS.slots[0].buttons // 0x8000) % 2 == 1) or isDown(S.pc1, "Gamepad_FaceButton_Top") or false end)

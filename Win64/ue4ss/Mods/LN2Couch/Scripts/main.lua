@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.378"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.379"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4593,11 +4593,47 @@ function tswTick()
     if fn then lsa[fn](lsa, h); keyRec("учитель: возврат — герой в классе, зову её появление") end
   end
 end
+-- v0.9.379: ВЫХОД ИЗ КОМНАТЫ СО ШКАФОМ — НА ДВОИХ. Пользователь: «если один уже вышел из комнаты, второй застревает». LVL_2_130: выход через тумбу; первый
+-- вышедший задевает PawnTriggerVolume2 → BP_BlockingPlane64.SetEnabled(true) (байт-код 23736), чтобы он не вернулся. Второй остаётся за стенкой
+-- (мосты lk41/lk45: упирается в неё; без неё проход до класса есть, порог ниже шага). Пока за стенкой герой — она снята; вышли оба — стоит,
+-- как велела игра. Зона срабатывает на каждого проходящего, поэтому проверяем постоянно
+EXITW = EXITW or {}
+EXIT_WALLS = { { lvl = TSW_P, wall = "BP_BlockingPlane64", room = "LVL_2_140_ClassroomStudy", half = 190, back = 125 } }
+function exitWallTick()
+  if S.frames % 3 ~= 0 then return end
+  local on = false; pcall(function() on = tswOn() and S.six:IsAlive() ~= false and S.mono:IsAlive() ~= false end)
+  for _, e in ipairs(EXIT_WALLS) do
+    local st = EXITW[e.wall]; if not st then st = {}; EXITW[e.wall] = st end
+    local id = on and (tostring(addrOf(S.mono)) .. "/" .. tostring(addrOf(S.six))) or nil
+    if st.id ~= id then st.id, st.opened, st.m, st.c = id, nil, nil, nil end   -- герои новые: стенку расставила сама игра
+    local w = on and StaticFindObject(e.lvl .. e.wall) or nil
+    if valid(w) and valid(w.Collision) then
+      local p = w.Collision:K2_GetComponentLocation()
+      for k, h in pairs({ m = S.mono, c = S.six }) do
+        local l, rm = h:K2_GetActorLocation(), posRoomOf(h)
+        local gate = math.abs(l.X - p.X) < e.half and l.Y < p.Y + e.back and l.Y > p.Y - 40   -- в самой тумбе (капсула 30)
+        if gate or rm == e.room then st[k] = true
+        elseif rm or l.Y <= p.Y - 40 then st[k] = false end   -- в воздухе внутри — как было
+      end
+      if st.m or st.c then
+        if w.Collision:GetCollisionEnabled() ~= 0 then
+          w.Collision:SetCollisionEnabled(0)
+          if not st.opened then keyRec("выход: за стенкой ещё " .. ((st.m and st.c) and "оба" or (st.m and "Моно" or "Шестая")) .. " — стенка снята") end
+          st.opened = true
+        end
+      elseif st.opened then
+        st.opened = nil; w.Collision:SetCollisionEnabled(3)
+        keyRec("выход: вышли оба — стенка стоит, как велела игра")
+      end
+    end
+  end
+end
 function curtainTick()
   pcall(p2StuckInputTick)
   pcall(enemyVanishTick)
   pcall(elevatorTick)
   do local okT, eT = pcall(tswTick); if not okT and not TSW.err then TSW.err = true; keyRec("учитель: ошибка " .. tostring(eT)) end end
+  do local okW, eW = pcall(exitWallTick); if not okW and not EXITW.err then EXITW.err = true; keyRec("выход: ошибка " .. tostring(eW)) end end
   pcall(liftPairTick); pcall(keyLockTick); pcall(teacherRecTick)   -- v0.9.372
   pcall(ventSixTick)
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)

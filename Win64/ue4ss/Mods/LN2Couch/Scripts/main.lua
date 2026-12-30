@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.357"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.358"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12383,7 +12383,10 @@ function bfReset(why)
   BF.spawned, BF.hidden, BF.done, BF.swapped = {}, {}, {}, {}
   log("хулиганы: %s — свои хулиганы убраны (%d), фигуры ролика и ролик как были", why, n)
 end
+-- v0.9.358: решение пользователя (30.12): «хулиганов пока не льём» — вместе с битвой, только с dev_fight.txt. Без файла
+-- сцена похищения — ролик игры, как в v0.9.330
 function bfTick()
+  if not SIX_FIGHT then return end
   if S.frames % 2 ~= 0 then return end
   -- спрятанные фигуры держим спрятанными (ролик идёт дальше до последней замены)
   if S.frames % 10 == 0 then for _, h in ipairs(BF.hidden) do pcall(function() local a = bfFind("SkeletalMeshActor", h.lvl, h.name); if valid(a) then bfHide(a, true) end end) end end

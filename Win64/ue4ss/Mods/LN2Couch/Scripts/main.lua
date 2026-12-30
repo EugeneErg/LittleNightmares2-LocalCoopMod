@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.356"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.357"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -5177,9 +5177,24 @@ end
 function RC.toWorld(c, yaw, lx, ly, lz)
   return { X = c.X + lx * math.cos(yaw) - ly * math.sin(yaw), Y = c.Y + lx * math.sin(yaw) + ly * math.cos(yaw), Z = c.Z + lz }
 end
+-- v0.9.357: место и размер зоны камеры — один раз за такт. Замер 30.12 (разделённый экран): inVol ~145 раз за такт, 4,4 мс из 17,7 —
+-- выбор комнаты двух героев и сверка зон спрашивали у движка одни и те же ~30 зон заново. За такт зона не двигается
+RC.vol = { f = -1, t = {} }
+function RC.volOf(a)
+  local V = RC.vol
+  if V.f ~= S.frames then V.f = S.frames; V.t = {} end
+  local k = a:GetAddress()
+  local r = V.t[k]
+  if r == nil then
+    local pv = a.mEditablePlayerVolume
+    if valid(pv) then local c, yaw, e = RC.box(pv); r = { { X = c.X, Y = c.Y, Z = c.Z }, yaw, { X = e.X, Y = e.Y, Z = e.Z } } else r = false end
+    V.t[k] = r
+  end
+  return r
+end
 function RC.inVol(a, p, mx, mz)
-  local pv = a.mEditablePlayerVolume; if not valid(pv) then return false end
-  local c, yaw, e = RC.box(pv)
+  local v = RC.volOf(a); if not v then return false end
+  local c, yaw, e = v[1], v[2], v[3]
   local lx, ly, lz = RC.toLocal(c, yaw, p)
   return math.abs(lx) <= e.X + (mx or 0) and math.abs(ly) <= e.Y + (mx or 0) and math.abs(lz) <= e.Z + (mz or 0), e.X * e.Y
 end
@@ -32837,9 +32852,12 @@ pcall(function() RegisterKeyBind(Key.F9, function() S.keyF9 = true; print("[LN2C
 pcall(function()
   -- v5.63: разведка — только с журналами
   for k, v in pairs(_G) do
-    if type(v) == "function" and (k:find("Recon") or k:find("Measure$")) then
+    -- v0.9.357: и эти — только пишут в журнал, а стоили ~2,5 мс за такт (и обход всех актёров — рывок 12–18 мс раз в 90 тактов)
+    if type(v) == "function" and (k:find("Recon") or k:find("Measure$") or k == "p2CtlWatchTick" or k == "enemyVanishTick" or k == "nomeWatch" or k == "aiWatchTick") then
       local f0 = v
-      _G[k] = function(...) if not LOGS_ON then return end; return f0(...) end
+      if k == "nomeWatch" then   -- её список гномов нужен режиму с клоном (tnswTick)
+        _G[k] = function(...) if not LOGS_ON and not (AV and AV.state == "on") then return end; return f0(...) end
+      else _G[k] = function(...) if not LOGS_ON then return end; return f0(...) end end
     end
   end
   local skip = { perfDump = true, Tick = true }

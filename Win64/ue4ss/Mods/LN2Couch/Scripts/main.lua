@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.374"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.375"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -17316,7 +17316,59 @@ function enemyScripted(en)
   return o ~= nil
 end
 ENSEE = ENSEE or { orig = {} }
+-- v0.9.375: ПРИКАЗ «ТАМ ШУМИТ ШЕСТАЯ» В МИГ СОЗДАНИЯ ВРАГА. Пользователь: «перезашёл, но баг тот же» (учительница не идёт на шум шкафа). Мост lk29:
+-- «игрок» сценария уже Шестая; мост lk30: у учительницы mIgnoredPawnTypes было 4 (Шестую не замечать). Сценарий зовёт
+-- ControlledPawn:DetectionOnDemand сразу после SpawnAI, а запрет снимал enemySeeSixTick до 6 тактов позже — приказ попадал под запрет, а запись
+-- ещё и сбрасывалась. Снимаем запрет в перехвате самого приказа, до его выполнения. Анализатора ещё нет — повторим приказ, когда запрет снят
+function detOrderRec(t) if SIX_FIGHT then local f = io.open(DIR .. "teacher_rec.txt", "a"); if f then f:write(os.date("%H:%M:%S") .. " приказ заметить: " .. t .. "\n"); f:close() end end; log("враги: приказ заметить: %s", t) end
+function detOrderHook()
+  if ENSEE.hooked or not SIX_PLAYER then return end
+  ENSEE.hooked = true
+  local ok, e = pcall(function()
+    RegisterHook("/Script/Helios.ControlledPawn:DetectionOnDemand", function(ctx, aLoc, aAct, aType)
+      pcall(function()
+        if ENSEE.own then return end
+        local en, who = ctx:get(), aAct:get()
+        if not (valid(en) and valid(who)) then return end
+        if not (SIXP and SIXP.on and valid(S.six) and addrOf(who) == addrOf(S.six)) then detOrderRec(cname(en) .. " → " .. cname(who)); return end
+        local ea, found, lifted = addrOf(en), false, false
+        for _, a in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
+          if valid(a) and valid(a.mPawnSelf) and addrOf(a.mPawnSelf) == ea then
+            found = true
+            local m, k = a.mIgnoredPawnTypes, addrOf(a)
+            if type(m) == "number" and (m & 4) ~= 0 and not ENSEE.orig[k] then ENSEE.orig[k] = m; a.mIgnoredPawnTypes = m & ~4; lifted = true end
+          end
+        end
+        if not found then
+          local l = aLoc:get()
+          ENSEE.again = { en = en:GetFName():ToString(), cls = cname(en), x = l.X, y = l.Y, z = l.Z, t = aType:get(), untilF = S.frames + 60 }
+        end
+        detOrderRec(cname(en) .. " → Шестая (" .. (found and (lifted and "запрет снят до приказа" or "запрета нет") or "восприятия ещё нет — повторю") .. ")")
+      end)
+    end)
+  end)
+  log("враги: перехват приказа «заметить» — %s", ok and "есть" or tostring(e))
+end
+function detOrderTick()
+  pcall(detOrderHook)
+  local g = ENSEE.again; if not g then return end
+  if S.frames > g.untilF or not (SIXP and SIXP.on and valid(S.six)) then ENSEE.again = nil; return end
+  for _, en in ipairs(FindAllOf(g.cls) or {}) do
+    if valid(en) and en:GetFName():ToString() == g.en then
+      for _, a in ipairs(FindAllOf("PerceptionAnalyzer") or {}) do
+        if valid(a) and valid(a.mPawnSelf) and addrOf(a.mPawnSelf) == addrOf(en) and type(a.mIgnoredPawnTypes) == "number" and (a.mIgnoredPawnTypes & 4) == 0 then
+          ENSEE.again = nil; ENSEE.own = true
+          local ok, e = pcall(function() en:DetectionOnDemand({ X = g.x, Y = g.y, Z = g.z }, S.six, g.t) end)
+          ENSEE.own = nil
+          detOrderRec(g.cls .. " → Шестая: повторён " .. (ok and "ok" or tostring(e)))
+          return
+        end
+      end
+    end
+  end
+end
 function enemySeeSixTick()
+  local okD, eD = pcall(detOrderTick); if not okD and not ENSEE.errD then ENSEE.errD = true; log("враги: приказ заметить — ошибка %s", tostring(eD)) end
   -- v8.42: раз в 6 тактов (было 60): враг, появившийся при Шестой на виду, успевал опознать её ДО снятия запретов —
   -- анализатор целей решает по событию «опознан» (OnObjectIdentified) один раз, и Шестая оставалась «не целью» навсегда
   if S.frames % 6 ~= 5 then return end

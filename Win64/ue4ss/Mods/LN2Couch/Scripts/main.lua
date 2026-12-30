@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.369"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.370"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -18306,86 +18306,114 @@ CKS = CKS or { said = {} }
 -- LVL_2_110) — после смерти спаунер Шестой ушёл туда. Игра запоминает место в миг сохранения, а Шестая-игрок проходит точку
 -- позже. Теперь, когда Шестая (игрок 2, на земле) входит в зону ТЕКУЩЕЙ точки, её место в записи этой точки (pos.txt:
 -- clone/rawclone, POS.last) заменяется местом, где она её прошла — один раз на запись
-function checkpointSixReach(v)
-  local st = nil; pcall(function() st = v.mPlayerStart end)
-  if not (valid(st) and st:IsCurrentCheckpoint()) then return end
-  -- запись текущей точки: сделанная в этом запуске (POS.last) или та, с которой загрузились (posCurrent)
-  local last = POS and POS.last
-  if not (last and last.hash) then local h = nil; pcall(function() h = posCurrent() end); if h and h ~= "" then last = { hash = h } end end
-  if not (last and last.hash and POS.root) then return end
-  CKS.reach = CKS.reach or {}
-  if CKS.reach[last.hash] then return end
-  -- v0.9.368: запись должна быть ЭТОЙ точки. Сразу после сохранения POS.last ещё прежняя — место Шестой в коридоре попало в запись
-  -- точки похищения (49715EF0, 30.12 21:40:30)
-  local fn = st:GetFullName(); local path0 = fn:match("^%S+%s+(.+)$") or fn
-  if (last.start or posInfoStart(last.hash)) ~= path0 then return end
-  local lby = last.by; if lby == nil then pcall(function() lby = posRead(POS.root .. "\\" .. last.hash .. "\\pos.txt").by end) end
-  if lby == "six" then CKS.reach[last.hash] = true; return end   -- взяла она сама: её место уже — начало точки
-  local p2 = P2PAWN(); if not valid(p2) then return end
-  local c = posOf(p2)
-  if c.mode ~= 1 then return end
-  c.room = posRoomOf(p2)
-  -- v0.9.368: рядом с началом этой точки (на самом начале встанет Моно), а не «ближайшее место в комнате под ногами»
-  local sc, wc = nil, nil
-  pcall(function() local q = cpStartLoc(st); local _, b, _, w2 = posSpots(q, q); sc, wc = b, w2 end)
-  if not sc then sc, wc = posSpotFor(c, "BP_PlaypalSixSpawner_C", "BP_HeliosPlayerStart_C", "место Шестой", "точка Моно") end
-  local path = POS.root .. "\\" .. last.hash .. "\\pos.txt"
-  local f = io.open(path, "r"); if not f then return end
-  local lines = {}
+-- v0.9.370: У КАЖДОГО ГЕРОЯ — СВОЯ ПОСЛЕДНЯЯ ТОЧКА. Пользователь: «Шестая дошла до 2 точки, Моно был на первой — сохранилось: Моно на
+-- первой, Шестая на второй. Шестая дошла до третьей — так же. Моно добежал до второй — Моно на второй, Шестая на третьей». Заменяет
+-- «Шестая дошла до текущей» (v0.9.334) и «Моно дошёл до текущей» (v0.9.369). Герой впервые вошёл в зону сработавшей точки (любой, не только
+-- текущей) → его место = её начало. Возврат назад в уже пройденную зону ничего не меняет (seen). Хранится в записи текущей точки:
+-- own<m|c> — своя точка (путь, место, место рядом), seen<m|c> — пройденные
+function cpOwnNew() return { m = nil, c = nil, seen = { m = {}, c = {} } } end
+function cpBeside(q)
+  for _, da in ipairs({ 180, 90, -90, 0 }) do
+    local a = math.rad((q.yaw or 0) + da)
+    local x, y = q.x + math.cos(a) * 80, q.y + math.sin(a) * 80
+    local wall = traceHit({ x = q.x, y = q.y, z = q.z + 20 }, { x = x, y = y, z = q.z + 20 }, { S.mono, P2PAWN() })
+    local fz = wall == false and floorZAt(x, y, q.z, { S.mono, P2PAWN() }) or false
+    if fz and fz > q.z - 150 then return { x = x, y = y, z = q.z, yaw = q.yaw } end
+  end
+  return q
+end
+function cpOwnHit(who, st, pawn)
+  local own = CKS.own; if not (own and valid(st)) then return false end
+  local fn = st:GetFullName(); local path = fn:match("^%S+%s+(.+)$") or fn
+  if own.seen[who][path] then return false end
+  local q = cpStartLoc(st)
+  if not floorZAt(q.x, q.y, q.z, { S.mono, P2PAWN() }) then
+    -- у начала точки нет пола (место сцены) — где герой сам стоит в зоне; ещё не стоит — следующий такт
+    local l = posOf(pawn); if l.mode ~= 1 then return false end
+    q = { x = l.x, y = l.y, z = l.z, yaw = l.yaw }
+  end
+  own.seen[who][path] = true
+  own[who] = { path = path, x = q.x, y = q.y, z = q.z, yaw = q.yaw or 0, b = cpBeside(q) }
+  CKS.dirty = true
+  log("контрольные точки: %s — своя последняя точка теперь %s", who == "m" and "Моно" or "Шестая", path:match("([^%.]+)$") or path)
+  return true
+end
+-- места для записи: свои точки; на одной точке взявший — на начале, второй рядом
+function cpOwnPlaces(by, m, c)
+  local own = CKS.own or cpOwnNew()
+  local pm, pc = own.m or m, own.c or c
+  if pm and pc and (pm.x - pc.x)^2 + (pm.y - pc.y)^2 < 60 * 60 and math.abs(pm.z - pc.z) < 100 then
+    if by == "six" then pm = pm.b or pc.b or pm else pc = pc.b or pm.b or pc end
+  end
+  local function f(p) return { x = p.x, y = p.y, z = p.z, yaw = p.yaw or 0 } end
+  return f(pm), f(pc)
+end
+function cpOwnLines()
+  local t, own = {}, CKS.own or cpOwnNew()
+  for _, w in ipairs({ "m", "c" }) do
+    local o = own[w]
+    if o then t[#t + 1] = string.format("own%s\t%s\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f", w, o.path, o.x, o.y, o.z, o.yaw or 0, (o.b or o).x, (o.b or o).y, (o.b or o).z) end
+    for p in pairs(own.seen[w]) do t[#t + 1] = "seen" .. w .. "\t" .. p end
+  end
+  return t
+end
+-- загрузка/возврат: свои точки — из записи текущей точки (старая запись без них: известна только точка взявшего)
+function cpOwnLoad()
+  CKS.own = cpOwnNew(); CKS.dirty = nil
+  local st, cur = cpCurrent()
+  local hash = nil; pcall(function() hash = posCurrent() end)
+  if not (st and hash and hash ~= "" and POS.root) or posInfoStart(hash) ~= cur then return end
+  local by, n = nil, 0
+  local f = io.open(POS.root .. "\\" .. hash .. "\\pos.txt", "r"); if not f then return end
   for l in f:lines() do
     l = l:gsub("\r$", "")
-    if l:match("^clone\t") then l = string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f", sc.x, sc.y, sc.z, sc.yaw or 0)
-    elseif l:match("^rawclone\t") then l = string.format("rawclone\t%.1f\t%.1f\t%.1f\t%.1f\t%s", c.x, c.y, c.z, c.yaw or 0, tostring(c.room)) end
-    lines[#lines + 1] = l
+    by = l:match("^by\t(%a+)") or by
+    local w, sp = l:match("^seen([mc])\t(.+)$"); if w then CKS.own.seen[w][sp] = true end
+    local w2, p, rest = l:match("^own([mc])\t([^\t]+)\t(.+)$")
+    if w2 then
+      local v = {}; for x in rest:gmatch("[%-%d%.]+") do v[#v + 1] = tonumber(x) end
+      if #v >= 7 then CKS.own[w2] = { path = p, x = v[1], y = v[2], z = v[3], yaw = v[4], b = { x = v[5], y = v[6], z = v[7], yaw = v[4] } }; n = n + 1 end
+    end
   end
   f:close()
-  local o = io.open(path, "w"); if not o then return end
-  o:write(table.concat(lines, "\n") .. "\n"); o:close()
-  CKS.reach[last.hash] = true
-  last.c = { x = sc.x, y = sc.y, z = sc.z, yaw = sc.yaw }
-  if POS.snap and POS.snap.hash == last.hash and POS.snap.p then POS.snap.p.c = last.c end
-  log("контрольные точки: Шестая дошла до точки %s (%s) — её место в записи точки теперь здесь: %s (комната %s)", last.hash:sub(1, 8), v:GetFName():ToString(), wc, tostring(c.room))
+  if n == 0 and by then cpOwnHit(by == "six" and "c" or "m", st, by == "six" and P2PAWN() or S.mono); CKS.dirty = nil end
+  log("контрольные точки: свои точки из записи %s — Моно %s, Шестая %s", hash:sub(1, 8), CKS.own.m and CKS.own.m.path:match("([^%.]+)$") or "-", CKS.own.c and CKS.own.c.path:match("([^%.]+)$") or "-")
 end
--- v0.9.369: И НАОБОРОТ: МОНО ДОШЁЛ ДО ТОЧКИ, КОТОРУЮ ВЗЯЛА ШЕСТАЯ. Пользователь: «почему, если Шестая уже забрала контрольную точку,
--- Моно потом не может её тоже активировать?». Зона игры срабатывает один раз (HasAlreadyTriggered). Место Моно в записи этой точки
--- заменяется местом рядом с её началом (на самом начале — Шестая). Сохранение игры не переписываем — только место Моно
-function checkpointMonoReach(v)
-  local st = nil; pcall(function() st = v.mPlayerStart end)
-  if not (valid(st) and st:IsCurrentCheckpoint()) then return end
+-- своя точка сменилась — обновить запись ТЕКУЩЕЙ точки. Запись ещё не сделана (сохранение только что) — ждём: её напишет posReqTick
+function cpOwnFlush()
+  if not CKS.dirty then return end
+  local st, cur = cpCurrent(); if not st then return end
   local last = POS and POS.last
-  if not (last and last.hash) then local h = nil; pcall(function() h = posCurrent() end); if h and h ~= "" then last = { hash = h } end end
-  if not (last and last.hash and POS.root) then return end
-  CKS.reachM = CKS.reachM or {}
-  if CKS.reachM[last.hash] then return end
-  local fn = st:GetFullName(); local path0 = fn:match("^%S+%s+(.+)$") or fn
-  if (last.start or posInfoStart(last.hash)) ~= path0 then return end
+  if not (last and last.hash and last.start == cur) then local h = nil; pcall(function() h = posCurrent() end); last = (h and h ~= "") and { hash = h } or nil end
+  if not (last and POS.root) or (last.start or posInfoStart(last.hash)) ~= cur then return end
   local path = POS.root .. "\\" .. last.hash .. "\\pos.txt"
   local rec = posRead(path); if not rec then return end
-  if rec.by ~= "six" then CKS.reachM[last.hash] = true; return end   -- взял он сам: и так на начале точки
-  local m = posOf(S.mono); if m.mode ~= 1 then return end
-  local q = cpStartLoc(st)
-  local _, sm = posSpots(q, q); if not sm then return end
+  local m, c = cpOwnPlaces(rec.by, rec.m, rec.c)
   local f = io.open(path, "r"); if not f then return end
   local lines = {}
   for l in f:lines() do
     l = l:gsub("\r$", "")
-    if l:match("^mono\t") then l = string.format("mono\t%.1f\t%.1f\t%.1f\t%.1f", sm.x, sm.y, sm.z, sm.yaw or 0)
-    elseif l:match("^rawmono\t") then l = string.format("rawmono\t%.1f\t%.1f\t%.1f\t%.1f\t%s", m.x, m.y, m.z, m.yaw or 0, tostring(posRoomOf(S.mono))) end
-    lines[#lines + 1] = l
+    if l:match("^mono\t") then l = string.format("mono\t%.1f\t%.1f\t%.1f\t%.1f", m.x, m.y, m.z, m.yaw)
+    elseif l:match("^clone\t") then l = string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f", c.x, c.y, c.z, c.yaw) end
+    if not l:match("^own[mc]\t") and not l:match("^seen[mc]\t") then lines[#lines + 1] = l end
   end
   f:close()
+  for _, l in ipairs(cpOwnLines()) do lines[#lines + 1] = l end
   local o = io.open(path, "w"); if not o then return end
   o:write(table.concat(lines, "\n") .. "\n"); o:close()
-  CKS.reachM[last.hash] = true
-  last.m = { x = sm.x, y = sm.y, z = sm.z, yaw = sm.yaw }
-  if POS.snap and POS.snap.hash == last.hash and POS.snap.p then POS.snap.p.m = last.m end
-  log("контрольные точки: Моно дошёл до точки %s, взятой Шестой, — его место в записи теперь у её начала", last.hash:sub(1, 8))
+  CKS.dirty = nil
+  if POS.last and POS.last.hash == last.hash then POS.last.m, POS.last.c = m, c end
+  if POS.snap and POS.snap.hash == last.hash and POS.snap.p then POS.snap.p.m, POS.snap.p.c = m, c end
+  log("контрольные точки: запись %s — Моно (%.0f, %.0f), Шестая (%.0f, %.0f)", last.hash:sub(1, 8), m.x, m.y, c.x, c.y)
 end
 function checkpointSixTick()
   if S.frames % 10 ~= 3 then return end
   if not (SIX_PLAYER and SIXP and SIXP.on and valid(S.six) and valid(S.mono)) then return end
   local sl = nil; pcall(function() local l = S.six:K2_GetActorLocation(); sl = { X = l.X, Y = l.Y, Z = l.Z } end)
   if not sl then return end
+  -- новый Моно (загрузка, возврат) — свои точки заново из записи
+  if CKS.ownFor ~= addrOf(S.mono) then CKS.ownFor = addrOf(S.mono); local okL, eL = pcall(cpOwnLoad); if not okL then log("контрольные точки: свои точки — ошибка %s", tostring(eL)) end end
+  do local okF, eF = pcall(cpOwnFlush); if not okF then CKS.dirty = nil; log("контрольные точки: запись своих точек — ошибка %s", tostring(eF)) end end
   for _, v in ipairs(FindAllOf("CheckpointVolume") or {}) do
     pcall(function()
       if not valid(v) then return end
@@ -18395,12 +18423,12 @@ function checkpointSixTick()
         local ml = S.mono:K2_GetActorLocation()
         if math.abs(ml.X - o.X) <= e.X and math.abs(ml.Y - o.Y) <= e.Y and math.abs(ml.Z - o.Z) <= e.Z then
           local d2 = false; pcall(function() d2 = v:HasAlreadyTriggered() end)
-          if d2 then pcall(checkpointMonoReach, v) end
+          if d2 then pcall(function() if S.mono:IsAlive() ~= false then cpOwnHit("m", v.mPlayerStart, S.mono) end end) end
         end
       end
       if not (o.X and math.abs(sl.X - o.X) <= e.X and math.abs(sl.Y - o.Y) <= e.Y and math.abs(sl.Z - o.Z) <= e.Z) then return end
       local done = true; pcall(function() done = v:HasAlreadyTriggered() end)
-      if done then pcall(checkpointSixReach, v); return end
+      if done then pcall(function() if S.six:IsAlive() ~= false then cpOwnHit("c", v.mPlayerStart, S.six) end end); return end
       local k = addrOf(v)
       if CKS.said[k] and S.frames - CKS.said[k] < 300 then return end
       CKS.said[k] = S.frames
@@ -31525,14 +31553,13 @@ function posReqTick()
           pcall(function() sm, sc, wm, wc = posSpots(mr, cr) end)
           local taker, tst = nil, nil
           pcall(function() taker, tst = cpTaker(t) end)
-          -- v0.9.368: взяла Шестая — её место = начало этой точки (как у игры для взявшего). Раньше — ближайшее место в комнате, на полу
-          -- которой стоит: точка класса (C21A9388) взята с пола коридора → её отбросило в начало коридора, на 35 м назад
-          if taker == "six" then pcall(function()
-            local q = cpStartLoc(tst)
-            if floorZAt(q.x, q.y, q.z, { S.mono, P2PAWN() }) then sc = { x = q.x, y = q.y, z = q.z, yaw = q.yaw }; wc = "начало точки " .. tst:GetFName():ToString() end
-            -- Моно был в той же комнате и получил то же начало — ему место рядом
-            if (sm.x - sc.x)^2 + (sm.y - sc.y)^2 < 60 * 60 and math.abs(sm.z - sc.z) < 100 then local _, b2 = posSpots(q, q); if b2 then sm = b2; wm = "рядом с началом точки" end end
-          end) end
+          -- v0.9.370: взявший — на этой точке, второй — на своей последней; своей ещё нет — прежнее правило (место в комнате)
+          pcall(function()
+            if CKS.ownFor ~= addrOf(S.mono) then CKS.ownFor = addrOf(S.mono); cpOwnLoad() end
+            if tst then cpOwnHit(taker == "six" and "c" or "m", tst, taker == "six" and P2PAWN() or S.mono) end
+            sm, sc = cpOwnPlaces(taker or "mono", sm, sc)
+            if CKS.own.m then wm = "своя точка" end; if CKS.own.c then wc = "своя точка" end
+          end)
           o:write(string.format("mono\t%.1f\t%.1f\t%.1f\t%.1f\n", sm.x, sm.y, sm.z, sm.yaw))
           o:write(string.format("clone\t%.1f\t%.1f\t%.1f\t%.1f\n", sc.x, sc.y, sc.z, sc.yaw))
           o:write(string.format("rawmono\t%.1f\t%.1f\t%.1f\t%.1f\t%s\n", best.m.x, best.m.y, best.m.z, best.m.yaw, tostring(best.m.room)))
@@ -31548,6 +31575,7 @@ function posReqTick()
           local by = taker or "mono"
           local curPath = nil; pcall(function() local _, pth = cpCurrent(); curPath = pth end)
           o:write("by\t" .. by .. "\n")
+          pcall(function() for _, l in ipairs(cpOwnLines()) do o:write(l .. "\n") end; CKS.dirty = nil end)
           o:close()
           POS.last = { hash = hash, m = best.m, c = best.c, steps = stl, arms = arl, by = by, start = curPath }
           log("позиции: точка %s — взял(а) %s", hash:sub(1, 8), by == "six" and "Шестая" or "Моно")

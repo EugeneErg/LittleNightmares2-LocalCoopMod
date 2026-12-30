@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.370"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.371"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1660,7 +1660,7 @@ function sixRestoreTick()
   local own, s7 = nil, nil
   local ok, e = pcall(function()
     local gs, h = UEHelpers.GetGameplayStatics(), math.rad(c.yaw or 0) / 2
-    local t = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = { X = c.x, Y = c.y, Z = c.z + 5 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local t = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = { X = c.x, Y = c.y, Z = posFloorZ(m, c.x, c.y, c.z) }, Scale3D = { X = 1, Y = 1, Z = 1 } }
     local a = gs:BeginDeferredActorSpawnFromClass(S.pc1, cls, t, 1, S.pc1)
     if not valid(a) then return end
     pcall(function() a.mIgnoreIfCharacterExists = false end)
@@ -1683,7 +1683,7 @@ function sixRestoreTick()
     KEEPSIX.on, KEEPSIX.spawn, KEEPSIX.untilT = true, true, os.clock() + 10
   end) end
   if valid(s7) then pcall(function()
-    s7:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z + 5 }, { Pitch = 0, Yaw = c.yaw or 0, Roll = 0 }, false, {}, true)
+    s7:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = posFloorZ(s7, c.x, c.y, c.z) }, { Pitch = 0, Yaw = c.yaw or 0, Roll = 0 }, false, {}, true)
     local l = s7:K2_GetActorLocation(); at = string.format("(%.0f, %.0f, %.0f), до места %.0f см", l.X, l.Y, l.Z, math.sqrt((l.X - c.x)^2 + (l.Y - c.y)^2))
   end) end
   log("Шестая из записи: точка %s — у игры Шестой нет, а в записи она была: свой спаунер %s, SpawnAI %s — Шестая %s",
@@ -18313,13 +18313,21 @@ CKS = CKS or { said = {} }
 -- own<m|c> — своя точка (путь, место, место рядом), seen<m|c> — пройденные
 function cpOwnNew() return { m = nil, c = nil, seen = { m = {}, c = {} } } end
 function cpBeside(q)
-  for _, da in ipairs({ 180, 90, -90, 0 }) do
+  -- v0.9.371: и чтобы капсула помещалась (лучи на 30 см в 4 стороны): место у начала класса попало в мебель — игра сдвигала Моно
+  local ign = { S.mono, P2PAWN() }
+  for _, d in ipairs({ 80, 110 }) do for _, da in ipairs({ 180, 90, -90, 135, -135, 45, -45, 0 }) do
     local a = math.rad((q.yaw or 0) + da)
-    local x, y = q.x + math.cos(a) * 80, q.y + math.sin(a) * 80
-    local wall = traceHit({ x = q.x, y = q.y, z = q.z + 20 }, { x = x, y = y, z = q.z + 20 }, { S.mono, P2PAWN() })
-    local fz = wall == false and floorZAt(x, y, q.z, { S.mono, P2PAWN() }) or false
-    if fz and fz > q.z - 150 then return { x = x, y = y, z = q.z, yaw = q.yaw } end
-  end
+    local x, y = q.x + math.cos(a) * d, q.y + math.sin(a) * d
+    local wall = traceHit({ x = q.x, y = q.y, z = q.z + 20 }, { x = x, y = y, z = q.z + 20 }, ign)
+    local fz = wall == false and floorZAt(x, y, q.z, ign) or false
+    if fz and math.abs(fz - (q.z - 68)) < 60 then
+      local free = true
+      for _, zz in ipairs({ -40, 20 }) do for _, v in ipairs({ { 30, 0 }, { -30, 0 }, { 0, 30 }, { 0, -30 } }) do
+        if free and traceHit({ x = x, y = y, z = q.z + zz }, { x = x + v[1], y = y + v[2], z = q.z + zz }, ign) ~= false then free = false end
+      end end
+      if free then return { x = x, y = y, z = q.z, yaw = q.yaw } end
+    end
+  end end
   return q
 end
 function cpOwnHit(who, st, pawn)
@@ -27485,6 +27493,31 @@ function posBlackHold(on)
     POS.fadeV = 1.0; POS.fadeCm = cm
   end
 end
+-- v0.9.371: СТАВИМ ГЕРОЯ НА ПОЛ, А НЕ НАД НИМ, И НЕ ТРОГАЕМ, ЕСЛИ УЖЕ НА МЕСТЕ. Пользователь: «в классе после смерти учитель опять поднимает
+-- сирену». Самописец 30.12 22:51 (3 из 3): Моно 0,4 с стоит на полу (z -785,3), мод переставляет его на «своё место» ещё раз — z точки
+-- -780,3, на 5 см выше, — он падает, и в такт приземления учительница поднимает тревогу (слышит шум; точка — в её зоне слуха). С
+-- выключенным кооперативом (22:52–22:53) он не поднимается, и она молчит. Высота — пол + полурост капсулы + 2,15 (зазор игры, мост lk19)
+function posFloorZ(pawn, x, y, z)
+  local r = z
+  pcall(function()
+    local hh = pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
+    local ign = { pawn }   -- только живые: при возврате S.mono/S.six ещё могут быть прежними, уже удалёнными
+    for _, h in ipairs({ S.mono or false, S.six or false }) do if h and valid(h) then ign[#ign + 1] = h end end
+    local fz = floorZAt(x, y, z, ign)
+    if type(fz) == "number" and hh and hh > 10 then local q = fz + hh + 2.15; if math.abs(q - z) < 60 then r = q end end
+  end)
+  return r
+end
+function posPlace(pawn, q)
+  local at = false
+  pcall(function()
+    local l = pawn:K2_GetActorLocation()
+    at = pawn.CharacterMovement.MovementMode == 1 and math.sqrt((l.X - q.x) ^ 2 + (l.Y - q.y) ^ 2) < 80 and math.abs(l.Z - q.z) < 30
+  end)
+  if at then return true end
+  pawn:K2_TeleportTo({ X = q.x, Y = q.y, Z = posFloorZ(pawn, q.x, q.y, q.z) }, { Pitch = 0, Yaw = q.yaw or 0, Roll = 0 })
+  return true
+end
 function posDeferMonoGo(why)
   local d = POS.deferMono; POS.deferMono = nil
   POS.restart = nil   -- v5.97: возврат обработан
@@ -27495,7 +27528,7 @@ function posDeferMonoGo(why)
   local m = nil; pcall(function() m = findHeroes() end)
   if not (p and valid(m)) then return end
   if not posMonoFromRecord(p, "отложенный перенос") then return end
-  local ok1 = pcall(function() m:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
+  local ok1 = pcall(posPlace, m, p.m)
   heroGuardAgain("mono")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
   pcall(function() local c = m.Controller; if valid(c) then c:SetControlRotation({ Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end end)
   log("позиции: Моно %s на своё место (%s)", ok1 and "перешёл" or "НЕ перешёл", why)
@@ -27539,7 +27572,7 @@ function posRestartTick()
     POS.deferMono = { hash = hash, at = S.frames }; ok1 = true
     log("позиции: возврат к точке — игра поставила Моно на место Шестой, он перейдёт, когда клон встанет туда")
   else
-    ok1 = pcall(function() m:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
+    ok1 = pcall(posPlace, m, p.m)
     heroGuardAgain("mono")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
     pcall(function() local c = m.Controller; if valid(c) then c:SetControlRotation({ Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end end)
   end
@@ -31298,7 +31331,7 @@ end
 function traceHit(a, b, ign)
   local hit = {}
   local ok, r = pcall(function()
-    return UEHelpers.GetKismetSystemLibrary():LineTraceSingle(S.mono or ign[1], { X = a.x, Y = a.y, Z = a.z }, { X = b.x, Y = b.y, Z = b.z }, 0, false, ign or {}, 0, hit, true,
+    return UEHelpers.GetKismetSystemLibrary():LineTraceSingle(valid(S.mono) and S.mono or ign[1], { X = a.x, Y = a.y, Z = a.z }, { X = b.x, Y = b.y, Z = b.z }, 0, false, ign or {}, 0, hit, true,
       { R = 0, G = 0, B = 0, A = 0 }, { R = 0, G = 0, B = 0, A = 0 }, 0)
   end)
   if not ok then return nil, "ошибка" end
@@ -31482,7 +31515,7 @@ function posTick()
       POS.cur = { p = p, hash = hash, why = why }
       if not posMonoFromRecord(p, "такт мест") then return end
       if POS.deferMono then log("позиции: точка %s — Моно пока стоит, где его поставила игра: перейдёт, когда клон встанет на его место", hash:sub(1, 8)); return end
-      local ok1 = pcall(function() S.mono:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
+      local ok1 = pcall(posPlace, S.mono, p.m)
       pcall(function() S.pc1:SetControlRotation({ Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
       log("позиции: точка %s (%s) — Моно %s сразу (был в %.0f см)", hash:sub(1, 8), why, ok1 and "на месте" or "не переставлен", d)
     end)
@@ -32047,7 +32080,7 @@ function posEarlyTick()
           if not posMonoFromRecord(p, "появление") then return end
           local ok1 = POS.deferMono ~= nil
           if not POS.deferMono then
-            ok1 = pcall(function() o:K2_TeleportTo({ X = p.m.x, Y = p.m.y, Z = p.m.z }, { Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
+            ok1 = pcall(posPlace, o, p.m)
             heroGuardAgain("mono")   -- v8.15: перенесли — снова держать, пока не загрузится пол у нового места
             pcall(function() c:SetControlRotation({ Pitch = 0, Yaw = p.m.yaw, Roll = 0 }) end)
           else log("позиции: точка %s — Моно ждёт клона на месте игры", hash:sub(1, 8)) end
@@ -32064,12 +32097,12 @@ function posEarlyTick()
           end
           done = true
           local c = posSixSpot(POSE.sixWant.p)
-          local ok2 = pcall(function() o:K2_TeleportTo({ X = c.x, Y = c.y, Z = c.z }, { Pitch = 0, Yaw = c.yaw, Roll = 0 }) end)
+          local ok2 = pcall(posPlace, o, c)
           -- v0.9.235: TeleportTo может молча отказать (журнал 21:52:14: «на месте», а она в 44 м) — проверить и поставить без проверки места
           pcall(function()
             local l = o:K2_GetActorLocation()
             if math.sqrt((l.X - c.x)^2 + (l.Y - c.y)^2) > 150 then
-              o:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z + 5 }, { Pitch = 0, Yaw = c.yaw or 0, Roll = 0 }, false, {}, true)
+              o:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = posFloorZ(o, c.x, c.y, c.z) }, { Pitch = 0, Yaw = c.yaw or 0, Roll = 0 }, false, {}, true)
               local l2 = o:K2_GetActorLocation()
               ok2 = math.sqrt((l2.X - c.x)^2 + (l2.Y - c.y)^2) <= 150
               log("позиции: Шестая — K2_TeleportTo не перенёс (была в %.0f см), поставил напрямую: %s", math.sqrt((l.X - c.x)^2 + (l.Y - c.y)^2), ok2 and "ok" or "НЕ вышло")

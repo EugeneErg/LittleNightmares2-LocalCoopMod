@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.375"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.376"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4403,31 +4403,39 @@ function liftPairTick()
   end) end
 end
 -- v0.9.372: КЛЮЧ — У ТОГО, КТО ПОДНЯЛ. Пользователь: «Шестая подняла ключ, а Моно открыл замок». Вещи-«запасы» (HasStoredItem) в игре общие: мост
--- lk22 — ключ числится у обоих; замок (PP_Lock_Base/PP_Padlock) пускает по PawnFilter = 2 (только Моно). Кто поднял — перехват
--- AddStoredItem (чей InventoryComponent). Замку с этим ключом фильтр = герой с ключом. После загрузки/смерти, кто поднял, неизвестно —
+-- lk22 — ключ числится у обоих; замок (PP_Lock_Base/PP_Padlock) пускает по PawnFilter = 2 (только Моно). Замку с этим ключом фильтр = герой с ключом. После загрузки/смерти, кто поднял, неизвестно —
 -- открыть могут оба. Шестой за игроком 2 нет — как в игре
 KEYOWN = KEYOWN or { who = {}, orig = {}, use = {} }
-function keyHookInit()
-  if KEYOWN.hooked or not SIX_PLAYER then return end
-  KEYOWN.hooked = true
-  local ok, e = pcall(function()
-    RegisterHook("/Script/Helios.InventoryComponent:AddStoredItem", function(ctx, a1)
-      pcall(function()
-        local comp = ctx:get(); if not valid(comp) then return end
-        local own = comp:GetOuter(); if not valid(own) then return end
-        local it = a1:get():ToString(); local a = addrOf(own)
-        local w = (HADDR and a == HADDR.six) and "c" or ((HADDR and a == HADDR.mono) and "m" or nil)
-        if w and it and it ~= "None" then KEYOWN.who[it] = w; KEYOWN.log = it .. " → " .. (w == "c" and "Шестая" or "Моно") end
-      end)
-    end)
-  end)
-  log("ключи: перехват AddStoredItem — %s", ok and "есть" or tostring(e))
+-- v0.9.376: КТО ПОДНЯЛ — У САМОГО КЛЮЧА. Пользователь: «Шестая взяла ключ, а Моно открыл». Мост lk31: перехват AddStoredItem не сработал ни разу —
+-- игра кладёт вещь в запас нативно, владелец был неизвестен, фильтр 6 (оба). Мост lk32: PickupComponent.GetHolder() ключа = кто его
+-- поднимает (на время анимации), mItemName — имя вещи. Владелец держится, пока вещь в запасе (и после смерти), израсходована — забыт
+function keyOwnTick()
+  if S.frames % 2 == 0 then
+    for _, a in ipairs(FindAllOf("PP_CollectibleKey_C") or {}) do pcall(function()
+      if not valid(a) or a:GetFName():ToString():find("^Default__") then return end
+      local p = a.Pickup; if not valid(p) then return end
+      local h = p:GetHolder(); if not valid(h) then return end
+      local w = (valid(S.six) and addrOf(h) == addrOf(S.six)) and "c" or ((valid(S.mono) and addrOf(h) == addrOf(S.mono)) and "m" or nil)
+      local it = p.mItemName:ToString()
+      if w and it ~= "None" and KEYOWN.who[it] ~= w then
+        KEYOWN.who[it] = w; KEYOWN.had = KEYOWN.had or {}; KEYOWN.had[it] = nil
+        keyRec("ключ " .. it .. " поднимает " .. (w == "c" and "Шестая" or "Моно"))
+      end
+    end) end
+  end
+  if S.frames % 15 == 7 and next(KEYOWN.who) and valid(S.mono) then pcall(function()
+    local ic = S.mono:GetComponentByClass(StaticFindObject("/Script/Helios.InventoryComponent")); if not valid(ic) then return end
+    KEYOWN.had = KEYOWN.had or {}
+    for it in pairs(KEYOWN.who) do
+      if ic:HasStoredItem(FName(it)) == true then KEYOWN.had[it] = true
+      elseif KEYOWN.had[it] then KEYOWN.who[it], KEYOWN.had[it] = nil, nil; keyRec("ключ " .. it .. " больше не в запасе"); break end
+    end
+  end) end
 end
+function keyRec(t) log("ключи: %s", t); if SIX_FIGHT then local f = io.open(DIR .. "teacher_rec.txt", "a"); if f then f:write(os.date("%H:%M:%S") .. " " .. t .. "\n"); f:close() end end end
 function keyLockTick()
+  if SIX_PLAYER and S.coop then pcall(keyOwnTick) end
   if S.frames % 6 ~= 2 then return end
-  pcall(keyHookInit)
-  if KEYOWN.log then log("ключи: %s", KEYOWN.log); KEYOWN.log = nil end
-  if KEYOWN.monoA ~= addrOf(S.mono) then KEYOWN.monoA = addrOf(S.mono); KEYOWN.who = {}; KEYOWN.use = {} end
   local on = SIX_PLAYER and SIXP and SIXP.on and valid(S.six) and valid(S.mono)
   for _, cl in ipairs({ "PP_Lock_Base_C", "PP_Padlock_C" }) do for _, a in ipairs(FindAllOf(cl) or {}) do pcall(function()
     if not valid(a) then return end
@@ -4440,7 +4448,7 @@ function keyLockTick()
       local w = KEYOWN.who[a.RequiredItemName:ToString()]
       if w == "c" then want = 4 elseif w == "m" then want = 2 elseif (base & 2) ~= 0 then want = base | 4 end
     end
-    if f ~= want then a.PawnFilter = want; log("ключи: замок %s — фильтр %d → %d", a:GetFName():ToString(), f, want) end
+    if f ~= want then a.PawnFilter = want; keyRec(string.format("замок %s — фильтр %d → %d", a:GetFName():ToString(), f, want)) end
     -- Шестая вставила ключ, а анимация (она у игры для Моно) метки «открыть» не дала — открываем событием самого замка
     local ip = a.InteractingPawn
     if valid(ip) and valid(S.six) and addrOf(ip) == addrOf(S.six) then KEYOWN.use[nm] = true
@@ -4448,7 +4456,7 @@ function keyLockTick()
       KEYOWN.use[nm] = nil
       if a:IsThisPieceActiveBP() == true and (a:GetThisPieceProgressBP() or 0) < 0.99 then
         if cl == "PP_Padlock_C" then a:OpenPadlock() else a:CE_OpenPadlock() end
-        log("ключи: %s — Шестая вставила ключ, открываю событием замка", a:GetFName():ToString())
+        keyRec(a:GetFName():ToString() .. " — Шестая вставила ключ, открываю событием замка")
       end
     end
   end) end end

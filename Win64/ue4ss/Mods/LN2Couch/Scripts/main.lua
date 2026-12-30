@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.365"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.366"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12344,7 +12344,16 @@ function bfSwapOne(sc, nm, fr)
     local c = a.SkeletalMeshComponent
     local l = c:GetSocketLocation(c:GetBoneName(1))   -- тело фигуры (корень актёра ролика не двигается — rec115b)
     local yaw = 0
-    if sl then yaw = math.deg(math.atan(sl.Y - l.Y, sl.X - l.X)) end   -- лицом к Шестой: они бегут к ней
+    if sl then yaw = math.deg(math.atan(sl.Y - l.Y, sl.X - l.X)) end   -- запасное: лицом к Шестой
+    -- v0.9.366: куда смотрит сама фигура — по ключицам (правая минус левая = вправо, вперёд = вправо − 90°). bf_rec: у третьего фигура
+    -- смотрела на 180, а ставили −115 («заменяются отвёрнутыми»); у первых двух формула даёт 127 и 80 при тазе→голове 134 и 77
+    pcall(function()
+      local L, R
+      for i = 0, c:GetNumBones() - 1 do local n = c:GetBoneName(i); local bn = n:ToString()
+        if bn == "skinned_l_clavicula_bn" then L = c:GetSocketLocation(n) elseif bn == "skinned_r_clavicula_bn" then R = c:GetSocketLocation(n) end
+        if L and R then break end end
+      if L and R and (R.X - L.X) ^ 2 + (R.Y - L.Y) ^ 2 > 1 then yaw = (math.deg(math.atan(R.Y - L.Y, R.X - L.X)) - 90 + 180) % 360 - 180 end
+    end)
     bfHide(a, true)
     BF.hidden[#BF.hidden + 1] = { lvl = sc.lvl, name = nm }
     local floorZ = (sl and sl.Z or l.Z) + 13   -- центр хулигана над полом Шестой (спаунер уровня: -768 при полу -841)
@@ -12358,14 +12367,41 @@ function bfSwapOne(sc, nm, fr)
   if not ok then out = nm .. ": ошибка " .. tostring(e) end
   return out
 end
--- первая замена: Моно выбирается сам, Шестая — игроку 2 (и враги видят её как игрока)
+-- v0.9.366: МОНО ВЫЛЕЗАЕТ, КОГДА ВСЕ ПОБИТЫ. Пользователь: «Моно вылез раньше чем Шестая всех убила» (и погиб). Было — на первой
+-- замене; в игре шкаф его тоже выпускает только после ухода хулиганов (PlayerCrawlOut, кадр 304)
+function bfFreeMono(sc)
+  if not sc.trap then return "-" end
+  local out = "шкафа нет"
+  for _, t in ipairs(FindAllOf(sc.trap) or {}) do pcall(function() if valid(t) and t:GetFullName():find("/" .. sc.lvl .. ".", 1, true) then t.bCanCrawlOut = true; t:CE_StartEscape(); out = "выпускает Моно" end end) end
+  return out
+end
+-- первая замена: Шестая — игроку 2 (и враги видят её как игрока)
 function bfFirst(sc)
-  local trap = "-"
-  if sc.trap then for _, t in ipairs(FindAllOf(sc.trap) or {}) do pcall(function() if valid(t) and t:GetFullName():find("/" .. sc.lvl .. ".", 1, true) then t.bCanCrawlOut = true; t:CE_StartEscape(); trap = "выпускает Моно" end end) end end
   pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(S.six) end)
   pcall(castWalkEnd, "живые хулиганы вместо ролика")
   pcall(castLock, false)
-  return trap
+  return "держит Моно, пока все не побиты"
+end
+-- v0.9.366: фигуры до ролика: у игры они спрятаны (bHidden = true, мост lk7), показывает их только дорожка ролика. Сброс раньше
+-- «возвращал» их видимыми, а Stop ставит в конечные позы — «после смерти Моно возле Шестой стоит анимация хулиганов».
+-- Запоминаем, как было до ролика, и держим так, пока ролик не пойдёт снова
+function bfBase(sc)
+  BF.base = BF.base or {}
+  if BF.base[sc.seq] then return end
+  local b = {}
+  for _, a in ipairs(FindAllOf("SkeletalMeshActor") or {}) do pcall(function()
+    if valid(a) and a:GetFullName():find("/" .. sc.lvl .. ".", 1, true) then b[a:GetFName():ToString()] = a.bHidden == true end end) end
+  if next(b) then BF.base[sc.seq] = b end
+end
+function bfToBase(sc)
+  local b = (BF.base or {})[sc.seq] or {}
+  local own = {}; for _, q in ipairs(sc.puppets) do own[q[1]] = true end
+  for _, a in ipairs(FindAllOf("SkeletalMeshActor") or {}) do pcall(function()
+    if not valid(a) or not a:GetFullName():find("/" .. sc.lvl .. ".", 1, true) then return end
+    local nm = a:GetFName():ToString()
+    local h = b[nm]; if h == nil and own[nm] then h = true end
+    if h ~= nil and a.bHidden ~= h then a:SetActorHiddenInGame(h) end
+  end) end
 end
 -- смерть/перезапуск/загрузка: всё вернуть как было, сцена снова впереди
 function bfReset(why)
@@ -12382,6 +12418,7 @@ function bfReset(why)
   for _, sc in ipairs(BF_SCENES) do
     if BF.done[sc.lvl .. ":" .. sc.seq] or BF.swapped[sc.lvl .. ":" .. sc.seq] then
       pcall(function() local s = bfFind("BP_HeliosLevelSequence_C", sc.lvl, sc.seq); if valid(s) then s.SequencePlayer:Stop() end end)
+      pcall(bfToBase, sc); BF.back = BF.back or {}; BF.back[sc.seq] = true
     end
   end
   pcall(bfMonoFree)
@@ -12430,7 +12467,11 @@ function bfMonoSafe()
         local m, k = a[q[2]], addrOf(a)
         if type(m) ~= "number" or q[3][k] then return end
         q[3][k] = { m = m }
-        a[q[2]] = q[4] and (m | 2) or (m & ~2)
+        -- v0.9.366: enemySeeSixTick открывает Шестую, только если Моно виден (бит 2) — защита Моно закрывала ей дорогу. Открываем здесь же
+        local nw = q[4] and ((m | 2) & ~4) or ((m & ~2) | 4)
+        a[q[2]] = nw
+        bfRec(string.format("маска %s %s: %d → %d", ow:GetFName():ToString(), q[2], m, nw))
+        if (m & 4) ~= (nw & 4) then pcall(enemyResetSixRecord, ow) end
       end) end
     end
   elseif BF.safe then
@@ -12475,6 +12516,7 @@ function bfFlee(sc, key)
       if p then local al = true; pcall(function() al = p:IsAlive() end); if al then return end end
     end
     BF.flee[key] = "play"
+    bfRec("все побиты: шкаф " .. bfFreeMono(sc))
     for _, nm in ipairs(sc.dolls or {}) do local a = bfFind("SkeletalMeshActor", sc.lvl, nm); if a then bfHide(a, true); BF.hidden[#BF.hidden + 1] = { lvl = sc.lvl, name = nm } end end
     KEEPSIX.on = true; KEEPSIX.untilT = os.clock() + 2; pcall(whoCall, { "keepsix=1" })
     local okJ, eJ = pcall(function() pl:JumpToFrame({ FrameNumber = { Value = sc.flee }, SubFrame = 0.0 }) end)
@@ -12506,6 +12548,10 @@ function bfTick()
         local playing, fr = false, 0
         pcall(function() playing = pl:IsPlaying() end)
         pcall(function() fr = pl:GetCurrentTime().Time.FrameNumber.Value end)
+        if not playing then
+          if BF.back and BF.back[sc.seq] then if S.frames % 6 == 0 then pcall(bfToBase, sc) end
+          elseif fr == 0 then pcall(bfBase, sc) end
+        elseif BF.back then BF.back[sc.seq] = nil end
         if playing and type(fr) == "number" then
           BF.swapped[key] = BF.swapped[key] or {}
           local sw, left, made = BF.swapped[key], 0, {}

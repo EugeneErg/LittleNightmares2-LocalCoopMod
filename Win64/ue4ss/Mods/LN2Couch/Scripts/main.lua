@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.377"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.378"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12927,13 +12927,28 @@ function skBullyMove(b, on)
   end
   return n
 end
+-- v0.9.378: УЧИТЕЛЬНИЦА СХВАТИЛА ШЕСТУЮ, А ИГРА ПРОДОЛЖИЛАСЬ. Мосты lk37/lk38: Шестая прикреплена к учительнице, KillPawnAfterGrabbing идёт, обработчика
+-- смерти нет. exe: узор убивает один раз, на старте (0x11485C0 → 0x1137B50 → DeathSystem.Kill 0x128C7E0); жертва неуязвима (0x1161700,
+-- HealthAndDamage+0xD0) — отказ молча, повтора нет. Неуязвимость дал бросок (pair_rec: 63.4–69.1 с, учительница пошла в 64.5).
+-- Неуязвимость броска — от хулиганов. Есть живая учительница — её нет; схватила посреди броска — бросок кончается
+function skShield() return SK ~= nil and SK.busy ~= nil and not valid(tswPawn()) end
+function skSetImmune()
+  local hd, mh = dcomp(S.six, "HealthAndDamageComponent"), dcomp(S.mono, "HealthAndDamageComponent")
+  if not (valid(hd) and valid(mh)) then return end
+  local want = mh.mImmuneToDamage or skShield()
+  if hd.mImmuneToDamage ~= want then hd.mImmuneToDamage = want end
+end
+function skGrabbed()
+  local p = nil; pcall(function() p = S.six:GetAttachParentActor() end)
+  return valid(p) and cname(p) == "BP_TeacherPawn_C"
+end
 function skStart(b)
   pcall(function() local oc = compOf(b, "AnimationOverrideComponent"); if valid(oc) then oc:StopAnimationSequenceOverride(true) end end)
   skBullyAI(b, false)
   pcall(function() b.CharacterMovement:StopMovementImmediately() end)
   pcall(skBullyMove, b, false)
   pcall(function() WHO.pt = false; whoCall({ "pton=0" }) end)
-  pcall(function() local hd = dcomp(S.six, "HealthAndDamageComponent"); if valid(hd) then hd.mImmuneToDamage = true end end)
+  pcall(function() local hd = dcomp(S.six, "HealthAndDamageComponent"); if valid(hd) then hd.mImmuneToDamage = skShield() end end)
 end
 function skHold(b)
   if not valid(b) then return end
@@ -12990,7 +13005,7 @@ end
 -- между тактами мода успевал уйти на 40 см
 function skFrame()
   local B = SK.busy
-  if not B or not B.tx or (RSPW and RSPW.pending) or not valid(S.six) or addrOf(S.six) ~= B.six then return end
+  if not B or not B.tx or skGrabbed() or (RSPW and RSPW.pending) or not valid(S.six) or addrOf(S.six) ~= B.six then return end
   if not B.killed then
     for _, x in ipairs(FindAllOf("BP_BullyPawn_C") or {}) do if valid(x) and x:GetFName():ToString() == B.bully then skHold(x) end end
   end
@@ -13012,10 +13027,18 @@ function sixKillTick()
   end
   if not (SIXP and SIXP.on and valid(S.six)) and not SK.busy then SK.rt = false; return end
   if SK.busy then
+    pcall(skSetImmune)
     local b = nil
     if not SK.busy.killed then
       for _, x in ipairs(FindAllOf("BP_BullyPawn_C") or {}) do if valid(x) and x:GetFName():ToString() == SK.busy.bully then b = x end end
         skHold(b)
+    end
+    if skGrabbed() then
+      if not SK.busy.killed and valid(b) then skBullyAI(b, true); pcall(skBullyMove, b, true) end
+      pcall(function() S.six.AnimRootMotionTranslationScale = 1.0 end)
+      keyRec("учитель: схватила Шестую посреди броска — бросок окончен")
+      SK.busy = nil; pcall(skSetImmune)
+      return
     end
     if skNow() >= SK.busy.killT and not SK.busy.killed then
       SK.busy.killed = true
@@ -13057,7 +13080,7 @@ function sixKillTick()
       local pos = "?"; pcall(function() local l = S.six:K2_GetActorLocation(); pos = string.format("(%.0f,%.0f), сдвиг %.0f см, мимо расчётного места на %.0f см", l.X, l.Y, math.sqrt((l.X - SK.busy.x0)^2 + (l.Y - SK.busy.y0)^2), math.sqrt((l.X - SK.busy.tx)^2 + (l.Y - SK.busy.ty)^2)) end)
       pcall(function() local oc = S.anim.mAnimOverrideComponent; if not valid(oc) then oc = compOf(S.six, "AnimationOverrideComponent") end; oc:StopAnimationSequenceOverride(true) end)
       pcall(function() S.six.AnimRootMotionTranslationScale = 1.0 end)
-      SK.busy = nil; log("бросок Шестой: закончен — Шестая снова у игрока 2, она в %s", pos)
+      SK.busy = nil; pcall(skSetImmune); log("бросок Шестой: закончен — Шестая снова у игрока 2, она в %s", pos)
     end
     return
   end
@@ -18394,7 +18417,7 @@ function p2MortalTick()
     pcall(function()
       local hd, mh = dcomp(six, "HealthAndDamageComponent"), dcomp(S.mono, "HealthAndDamageComponent")
       if not (valid(hd) and valid(mh)) then return end
-      local want = mh.mImmuneToDamage or (SK ~= nil and SK.busy ~= nil)   -- v0.9.348: в броске неуязвима, потом снова как Моно
+      local want = mh.mImmuneToDamage or skShield()   -- v0.9.348: в броске неуязвима (v0.9.378: пока нет учительницы), потом снова как Моно
       if hd.mImmuneToDamage ~= want then
         if P2MORT.a ~= addrOf(six) then P2MORT.a, P2MORT.hd, P2MORT.orig = addrOf(six), refOf(hd), hd.mImmuneToDamage end
         hd.mImmuneToDamage = want

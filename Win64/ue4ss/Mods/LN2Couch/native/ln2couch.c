@@ -3117,7 +3117,25 @@ typedef void (__fastcall *PzStartFn)(void *piece, unsigned char isPlayer, unsign
 static PzRoleFn pz_role = 0;
 static PzStartFn pz_start = 0;
 static unsigned char *pz_tramp = 0;
-static unsigned char *pz_sites[24]; static unsigned char pz_saved[24][5]; static int pz_n = 0;
+static unsigned char *pz_sites[48]; static unsigned char pz_saved[48][5]; static int pz_n = 0;
+/* v0.9.380: Puzzle_StartActionForPawn(часть, герой) — взятие рукой, замки: роль считает по признакам героя и уходит переходом в
+ * Puzzle_StartAction, где героя уже нет. Шестая игрока 2 носит признак «игрок» (враги её видят), замок спрашивал «кто игрок», ответ был
+ * «ближний» — Моно: ключ вставляла Шестая, а анимация доставалась Моно. Адрес — от самого перехода: начало функции за 0x87 байт */
+typedef void (__fastcall *PzPawnFn)(void *piece, void *pawn);
+static PzPawnFn pz_pawn = 0;
+static void __fastcall pz_pawnThunk(void *piece, void *pawn)
+{
+    void *pp = g_actPiece, *pw = g_actPawn;
+    g_actPiece = piece; g_actPawn = pawn;
+    pz_pawn(piece, pawn);
+    g_actPiece = pp; g_actPawn = pw;
+}
+static unsigned char *pz_findPawn(unsigned char **ss, int ns)
+{
+    static const unsigned char SIG[] = { 0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48,0x8b,0xda,0x48,0x8b,0xf1,0x48,0x85,0xd2 };
+    for (int i = 0; i < ns; i++) if (ss[i][0] == 0xE9 && !memcmp(ss[i] - 0x87, SIG, sizeof SIG)) return ss[i] - 0x87;
+    return 0;
+}
 static void __fastcall pz_roleThunk(void *piece, void *a2, void *pawn)
 {
     void *pp = g_actPiece, *pw = g_actPawn;
@@ -3172,7 +3190,15 @@ __declspec(dllexport) int ln2_pzact(void *L)
         pz_tramp[16] = 0xFF; pz_tramp[17] = 0x25; *(int32_t *)(pz_tramp + 18) = 0; *(void **)(pz_tramp + 22) = (void *)pz_startThunk;
         FlushInstructionCache(GetCurrentProcess(), pz_tramp, 64);
         pz_role = (PzRoleFn)fr; pz_start = (PzStartFn)fs;
-        unsigned char *all[24], *to[24]; int na = 0;
+        unsigned char *fp = pz_findPawn(ss, ns), *sp[20]; int np = fp ? pz_scan(fp, sp, 20) : 0;
+        if (np < 0 || np > 20) np = 0;
+        if (np) {
+            pz_pawn = (PzPawnFn)fp;
+            pz_tramp[32] = 0xFF; pz_tramp[33] = 0x25; *(int32_t *)(pz_tramp + 34) = 0; *(void **)(pz_tramp + 38) = (void *)pz_pawnThunk;
+            FlushInstructionCache(GetCurrentProcess(), pz_tramp, 64);
+        }
+        unsigned char *all[48], *to[48]; int na = 0;
+        for (int i = 0; i < np; i++) { all[na] = sp[i]; to[na++] = pz_tramp + 32; }
         for (int i = 0; i < nr; i++) { all[na] = sr[i]; to[na++] = pz_tramp; }
         for (int i = 0; i < ns; i++) { all[na] = ss[i]; to[na++] = pz_tramp + 16; }
         for (int i = 0; i < na; i++) {
@@ -3186,7 +3212,7 @@ __declspec(dllexport) int ln2_pzact(void *L)
             pz_sites[i] = all[i]; pz_n = i + 1;
         }
         { int nj = 0; for (int i = 0; i < na; i++) if (all[i][0] == 0xE9) nj++;
-          fprintf(out, "OK hook: вызовов роли %d, начала действия %d (из них переходов jmp %d)\n", nr, ns, nj); }
+          fprintf(out, "OK hook: вызовов роли %d, начала действия %d (из них переходов jmp %d), с героем %d\n", nr, ns, nj, np); }
     } else if (!strcmp(cmd, "unhook")) {
         for (int i = 0; i < pz_n; i++) patch5(pz_sites[i], pz_saved[i]);
         pz_n = 0; g_actPiece = 0; g_actPawn = 0;

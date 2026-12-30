@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.379"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.380"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4341,6 +4341,8 @@ end
 -- сюжету Моно там один) едет сам, как только вошёл «игрок» (Box_PlayerEnter, условие bAutoActivate). Пока Шестая у игрока 2 — самоход
 -- снят (bAutoActivate = false), оба внутри — возвращаем и запускаем его же Event_StartUsingPiece. Кто внутри — по зонам входа/выхода
 -- лифта на самих героев (его флаги считают через «кто игрок», а это ближайший герой). Лифты с PlaypalNeeded — elevatorTick, как было
+-- v0.9.380: «ЛИФТ НЕ ВЫПУСТИЛ ШЕСТУЮ». Зона выхода начинается в 2 см от стенки: Шестая у порога задевала её капсулой → «вышла», стенку закрывали
+-- перед ней (мост lk47: она в (-435,5524), стенка X -495). Наверху «внутри/снаружи» — по стороне самой стенки
 LIFTP = LIFTP or {}
 -- выход, который сценарий закрывает за одним Моно (LVL_2_150: зона точки наверху → двери выключены и стенка BP_BlockingPlane):
 -- пока в кабине кто-то есть, выход открыт; оба вышли — закрываем, как велела игра
@@ -4366,6 +4368,11 @@ function liftPairTick()
       if math.abs(l.X - el.X) > 500 or math.abs(l.Y - el.Y) > 500 then st[q[1]] = false
       elseif e.Box_PlayerEnter:IsOverlappingActor(q[2]) then st[q[1]] = true
       elseif e.Box_PlayerExit:IsOverlappingActor(q[2]) then st[q[1]] = false end
+      local ew = LIFT_EXITS[nm] and (e:GetThisPieceProgressBP() or 0) > 0.99 and StaticFindObject(LIFT_EXITS[nm].lvl .. LIFT_EXITS[nm].wall) or nil
+      if valid(ew) then
+        local p, h = ew.Collision:K2_GetComponentLocation(), ew.Collision:GetScaledBoxExtent().Z
+        if math.abs(l.Z - p.Z) < h + 60 and math.abs(l.Y - el.Y) < 300 then st[q[1]] = l.X > p.X - 40 and l.X < el.X + 200 end
+      end
     end
     local both, used = st.m == true and st.c == true, e:IsThisPieceBeingUsed() == true
     if not st.held then
@@ -4451,7 +4458,10 @@ function keyLockTick()
     if f ~= want then a.PawnFilter = want; keyRec(string.format("замок %s — фильтр %d → %d", a:GetFName():ToString(), f, want)) end
     -- Шестая вставила ключ, а анимация (она у игры для Моно) метки «открыть» не дала — открываем событием самого замка
     local ip = a.InteractingPawn
-    if valid(ip) and valid(S.six) and addrOf(ip) == addrOf(S.six) then KEYOWN.use[nm] = true
+    if valid(ip) then KEYOWN.last = KEYOWN.last or {}; KEYOWN.last[nm] = (valid(S.six) and addrOf(ip) == addrOf(S.six)) and "c" or "m" end
+    if valid(ip) and valid(S.six) and addrOf(ip) == addrOf(S.six) then
+      if not KEYOWN.use[nm] then keyRec(a:GetFName():ToString() .. " — ключ вставляет Шестая") end
+      KEYOWN.use[nm] = true
     elseif KEYOWN.use[nm] and not valid(ip) then
       KEYOWN.use[nm] = nil
       if a:IsThisPieceActiveBP() == true and (a:GetThisPieceProgressBP() or 0) < 0.99 then
@@ -32255,6 +32265,14 @@ function pinTick(force)
         if near then add(o, 4, "вещь на двоих: игрок — Моно") end
       end)
     end
+  end)
+  -- v0.9.380: навесной замок после открытия снимает отметку «вставляю ключ» у «игрока» — это тот, кто вставлял (PP_Padlock, байт-код 2657)
+  pcall(function()
+    if not (SIX_PLAYER and SIXP and SIXP.on and KEYOWN and KEYOWN.last and next(KEYOWN.last)) then return end
+    for _, a in ipairs(FindAllOf("PP_Padlock_C") or {}) do pcall(function()
+      local w = valid(a) and KEYOWN.last[a:GetFullName()]; if not w then return end
+      local k = string.format("%x", addrOf(a)); if not want[k] then add(a, w == "c" and 1 or 4, "замок: игрок — кто вставлял ключ") end
+    end) end
   end)
   local keys = {}; for k in pairs(want) do keys[#keys + 1] = k end; table.sort(keys)
   local parts = {}; for _, k in ipairs(keys) do parts[#parts + 1] = k .. "," .. want[k] end

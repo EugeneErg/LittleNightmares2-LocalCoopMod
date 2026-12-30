@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.363"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.364"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12350,7 +12350,8 @@ function bfSwapOne(sc, nm, fr)
     local floorZ = (sl and sl.Z or l.Z) + 13   -- центр хулигана над полом Шестой (спаунер уровня: -768 при полу -841)
     local skm = nil; pcall(function() skm = c.SkeletalMesh end)
     local sp, p = bfSpawnBully(l.X, l.Y, floorZ, yaw, skm, c)
-    if valid(sp) then BF.spawned[#BF.spawned + 1] = { sp = sp:GetFName():ToString(), p = valid(p) and p:GetFName():ToString() or nil } end
+    if valid(sp) then BF.spawned[#BF.spawned + 1] = { sp = sp:GetFName():ToString(), p = valid(p) and p:GetFName():ToString() or nil, at = S.frames } end
+    bfRec(string.format("ЗАМЕНА %s кадр %d → %s; Шестая %s; поставлен поворотом %.0f; фигура: %s", nm, fr, valid(p) and p:GetFName():ToString() or "нет", sl and string.format("%.0f,%.0f", sl.X, sl.Y) or "?", yaw, bfBones(c)))
     local pm = "?"; pcall(function() pm = p.Mesh.SkeletalMesh:GetFName():ToString() end)
     out = string.format("%s (кадр %d) → %s (%.0f,%.0f) поворот %.0f, облик %s (у фигуры %s)", nm, fr, valid(p) and p:GetFName():ToString() or "НЕ создан", l.X, l.Y, yaw, pm, valid(skm) and skm:GetFName():ToString() or "?")
   end)
@@ -12383,11 +12384,79 @@ function bfReset(why)
       pcall(function() local s = bfFind("BP_HeliosLevelSequence_C", sc.lvl, sc.seq); if valid(s) then s.SequencePlayer:Stop() end end)
     end
   end
-  BF.spawned, BF.hidden, BF.done, BF.swapped, BF.flee = {}, {}, {}, {}, {}
+  pcall(bfMonoFree)
+  BF.spawned, BF.hidden, BF.done, BF.swapped, BF.flee, BF.monoOut = {}, {}, {}, {}, {}, nil
   log("хулиганы: %s — свои хулиганы убраны (%d), фигуры ролика и ролик как были", why, n)
 end
 -- v0.9.358: решение пользователя (30.12): «хулиганов пока не льём» — вместе с битвой, только с dev_fight.txt. Без файла
 -- сцена похищения — ролик игры, как в v0.9.330
+-- v0.9.364: ПОКА МОНО В ШКАФУ, ХУЛИГАНЫ ЕГО НЕ ТРОГАЮТ. Пользователь: «пока Шестая сражалась, они убили Моно, хотя он в ящике».
+-- Моно выпускается на первой замене, но сколько-то выползает — и живые уже видят его целью. «В шкафу» = шкаф его прячет
+-- (bHidden, байт-код PP_BullyTrapLocker): до показа наши хулиганы его не замечают и целью не считают (маски типов, «мальчик» =
+-- бит 1), и урон по нему не проходит. Показал — всё как было
+-- возвращаем только бит Моно (2): бит Шестой в тех же масках ведёт enemySeeSixTick
+function bfMonoFree()
+  local sf = BF.safe; if not sf then return end
+  BF.safe = nil
+  for _, q in ipairs({ { "PerceptionAnalyzer", "mIgnoredPawnTypes", sf.per }, { "TargetAnalyzer", "mTargetablePawns", sf.tgt } }) do
+    for _, a in ipairs(FindAllOf(q[1]) or {}) do pcall(function()
+      local o = valid(a) and q[3][addrOf(a)]
+      if o then a[q[2]] = (a[q[2]] & ~2) | (o.m & 2) end
+    end) end
+  end
+  pcall(function()
+    if sf.imm == nil or not valid(S.mono) or addrOf(S.mono) ~= sf.mono then return end
+    local hd = dcomp(S.mono, "HealthAndDamageComponent"); if valid(hd) then hd.mImmuneToDamage = sf.imm end
+  end)
+end
+function bfMonoSafe()
+  if #BF.spawned == 0 and not BF.safe then return end
+  local ma = addrOf(S.mono)
+  if BF.safe and BF.safe.mono ~= ma then BF.safe = nil end
+  local inside = S.mono.bHidden == true and next(BF.swapped) ~= nil and not BF.monoOut
+  local hd = dcomp(S.mono, "HealthAndDamageComponent")
+  if inside then
+    if not BF.safe then
+      BF.safe = { mono = ma, per = {}, tgt = {} }
+      if valid(hd) then BF.safe.imm = hd.mImmuneToDamage; hd.mImmuneToDamage = true end
+      log("хулиганы: Моно ещё в шкафу — они его не трогают")
+    end
+    local mine = {}; for _, e in ipairs(BF.spawned) do if e.p then mine[e.p] = true end end
+    for _, q in ipairs({ { "PerceptionAnalyzer", "mIgnoredPawnTypes", BF.safe.per, true }, { "TargetAnalyzer", "mTargetablePawns", BF.safe.tgt, false } }) do
+      for _, a in ipairs(FindAllOf(q[1]) or {}) do pcall(function()
+        if not valid(a) or not mine[a.mPawnSelf:GetFName():ToString()] then return end
+        local m, k = a[q[2]], addrOf(a)
+        if type(m) ~= "number" or q[3][k] then return end
+        q[3][k] = { m = m }
+        a[q[2]] = q[4] and (m | 2) or (m & ~2)
+      end) end
+    end
+  elseif BF.safe then
+    bfMonoFree(); BF.monoOut = true
+    log("хулиганы: Моно вылез — теперь он для них цель, как обычно")
+  end
+end
+-- v0.9.364: разбор «некоторые заменяются отвёрнутыми»: Mods/LN2Couch/bf_rec.txt — куда смотрела фигура (кости) и куда живой хулиган
+-- после замены; пишется и без журнала (только с dev_fight.txt)
+function bfRec(t) local f = io.open(DIR .. "bf_rec.txt", "a"); if f then f:write(string.format("%.2f %s\n", os.clock(), t)); f:close() end end
+function bfBones(c)
+  local o = {}
+  pcall(function() for i = 0, math.min(c:GetNumBones() - 1, 70) do local n = c:GetBoneName(i); local nm = n:ToString()
+    if nm:find("hood") or nm:find("head") or nm:find("clav") or nm:find("shoulder") or nm:find("uparm") or nm:find("neck") or nm:find("hip") or nm:find("spine") or i <= 3 then
+      local l = c:GetSocketLocation(n); o[#o + 1] = string.format("%s=%.0f,%.0f,%.0f", nm, l.X, l.Y, l.Z) end end end)
+  return table.concat(o, " ")
+end
+function bfRecTick()
+  for _, e in ipairs(BF.spawned) do
+    local n = S.frames - (e.at or 0)
+    if e.p and (n == 2 or n == 10 or n == 30 or n == 60) then pcall(function()
+      local p = bfFind("BP_BullyPawn_C", nil, e.p); if not p then return end
+      local l, v, x, m = p:K2_GetActorLocation(), p.CharacterMovement.Velocity, S.six:K2_GetActorLocation(), S.mono:K2_GetActorLocation()
+      bfRec(string.format("+%d %s %.0f,%.0f поворот %.0f скорость %.0f; к Шестой %.0f°, к Моно %.0f° (спрятан %s)%s", n, e.p, l.X, l.Y, p:K2_GetActorRotation().Yaw, math.sqrt(v.X^2 + v.Y^2),
+        math.deg(math.atan(x.Y - l.Y, x.X - l.X)), math.deg(math.atan(m.Y - l.Y, m.X - l.X)), tostring(S.mono.bHidden), n == 2 and (" | " .. bfBones(p.Mesh)) or ""))
+    end) end
+  end
+end
 -- v0.9.363: ВСЕХ ПОБИЛИ — РОЛИК ДОИГРЫВАЕТ. Пользователь: «Шестая смогла всех убить, но остальные не убежали». Ролик стоял на
 -- паузе (кадр 208), а их побег в нём дальше: за шкафом — с 295, на шкафу — с 320. Байт-код директора ролика: после 292 —
 -- PlayerCrawlOut (304), Stop External Camera (346), Music_End, спаунер последнего настоящего хулигана (364), звуки бега — всё это
@@ -12423,6 +12492,8 @@ function bfTick()
   -- спрятанные фигуры держим спрятанными (ролик идёт дальше до последней замены)
   if S.frames % 10 == 0 then for _, h in ipairs(BF.hidden) do pcall(function() local a = bfFind("SkeletalMeshActor", h.lvl, h.name); if valid(a) then bfHide(a, true) end end) end end
   if not (S.coop and SIX_PLAYER and valid(S.six) and valid(S.mono)) then return end
+  do local okS, eS = pcall(bfMonoSafe); if not okS and not BF.safeErr then BF.safeErr = true; bfRec("защита Моно: ошибка " .. tostring(eS)) end end
+  pcall(bfRecTick)
   for _, sc in ipairs(BF_SCENES) do
     local key = sc.lvl .. ":" .. sc.seq
     if BF.done[key] and sc.flee and S.frames % 6 == 0 then local okF, eF = pcall(bfFlee, sc, key); if not okF then BF.flee[key] = "end"; log("хулиганы: побег — ошибка %s", tostring(eF)) end end
@@ -12448,6 +12519,7 @@ function bfTick()
             end
           end
           if left == 0 then BF.done[key] = true; pcall(function() pl:Pause() end); made[#made + 1] = "ролик на паузе" end
+          if #made > 0 then pcall(bfMonoSafe) end
           if #made > 0 then log("хулиганы: %s, кадр %d — %s", sc.seq, fr, table.concat(made, "; ")) end
         end
       end

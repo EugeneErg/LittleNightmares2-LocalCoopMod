@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.359"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.360"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -5528,6 +5528,7 @@ if LoopInGameThreadWithDelay and not P2CAM.loop then
     local ok, e = pcall(p2CamFrame); if not ok and not P2CAM.err then P2CAM.err = true; log("камера игрока 2 (покадрово): ошибка %s", tostring(e)) end
     local okW, eW = pcall(SPL.wideFrame); if not okW and not P2CAM.wideErr then P2CAM.wideErr = true; log("экран: шире на выводе — ошибка %s", tostring(eW)) end
     local ok2, e2 = pcall(phFrame); if not ok2 and not P2CAM.phErr then P2CAM.phErr = true; log("подсадка (покадрово): ошибка %s", tostring(e2)) end
+    if SK and SK.busy then local ok3, e3 = pcall(skFrame); if not ok3 and not SK.frameErr then SK.frameErr = true; log("бросок Шестой (покадрово): ошибка %s", tostring(e3)) end end   -- v0.9.360
   end)
 end
 function splitTick()
@@ -12536,11 +12537,28 @@ function sixPairRec()
   end
   SKR.on = near
   if not near or #r == 0 then return end
-  local f = io.open(DIR .. "pair_rec.txt", SKR.n == 0 and "w" or "a")
+  local f = io.open(DIR .. "pair_rec.txt", "a")
   if not f then return end
   SKR.n = SKR.n + 1
   f:write(string.format("%.3f %s%s Ш %.0f,%.0f,%.0f y%.0f т=%s | %s\n", os.clock(), S.coop and "кооп" or "один", SK.busy and " БРОСОК" or "", sl.X, sl.Y, sl.Z, six:K2_GetActorRotation().Yaw, bone(six), table.concat(r, " | ")))
   f:close()
+end
+-- v0.9.360: ПРЫЖОК ВЕДЁМ К ЦЕЛИ КАЖДЫЙ КАДР. Пользователь (v0.9.359): «хулиган лежал не там, где Шестая его била». Запись 30.12
+-- 18:48: место касания считалось верно, но один раз на старте, а дальше её вело движение анимации и стик игрока 2 (она под
+-- его контроллером): в первом броске села на 52 см правее его головы (повернуло 43 → 53°), во втором перелетела на 89 см
+-- (365 вместо 280). Теперь движение анимации выключено (масштаб 0), а корень идёт по прямой от места прыжка к месту касания
+-- за те же 1.05 с и стоит там до конца — с проверкой стен (sweep). Хулигана до смерти держим тоже каждый кадр: в записи он
+-- между тактами мода успевал уйти на 40 см
+function skFrame()
+  local B = SK.busy
+  if not B or not B.tx or (RSPW and RSPW.pending) or not valid(S.six) or addrOf(S.six) ~= B.six then return end
+  if not B.killed then
+    for _, x in ipairs(FindAllOf("BP_BullyPawn_C") or {}) do if valid(x) and x:GetFName():ToString() == B.bully then skHold(x) end end
+  end
+  local k = math.max(0, math.min(1, (skNow() - B.t0) / SK_OFF.landAt))
+  local l = S.six:K2_GetActorLocation()
+  S.six.CharacterMovement:StopMovementImmediately()
+  S.six:K2_SetActorLocationAndRotation({ X = B.x0 + (B.tx - B.x0) * k, Y = B.y0 + (B.ty - B.y0) * k, Z = l.Z }, { Pitch = 0, Yaw = B.yaw, Roll = 0 }, true, {}, false)
 end
 -- v0.9.349: БИТВА ШЕСТОЙ НЕ ДОДЕЛАНА — в выпуск не идёт. Бросок и сцена мести под игроком 2 работают только там, где рядом с
 -- модом лежит dev_fight.txt (на компьютере разработки; *.txt в git не попадают). Без файла — как в игре: в сцене мести
@@ -12558,7 +12576,7 @@ function sixKillTick()
     local b = nil
     if not SK.busy.killed then
       for _, x in ipairs(FindAllOf("BP_BullyPawn_C") or {}) do if valid(x) and x:GetFName():ToString() == SK.busy.bully then b = x end end
-      skHold(b)
+        skHold(b)
     end
     if skNow() >= SK.busy.killT and not SK.busy.killed then
       SK.busy.killed = true
@@ -12638,18 +12656,19 @@ function sixKillTick()
   local nb = skNoBlock(S.six, best)
   pcall(function() StaticFindObject("/Script/Helios.Default__AIBlueprintLibrary"):StopAllAIOrders(best) end)
   pcall(function() best:K2_SetActorRotation({ Pitch = 0, Yaw = yaw + SK_OFF.dyaw, Roll = 0 }, false) end)
-  local scale = math.sqrt(tx * tx + ty * ty) / SK_OFF.jump
-  -- v0.9.344: SetAnimRootMotionTranslationScale в этой сборке не UFunction (мост rm6k: «attempt to call a TrivialObject»),
-  -- а свойство ACharacter.AnimRootMotionTranslationScale читается и пишется (BP_SixPawn_C < … < Character)
-  local sc = pcall(function() S.six.AnimRootMotionTranslationScale = scale end)
+  -- v0.9.344: SetAnimRootMotionTranslationScale в этой сборке не UFunction (мост rm6k), свойство читается и пишется.
+  -- v0.9.360: 0 — путь ведёт skFrame
+  local sc = pcall(function() S.six.AnimRootMotionTranslationScale = 0.0 end)
   local oc = nil; pcall(function() oc = S.anim.mAnimOverrideComponent end)
   if not valid(oc) then oc = compOf(S.six, "AnimationOverrideComponent") end
   local ok, e = pcall(function() oc:PlayAnimationSequenceOverride2(anim, 0, false, 0, 0.1, 0.2) end)
   local len = 21.6; pcall(function() len = anim:GetPlayLength() end)
   local hold = { x = bl.X, y = bl.Y, z = bl.Z, yaw = yaw + SK_OFF.dyaw }
-  SK.busy = { six = addrOf(S.six), hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, landT = skNow() + SK_OFF.landAt, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
+  SK.busy = { t0 = skNow(), yaw = yaw, six = addrOf(S.six), hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, landT = skNow() + SK_OFF.landAt, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
   skStart(best)
-  log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; прыжок ×%.2f (%s, тела не мешают %d/4), анимация %s", SK.busy.bully, bd, scale, sc and "масштаб задан" or "масштаб не задан", nb, ok and "идёт" or tostring(e))
+  log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; путь %.0f см веду покадрово (%s, тела не мешают %d/4), анимация %s", SK.busy.bully, bd, math.sqrt(tx * tx + ty * ty), sc and "движение анимации выключено" or "движение анимации НЕ выключилось", nb, ok and "идёт" or tostring(e))
+  do local f = io.open(DIR .. "pair_rec.txt", "a"); if f then
+    f:write(string.format("%.3f СТАРТ Ш %.0f,%.0f -> %.0f,%.0f y%.0f хулиган %.0f,%.0f\n", os.clock(), sl6.X, sl6.Y, sl6.X + tx, sl6.Y + ty, yaw, bl.X, bl.Y)); f:close() end end
 end
 function castSceneTick()
   pcall(castWalkTick)

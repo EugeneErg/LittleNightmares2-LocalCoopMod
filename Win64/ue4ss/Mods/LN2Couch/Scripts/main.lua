@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.361"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.362"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12494,9 +12494,23 @@ function skBullyAI(b, on)
     for _, x in ipairs(c:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.ActorComponent")) or {}) do pcall(function() x:get():SetComponentTickEnabled(on) end) end
   end)
 end
+-- v0.9.362: ПРЫГНУЛИ ОДНОВРЕМЕННО — ОН ПРОВАЛИВАЛСЯ СКВОЗЬ ПОЛ. Пользователь: «хулиган исчезнет, и Шестая убивает ничего». Запись
+-- 30.12 (СТАРТ 47.696): до смерти место мы держали, а повернуть его не вышло (−139° — лицом к ней, вместо 30°): его прыжок
+-- продолжался. С Kill его отпустили — полетел дальше и упал сквозь пол (−913 → −13739): у мёртвого столкновений нет.
+-- Теперь на всю пару выключены его движение (CharacterMovement: разгон, корневое движение, падение) и компонент удара;
+-- место и поворот задаёт только skHold. Не умер — включаем обратно
+function skBullyMove(b, on)
+  local n = 0
+  for _, x in ipairs({ b.CharacterMovement, compOf(b, "MeleeAttackComponent_C") }) do
+    if x and pcall(function() x:SetComponentTickEnabled(on) end) then n = n + 1 end
+  end
+  return n
+end
 function skStart(b)
   pcall(function() local oc = compOf(b, "AnimationOverrideComponent"); if valid(oc) then oc:StopAnimationSequenceOverride(true) end end)
   skBullyAI(b, false)
+  pcall(function() b.CharacterMovement:StopMovementImmediately() end)
+  pcall(skBullyMove, b, false)
   pcall(function() WHO.pt = false; whoCall({ "pton=0" }) end)
   pcall(function() local hd = dcomp(S.six, "HealthAndDamageComponent"); if valid(hd) then hd.mImmuneToDamage = true end end)
 end
@@ -12504,8 +12518,12 @@ function skHold(b)
   if not valid(b) then return end
   pcall(function() if valid(b.Controller) then b.Controller:StopMovement() end end)
   pcall(function() b.CharacterMovement:StopMovementImmediately() end)
+  -- удар мог начаться уже после skStart
+  pcall(function() local oc = compOf(b, "AnimationOverrideComponent"); if valid(oc) then oc:StopAnimationSequenceOverride(true) end end)
   local h = SK.busy.hold
-  if h then pcall(function() b:K2_SetActorLocationAndRotation({ X = h.x, Y = h.y, Z = h.z }, { Pitch = 0, Yaw = h.yaw, Roll = 0 }, false, {}, true) end) end
+  local z = h and h.z
+  if h and h.floor then z = h.z + (h.floor - h.z) * math.max(0, math.min(1, (skNow() - SK.busy.t0) / SK_OFF.killAt)) end   -- был в воздухе — опускаем на пол
+  if h then pcall(function() b:K2_SetActorLocationAndRotation({ X = h.x, Y = h.y, Z = z }, { Pitch = 0, Yaw = h.yaw, Roll = 0 }, false, {}, true) end) end
 end
 -- v0.9.346: ЗАПИСЬ ПАРЫ (разбор) — native/../pair_rec.txt: где Шестая, хулиган и его тело каждый такт, пока они рядом. Работает и
 -- без кооператива — чтобы сравнить бросок игрока с тем, как это делает сама игра
@@ -12600,7 +12618,7 @@ function sixKillTick()
         else res = "нет ln2_kill" end
       else res = valid(b) and "нет данных смерти" or "хулигана нет" end
       local pos = "?"; pcall(function() local l = S.six:K2_GetActorLocation(); pos = string.format("сдвиг Шестой %.0f см", math.sqrt((l.X - SK.busy.x0)^2 + (l.Y - SK.busy.y0)^2)) end)
-      if res ~= "OK" and valid(b) then skBullyAI(b, true) end   -- не умер — пусть живёт как жил
+      if res ~= "OK" and valid(b) then skBullyAI(b, true); pcall(skBullyMove, b, true) end   -- не умер — пусть живёт как жил
       log("бросок Шестой: хулиган %s — смерть «от Шестой»: %s (%s)", SK.busy.bully, tostring(res), pos)
     end
     -- v0.9.359: ВЫЙТИ РАНЬШЕ. Сцена игры — один хулиган, а в драке их трое: 14.5 с у тела — это игрок 2 вне боя. Хулиган
@@ -12668,11 +12686,16 @@ function sixKillTick()
   local dieLen = 4.85   -- длина его парной смерти; точное — у самой анимации
   pcall(function() local v = LoadAsset("/Game/GameplayLogic/DeathHandlers/BullyDeath_SixRevange.BullyDeath_SixRevange").mAnimation:GetPlayLength(); if type(v) == "number" and v > 1 then dieLen = v end end)
   local hold = { x = bl.X, y = bl.Y, z = bl.Z, yaw = yaw + SK_OFF.dyaw }
+  -- в прыжке (не идёт по земле): пол — под Шестой, она на земле; его корень выше пола на половину своей капсулы
+  local bmode = 0; pcall(function() bmode = best.CharacterMovement.MovementMode end)
+  if bmode ~= 1 then pcall(function()
+    hold.floor = sl6.Z - S.six.CapsuleComponent:GetScaledCapsuleHalfHeight() + best.CapsuleComponent:GetScaledCapsuleHalfHeight()
+  end) end
   SK.busy = { t0 = skNow(), yaw = yaw, six = addrOf(S.six), hold = hold, bully = best:GetFName():ToString(), killT = skNow() + SK_OFF.killAt, landT = skNow() + SK_OFF.killAt + dieLen, endT = skNow() + math.min(len, SK_OFF.endAt), tx = sl6.X + tx, ty = sl6.Y + ty, x0 = sl6.X, y0 = sl6.Y }
   skStart(best)
   log("бросок Шестой: на %s (%.0f см) — хулиган на своём месте, развёрнут спиной; путь %.0f см веду покадрово (%s, тела не мешают %d/4), анимация %s", SK.busy.bully, bd, math.sqrt(tx * tx + ty * ty), sc and "движение анимации выключено" or "движение анимации НЕ выключилось", nb, ok and "идёт" or tostring(e))
   do local f = io.open(DIR .. "pair_rec.txt", "a"); if f then
-    f:write(string.format("%.3f СТАРТ Ш %.0f,%.0f -> %.0f,%.0f y%.0f хулиган %.0f,%.0f\n", os.clock(), sl6.X, sl6.Y, sl6.X + tx, sl6.Y + ty, yaw, bl.X, bl.Y)); f:close() end end
+    f:write(string.format("%.3f СТАРТ Ш %.0f,%.0f -> %.0f,%.0f y%.0f хулиган %.0f,%.0f,%.0f режим %s пол %s\n", os.clock(), sl6.X, sl6.Y, sl6.X + tx, sl6.Y + ty, yaw, bl.X, bl.Y, bl.Z, tostring(bmode), tostring(hold.floor))); f:close() end end
 end
 function castSceneTick()
   pcall(castWalkTick)

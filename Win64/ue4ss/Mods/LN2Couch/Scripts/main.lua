@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.371"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.372"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -4337,10 +4337,146 @@ function elevatorTick()
     end)
   end
 end
+-- v0.9.372: ЛИФТ ЖДЁТ ОБОИХ. Пользователь: «лифт уехал с одним Моно, без Шестой». PP_ElevatorSimple без PlaypalNeeded (школа, LVL_2_150: по
+-- сюжету Моно там один) едет сам, как только вошёл «игрок» (Box_PlayerEnter, условие bAutoActivate). Пока Шестая у игрока 2 — самоход
+-- снят (bAutoActivate = false), оба внутри — возвращаем и запускаем его же Event_StartUsingPiece. Кто внутри — по зонам входа/выхода
+-- лифта на самих героев (его флаги считают через «кто игрок», а это ближайший герой). Лифты с PlaypalNeeded — elevatorTick, как было
+LIFTP = LIFTP or {}
+-- выход, который сценарий закрывает за одним Моно (LVL_2_150: зона точки наверху → двери выключены и стенка BP_BlockingPlane):
+-- пока в кабине кто-то есть, выход открыт; оба вышли — закрываем, как велела игра
+LIFT_EXITS = { PP_ElevatorSimple3_0 = { lvl = "/Game/Levels/School/SubLevels/LVL_2_150_ClassroomElevator.LVL_2_150_ClassroomElevator:PersistentLevel.",
+  wall = "BP_BlockingPlane_ElevatorBlocker", doors = { "PP_SlideDoor_Base13_0", "PP_SlideDoor_Base14_1" } } }
+function liftPairTick()
+  if S.frames % 3 ~= 1 then return end
+  local on = false
+  pcall(function() on = SIX_PLAYER and SIXP and SIXP.on and valid(S.six) and valid(S.mono) and S.six:IsAlive() ~= false and S.mono:IsAlive() ~= false end)
+  for _, e in ipairs(FindAllOf("PP_ElevatorSimple_C") or {}) do pcall(function()
+    if not valid(e) then return end
+    local nm = e:GetFName():ToString(); if nm:find("^Default__") or e.PlaypalNeeded == true then return end
+    local st = LIFTP[nm]; if not st then st = {}; LIFTP[nm] = st end
+    if not on then
+      if st.held then e.bAutoActivate = true; st.held = nil end   -- смерть, ИИ, выключили — лифт как в игре
+      st.m, st.c, st.since = nil, nil, nil
+      return
+    end
+    local el = e:K2_GetActorLocation()
+    if el.X == 0 and el.Y == 0 then return end   -- часть уровня не в мире
+    for _, q in ipairs({ { "m", S.mono }, { "c", S.six } }) do
+      local l = q[2]:K2_GetActorLocation()
+      if math.abs(l.X - el.X) > 500 or math.abs(l.Y - el.Y) > 500 then st[q[1]] = false
+      elseif e.Box_PlayerEnter:IsOverlappingActor(q[2]) then st[q[1]] = true
+      elseif e.Box_PlayerExit:IsOverlappingActor(q[2]) then st[q[1]] = false end
+    end
+    local both, used = st.m == true and st.c == true, e:IsThisPieceBeingUsed() == true
+    if not st.held then
+      if e.bAutoActivate == true and not used and not both then
+        e.bAutoActivate = false; st.held = true; st.since = nil
+        log("лифт %s: ждёт обоих героев", nm)
+      end
+    else
+      if e.bAutoActivate == true then e.bAutoActivate = false end
+      if both and not used and e:IsThisPieceActiveBP() == true then
+        st.since = st.since or S.frames
+        if S.frames - st.since >= 9 then
+          e.bAutoActivate = true; st.held, st.since = nil, nil
+          e:Event_StartUsingPiece()
+          log("лифт %s: оба внутри — едет", nm)
+        end
+      else st.since = nil end
+    end
+    local ex = LIFT_EXITS[nm]
+    if ex and not used and (e:GetThisPieceProgressBP() or 0) > 0.99 then
+      local wall = StaticFindObject(ex.lvl .. ex.wall)
+      if valid(wall) then
+        local shut = wall.Collision:GetCollisionEnabled() ~= 0
+        if (st.m or st.c) and shut then
+          wall:SetCollisionEnabled(0); st.opened = true
+          for _, d in ipairs(ex.doors) do local a = StaticFindObject(ex.lvl .. d); if valid(a) then pcall(function() a:SetPieceEnabled(true) end); pcall(function() StaticFindObject("/Script/Helios.Default__PuzzlePieceLibrary"):SetPieceActive(S.pc1, a, true) end) end end
+          log("лифт %s: в кабине ещё герой — выход открыт", nm)
+        elseif st.opened and st.m == false and st.c == false then
+          st.opened = nil; wall:SetCollisionEnabled(3)
+          for _, d in ipairs(ex.doors) do local a = StaticFindObject(ex.lvl .. d); if valid(a) then pcall(function() a:SetPieceEnabled(false) end) end end
+          log("лифт %s: оба вышли — выход закрыт, как велела игра", nm)
+        end
+      end
+    end
+  end) end
+end
+-- v0.9.372: КЛЮЧ — У ТОГО, КТО ПОДНЯЛ. Пользователь: «Шестая подняла ключ, а Моно открыл замок». Вещи-«запасы» (HasStoredItem) в игре общие: мост
+-- lk22 — ключ числится у обоих; замок (PP_Lock_Base/PP_Padlock) пускает по PawnFilter = 2 (только Моно). Кто поднял — перехват
+-- AddStoredItem (чей InventoryComponent). Замку с этим ключом фильтр = герой с ключом. После загрузки/смерти, кто поднял, неизвестно —
+-- открыть могут оба. Шестой за игроком 2 нет — как в игре
+KEYOWN = KEYOWN or { who = {}, orig = {}, use = {} }
+function keyHookInit()
+  if KEYOWN.hooked or not SIX_PLAYER then return end
+  KEYOWN.hooked = true
+  local ok, e = pcall(function()
+    RegisterHook("/Script/Helios.InventoryComponent:AddStoredItem", function(ctx, a1)
+      pcall(function()
+        local comp = ctx:get(); if not valid(comp) then return end
+        local own = comp:GetOuter(); if not valid(own) then return end
+        local it = a1:get():ToString(); local a = addrOf(own)
+        local w = (HADDR and a == HADDR.six) and "c" or ((HADDR and a == HADDR.mono) and "m" or nil)
+        if w and it and it ~= "None" then KEYOWN.who[it] = w; KEYOWN.log = it .. " → " .. (w == "c" and "Шестая" or "Моно") end
+      end)
+    end)
+  end)
+  log("ключи: перехват AddStoredItem — %s", ok and "есть" or tostring(e))
+end
+function keyLockTick()
+  if S.frames % 6 ~= 2 then return end
+  pcall(keyHookInit)
+  if KEYOWN.log then log("ключи: %s", KEYOWN.log); KEYOWN.log = nil end
+  if KEYOWN.monoA ~= addrOf(S.mono) then KEYOWN.monoA = addrOf(S.mono); KEYOWN.who = {}; KEYOWN.use = {} end
+  local on = SIX_PLAYER and SIXP and SIXP.on and valid(S.six) and valid(S.mono)
+  for _, cl in ipairs({ "PP_Lock_Base_C", "PP_Padlock_C" }) do for _, a in ipairs(FindAllOf(cl) or {}) do pcall(function()
+    if not valid(a) then return end
+    local nm = a:GetFullName(); if nm:find("Default__", 1, true) then return end
+    local f = math.tointeger(a.PawnFilter); if not f then return end
+    if KEYOWN.orig[nm] == nil then KEYOWN.orig[nm] = f end
+    local base = KEYOWN.orig[nm]
+    local want = base
+    if on then
+      local w = KEYOWN.who[a.RequiredItemName:ToString()]
+      if w == "c" then want = 4 elseif w == "m" then want = 2 elseif (base & 2) ~= 0 then want = base | 4 end
+    end
+    if f ~= want then a.PawnFilter = want; log("ключи: замок %s — фильтр %d → %d", a:GetFName():ToString(), f, want) end
+    -- Шестая вставила ключ, а анимация (она у игры для Моно) метки «открыть» не дала — открываем событием самого замка
+    local ip = a.InteractingPawn
+    if valid(ip) and valid(S.six) and addrOf(ip) == addrOf(S.six) then KEYOWN.use[nm] = true
+    elseif KEYOWN.use[nm] and not valid(ip) then
+      KEYOWN.use[nm] = nil
+      if a:IsThisPieceActiveBP() == true and (a:GetThisPieceProgressBP() or 0) < 0.99 then
+        if cl == "PP_Padlock_C" then a:OpenPadlock() else a:CE_OpenPadlock() end
+        log("ключи: %s — Шестая вставила ключ, открываю событием замка", a:GetFName():ToString())
+      end
+    end
+  end) end end
+end
+-- v0.9.372: разбор «Шестая уронила шкаф, а учитель не пришла». LVL_2_140 (байт-код 1677–2252): после падения шкафа учительница создаётся, только если
+-- доска /Transient/Level/Classroom/PlayerHasNotBeenSpotted = true; ложь её ставит тревога в классе (LVL_2_130, 13181). Пишем факты
+-- в teacher_rec.txt (только с dev_fight.txt): когда тревога и где герои, когда появилась учительница
+TCHR = TCHR or { last = "" }
+function teacherRecTick()
+  if not SIX_FIGHT or S.frames % 6 ~= 4 then return end
+  if not (S.worldName and tostring(S.worldName):find("PLVL_School", 1, true)) then return end
+  local t = nil; for _, a in ipairs(FindAllOf("BP_TeacherClassroom_C") or {}) do if valid(a) and a:GetFName():ToString() == "BP_TeacherClassroom_2" then t = a end end
+  if not t then return end
+  local n, where = 0, ""
+  for _, a in ipairs(FindAllOf("BP_TeacherPawn_C") or {}) do pcall(function() if valid(a) then local l = a:K2_GetActorLocation(); if l.X ~= 0 or l.Y ~= 0 then n = n + 1; where = string.format("%.0f,%.0f", l.X, l.Y) end end end) end
+  local sig = tostring(t.hasReactedToPlayer) .. "|" .. tostring(t.DetectionEnabled) .. "|" .. n
+  if sig == TCHR.last then return end
+  TCHR.last = sig
+  local function pos(p) local r = "нет"; pcall(function() local l = p:K2_GetActorLocation(); r = string.format("%.0f,%.0f,%.0f р%s", l.X, l.Y, l.Z, tostring(p.CharacterMovement.MovementMode)) end); return r end
+  local f = io.open(DIR .. "teacher_rec.txt", "a")
+  if f then f:write(string.format("%s тревога %s внимание %s видит %s учительниц %d %s | Моно %s | Шестая %s\n", os.date("%H:%M:%S"), tostring(t.hasReactedToPlayer), tostring(t.DetectionEnabled), tostring(t.shouldLinetrace), n, where,
+    valid(S.mono) and pos(S.mono) or "нет", valid(S.six) and pos(S.six) or "нет")); f:close() end
+end
 function curtainTick()
   pcall(p2StuckInputTick)
   pcall(enemyVanishTick)
   pcall(elevatorTick)
+  pcall(liftPairTick); pcall(keyLockTick); pcall(teacherRecTick)   -- v0.9.372
   pcall(ventSixTick)
   SPT("ct: deathHooksInit"); pcall(deathHooksInit)
   SPT("ct: p2DeathTick"); pcall(p2DeathTick)

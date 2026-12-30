@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.354"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.355"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -20055,6 +20055,23 @@ function sixGestureComp(six)
   log("Шестая-игрок: зов — компонент жеста %s (%s)", made and "добавлен" or "уже был", #t > 0 and table.concat(t, ", ") or "связи на месте")
   return gi
 end
+-- v0.9.355: пока зовёт — новые нажатия не в счёт. Пользователь: «нажал 5 раз подряд, все 5 отработали сразу, она перебивала саму
+-- себя; пока уже зовёт, не надо звать». Зовёт = идёт жест или ещё звучит голос; длина голоса — из самого звука игры
+-- (AkAudioEvent, MaximumDuration)
+function sixCalling()
+  if SIXP.giOn then return true end
+  return SIXP.voiceEnd ~= nil and os.clock() < SIXP.voiceEnd
+end
+function callVoiceLen(name)
+  local d = nil
+  pcall(function() d = akEvent(name).MaximumDuration end)
+  if type(d) ~= "number" or d ~= d or d <= 0 or d > 10 then
+    if not SIXP.vlSaid then SIXP.vlSaid = true; log("Шестая-игрок: зов — длина голоса %s неизвестна (%s), новый зов — после жеста", name, tostring(d)) end
+    return 0
+  end
+  if not SIXP.vlSaid then SIXP.vlSaid = true; log("Шестая-игрок: зов — голос %s длится %.2f с", name, d) end
+  return d
+end
 function sixPlayerCall(second)
   if second then return end
   local gi = sixGestureComp(S.six)
@@ -20063,7 +20080,9 @@ function sixPlayerCall(second)
     SIXP.giOn = ok and S.frames or nil
     SIXP.giT = os.clock()
     SIXP.giDiag = S.frames
-    pcall(function() sixVoice(S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud") end)
+    local vn = S.sneaking and "Play_Voice_Friendly_Call_Quiet" or "Play_Voice_Friendly_Call_Loud"
+    pcall(function() sixVoice(vn) end)
+    SIXP.voiceEnd = os.clock() + callVoiceLen(vn)
     log("Шестая-игрок: зов — жест как у Моно (TryStartGesturing)%s", ok and "" or (" — ошибка " .. tostring(e)))
     if ok then return end
   end
@@ -32536,7 +32555,7 @@ local function Tick()
       -- v0.9.354: сразу по нажатию. Раньше ждали 8 тактов, «не начнёт ли игра жест сама», — у Шестой компонента жеста нет, игра
       -- не начинает его никогда (v7.44); на деле это 0,5–0,7 с, а каждое новое нажатие начинало отсчёт заново. Пользователь:
       -- «чтоб позвать, не достаточно нажать на Y, нужно потом ещё на любую» (журнал 30.12 14:48: зов через 8 тактов после последнего Y)
-      if SIX_PLAYER and SIXP.on and yb and not S.prevY2 then pcall(sixPlayerCall) end
+      if SIX_PLAYER and SIXP.on and yb and not S.prevY2 and not sixCalling() then pcall(sixPlayerCall) end
       S.prevY2 = yb
       -- v7.44: жест держится, пока держат Y (не меньше 0,7 с), как у Моно
       -- v0.9.354: 0,7 с — по часам, а не 20 тактов (такт дольше 33 мс, выходило до 1,7 с)

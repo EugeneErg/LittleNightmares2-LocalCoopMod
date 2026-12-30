@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.364"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.365"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -12424,7 +12424,9 @@ function bfMonoSafe()
     local mine = {}; for _, e in ipairs(BF.spawned) do if e.p then mine[e.p] = true end end
     for _, q in ipairs({ { "PerceptionAnalyzer", "mIgnoredPawnTypes", BF.safe.per, true }, { "TargetAnalyzer", "mTargetablePawns", BF.safe.tgt, false } }) do
       for _, a in ipairs(FindAllOf(q[1]) or {}) do pcall(function()
-        if not valid(a) or not mine[a.mPawnSelf:GetFName():ToString()] then return end
+        if not valid(a) then return end
+        local ow = a.mPawnSelf   -- v0.9.365: у заготовок и только что созданных пуст; имя у пустого = фатал UE4SS (адрес 0x18, pcall не ловит)
+        if not valid(ow) or not mine[ow:GetFName():ToString()] then return end
         local m, k = a[q[2]], addrOf(a)
         if type(m) ~= "number" or q[3][k] then return end
         q[3][k] = { m = m }
@@ -12450,7 +12452,7 @@ function bfRecTick()
   for _, e in ipairs(BF.spawned) do
     local n = S.frames - (e.at or 0)
     if e.p and (n == 2 or n == 10 or n == 30 or n == 60) then pcall(function()
-      local p = bfFind("BP_BullyPawn_C", nil, e.p); if not p then return end
+      local p = bfFind("BP_BullyPawn_C", nil, e.p); if not valid(p) or not valid(p.CharacterMovement) or not valid(p.Mesh) then return end
       local l, v, x, m = p:K2_GetActorLocation(), p.CharacterMovement.Velocity, S.six:K2_GetActorLocation(), S.mono:K2_GetActorLocation()
       bfRec(string.format("+%d %s %.0f,%.0f поворот %.0f скорость %.0f; к Шестой %.0f°, к Моно %.0f° (спрятан %s)%s", n, e.p, l.X, l.Y, p:K2_GetActorRotation().Yaw, math.sqrt(v.X^2 + v.Y^2),
         math.deg(math.atan(x.Y - l.Y, x.X - l.X)), math.deg(math.atan(m.Y - l.Y, m.X - l.X)), tostring(S.mono.bHidden), n == 2 and (" | " .. bfBones(p.Mesh)) or ""))

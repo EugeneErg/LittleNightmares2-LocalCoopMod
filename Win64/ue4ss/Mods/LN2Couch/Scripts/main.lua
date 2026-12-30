@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.366"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.367"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1596,6 +1596,15 @@ function levelsUnderPoint(c)
   return list
 end
 SIXREST = SIXREST or {}
+-- v0.9.367: свой спаунер убираем, когда пришёл новый Моно (его Шестой уже нет): по спаунерам мод судит, создаст ли её игра
+function sixOwnDrop()
+  local nm = SIXREST.own; if not nm then return end
+  SIXREST.own = nil
+  for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do pcall(function()
+    if not valid(a) or a:GetFName():ToString() ~= nm then return end
+    if valid(a.mPawnReference) then SIXREST.own = nm; return end   -- его Шестая жива — не трогаем
+    a:K2_DestroyActor() end) end
+end
 function sixRestoreTick()
   if not (SIX_PLAYER and S.coopWant and not S.coop and POS and POS.armed) then return end
   if S.frames % 10 ~= 5 then return end
@@ -1639,30 +1648,30 @@ function sixRestoreTick()
   end
   SIXREST.mono = addrOf(m)
   LVHOLD.six = nil   -- v0.9.267: пол есть — Шестую создаём, держание её частей дальше — streamKeepTick (её S.six)
-  local best, bd = nil, 1e12
-  for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do
-    pcall(function()
-      if not valid(a) then return end
-      local n = a:GetFName():ToString()
-      for _, pat in ipairs(SIX_REPLACE_SPAWNERS) do if n:find(pat, 1, true) then return end end
-      local nl = nil; pcall(function() nl = spawnListeners(a) end)
-      if nl and nl > 0 then return end
-      local l = a:K2_GetActorLocation()
-      local d = (l.X - c.x)^2 + (l.Y - c.y)^2 + (l.Z - c.z)^2
-      if d < bd then best, bd = a, d end
-    end)
-  end
-  if not best then log("Шестая из записи: свободного спаунера Шестой на уровне нет — не создаю"); return end
-  local full = best:GetFullName()
-  POSST.orig = POSST.orig or {}
-  pcall(function()
-    local l = best:K2_GetActorLocation(); local r = best:K2_GetActorRotation()
-    if not POSST.orig[full] then POSST.orig[full] = { loc = { X = l.X, Y = l.Y, Z = l.Z }, rot = { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll }, spawner = true } end
-    best.RootComponent:SetMobility(2)
-    best:K2_TeleportTo({ X = c.x, Y = c.y, Z = c.z }, { Pitch = 0, Yaw = c.yaw or r.Yaw, Roll = 0 })
+  -- v0.9.367: СВОЙ СПАУНЕР. Было: ближайший спаунер уровня переезжал на её место. Мост lk9/lk10 (30.12, точка LVL_2_130 после
+  -- похищения: по сюжету Моно там один): все спаунеры Шестой — в частях, которых в мире уже нет (место 0,0,0), SpawnAI у такого молча
+  -- никого не создаёт — «Моно убили, а Шестая не воскресилась». Свой создан в живом мире на её месте — Шестая появилась сразу.
+  -- Спаунеры игры больше не двигаем
+  sixOwnDrop()
+  local cls = nil
+  for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do if valid(a) then pcall(function() cls = a:GetClass() end); if valid(cls) then break end end end
+  if not valid(cls) then cls = StaticFindObject("/Game/GameplayLogic/Spawn/BP_PlaypalSixSpawner.BP_PlaypalSixSpawner_C") end
+  if not valid(cls) then log("Шестая из записи: класс спаунера Шестой не загружен — не создаю"); return end
+  local own, s7 = nil, nil
+  local ok, e = pcall(function()
+    local gs, h = UEHelpers.GetGameplayStatics(), math.rad(c.yaw or 0) / 2
+    local t = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = { X = c.x, Y = c.y, Z = c.z + 5 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local a = gs:BeginDeferredActorSpawnFromClass(S.pc1, cls, t, 1, S.pc1)
+    if not valid(a) then return end
+    pcall(function() a.mIgnoreIfCharacterExists = false end)
+    pcall(function() a.WakeUpImmediately = true end)
+    own = gs:FinishSpawningActor(a, t)
+    if not valid(own) then return end
+    SIXREST.own = own:GetFName():ToString()
+    pcall(function() s7 = own.mPawnReference end)
+    if not valid(s7) then own:SpawnAI(); pcall(function() s7 = own.mPawnReference end) end
   end)
-  local ok, e = pcall(function() return best:SpawnAI() end)
-  local _, s7 = findHeroes()
+  if not valid(s7) then local _, s8 = findHeroes(); s7 = s8 end
   -- v0.9.235: SpawnAI ставит героя в mStartingPoint спаунера, а не в его точку (журнал 21:52:14: Шестая в прихожей (-9491,-1526),
   -- место — у руки), а K2_TeleportTo потом молча отказал. Только что созданную — на её место (место появления, не перенос героя)
   local at = "?"
@@ -1677,8 +1686,8 @@ function sixRestoreTick()
     s7:K2_SetActorLocationAndRotation({ X = c.x, Y = c.y, Z = c.z + 5 }, { Pitch = 0, Yaw = c.yaw or 0, Roll = 0 }, false, {}, true)
     local l = s7:K2_GetActorLocation(); at = string.format("(%.0f, %.0f, %.0f), до места %.0f см", l.X, l.Y, l.Z, math.sqrt((l.X - c.x)^2 + (l.Y - c.y)^2))
   end) end
-  log("Шестая из записи: точка %s — у игры Шестой нет, а в записи она была: спаунер %s (был в %.0f м) на её место, SpawnAI %s — Шестая %s",
-    tostring(hash):sub(1, 8), best:GetFName():ToString(), math.sqrt(bd) / 100, ok and "ok" or tostring(e), valid(s7) and ("есть " .. at) or "нет")
+  log("Шестая из записи: точка %s — у игры Шестой нет, а в записи она была: свой спаунер %s, SpawnAI %s — Шестая %s",
+    tostring(hash):sub(1, 8), tostring(SIXREST.own), ok and "ok" or tostring(e), valid(s7) and ("есть " .. at) or "нет")
 end
 function sixSpawnTry()
   if EARLY_P2 then local ep = nil; pcall(function() ep = earlyPawn() end); if valid(ep) then log("точка Шестой: у игрока 2 герой от игры — ИИ-Шестую не создаю"); return end end
@@ -12586,6 +12595,8 @@ function storyResetTick()
   local first = STORYRST.monoA == nil
   STORYRST.monoA = ma
   if first then return end
+  pcall(sixOwnDrop)
+  SIXREST.mono, SIXREST.since = nil, nil   -- новый Моно может получить адрес прежнего
   NEED.played = {}; PFE.sixScene = {}; GATE.seqPosLogged = {}
   if CURT.noCoopWorld then CURT.noCoopWorld = nil; log("занавес: возврат к точке — «Шестую забрал сюжет» забыто, решаю заново") end
   pcall(bfReset, "возврат к точке")

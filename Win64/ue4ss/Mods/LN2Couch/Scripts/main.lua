@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.384"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.385"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -3227,6 +3227,7 @@ function forgetLevelRefs(why)
   if PH then PH.h = {} end
   if BPIGN then BPIGN.six, BPIGN.sixRef, BPIGN.set = nil, nil, {} end   -- v0.9.314: плоскости прежнего мира
   if BOTHZ then BOTHZ.st = {} end   -- v0.9.315: зоны «ждать обоих» прежнего мира
+  if BOTHBOX then BOTHBOX.st = {} end
   VENTSIX = {}
   SCN_LH = {}
   -- v0.9.92: ФАТАЛ ПРИ ВЫХОДЕ В МЕНЮ (22:30:40, дамп UE4CC-…4F905C2D: exe+0x14BD490, чтение 0x100, вызов из Lua через ProcessEvent):
@@ -4784,6 +4785,7 @@ function curtainTick()
   SPT("ct: spArrivalTick"); pcall(spArrivalTick)
   SPT("ct: playerPlaneTick"); pcall(playerPlaneTick)
   SPT("ct: bothZoneTick"); pcall(bothZoneTick)
+  do local okB, eB = pcall(bothBoxTick); if not okB and not BOTHBOX.err then BOTHBOX.err = true; log("зоны-коробки на двоих: ошибка %s", tostring(eB)) end end   -- v0.9.385
   SPT("ct: nearSixWatchTick"); pcall(nearSixWatchTick)
   if S.frames % 60 == 21 then SPT("ct: shotHooksInit"); pcall(shotHooksInit) end
   if S.frames % 60 == 33 then SPT("ct: traceInit"); pcall(traceInit) end
@@ -21558,7 +21560,75 @@ end
 -- отмечены — фильтр как в игре и вызов привязанного события сценария (BndEvt__<зона>_…PawnOverlapEvent) с Моно
 BOTHZ = BOTHZ or { rules = {
   { path = "/Game/Levels/PaleCity/SubLevels/LVL_4_130_CollapsingHallway.LVL_4_130_CollapsingHallway:PersistentLevel.Trigger_StartFall" },
+  -- v0.9.385: библиотека, конец прохода между шкафами — выскакивает вторая учительница, погоня головы кончается (StopChase)
+  { path = "/Game/Levels/School/SubLevels/LVL_2_190_TeacherLibrary.LVL_2_190_TeacherLibrary:PersistentLevel.PawnTriggerVolume3_6" },
 }, st = {} }
+-- v0.9.385: то же для зон-коробок (TriggerBox, событие OnActorBeginOverlap, фильтра нет). Пользователь (библиотека): «Моно пошёл
+-- вперёд, и училка погналась за ним, Шестая ещё даже не забралась на шкаф». Trigger_BookShelfTeacher (байт-код 15304 → 8273):
+-- StartChase и сразу ShelfFallDown — падает шкаф, по которому идти второму. Пока ждём — у коробки выключены события
+-- перекрытия; кто в ней побывал, видно по её границам; оба побывали — событие сценария с Моно. Отстал — того голова и догонит
+BOTHBOX = BOTHBOX or { rules = {
+  "/Game/Levels/School/SubLevels/LVL_2_190_TeacherLibrary.LVL_2_190_TeacherLibrary:PersistentLevel.Trigger_BookShelfTeacher",
+}, st = {} }
+function heroInBox(h, st)
+  if not valid(h) then return false end
+  local l = h:K2_GetActorLocation()
+  local rad, hh = 30, 60
+  pcall(function() rad = h.CapsuleComponent:GetScaledCapsuleRadius(); hh = h.CapsuleComponent:GetScaledCapsuleHalfHeight() end)
+  return math.abs(l.X - st.c.X) <= st.e.X + rad and math.abs(l.Y - st.c.Y) <= st.e.Y + rad and math.abs(l.Z - st.c.Z) <= st.e.Z + hh
+end
+-- возрождение (новый Моно или перезапуск точки) — кто прошёл зону, считается заново; исходный фильтр и «выключена» остаются
+function bothMarksReset()
+  if not valid(S.mono) then return end
+  local key = S.mono:GetFName():ToString() .. ":" .. tostring(PRESPN or 0)
+  if BOTHBOX.key == key then return end
+  BOTHBOX.key = key
+  for _, t in ipairs({ BOTHBOX.st, BOTHZ.st }) do for _, st in pairs(t) do st.m, st.s, st.done = false, false, nil end end
+end
+function bothBoxTick()
+  bothMarksReset()
+  local on = SIX_PLAYER and S.coop and SIXP and SIXP.on
+  for _, path in ipairs(BOTHBOX.rules) do
+    local z = nil; pcall(function() z = StaticFindObject(path) end)
+    if valid(z) then
+      local a = addrOf(z)
+      local st = BOTHBOX.st[a]
+      if not st then
+        local c, e = {}, {}
+        z:GetActorBounds(false, c, e, false)
+        st = { c = { X = c.X, Y = c.Y, Z = c.Z }, e = { X = e.X, Y = e.Y, Z = e.Z } }
+        BOTHBOX.st[a] = st
+      end
+      if not st.done then
+        if not on then
+          if st.off then z.CollisionComponent:SetGenerateOverlapEvents(true); st.off = nil end
+        else
+          if not st.off then z.CollisionComponent:SetGenerateOverlapEvents(false); st.off = true; log("зона %s ждёт обоих героев", z:GetFName():ToString()) end
+          local six = P2PAWN()
+          if not st.m and heroInBox(S.mono, st) then st.m = true; log("зона %s: Моно прошёл (ждёт Шестую: %s)", z:GetFName():ToString(), tostring(not st.s)) end
+          if not st.s and heroInBox(six, st) then st.s = true; log("зона %s: Шестая прошла (ждёт Моно: %s)", z:GetFName():ToString(), tostring(not st.m)) end
+          if st.m and st.s then
+            st.done = true; st.off = nil
+            z.CollisionComponent:SetGenerateOverlapEvents(true)
+            local lvp = z:GetFullName():match("^%S+%s+(.-:PersistentLevel)%.") or ""
+            local zn, called = z:GetFName():ToString(), {}
+            for _, l in ipairs(FindAllOf("LevelScriptActor") or {}) do
+              pcall(function()
+                if not (valid(l) and lvp ~= "" and l:GetFullName():find(lvp, 1, true)) then return end
+                l:GetClass():ForEachFunction(function(fn)
+                  local n = fn:GetFName():ToString()
+                  if n:sub(1, #("BndEvt__" .. zn .. "_")) == "BndEvt__" .. zn .. "_" and n:find("ActorBeginOverlap", 1, true) then called[#called + 1] = { l = l, n = n } end
+                end)
+              end)
+            end
+            for _, x in ipairs(called) do local ok, er = pcall(function() x.l[x.n](x.l, z, S.mono) end); log("зона %s: оба прошли — событие сценария %s%s", zn, x.n:sub(1, 60), ok and "" or (" ошибка " .. tostring(er))) end
+            if #called == 0 then log("зона %s: обработчик не найден", zn) end
+          end
+        end
+      end
+    end
+  end
+end
 function bothZoneRule(v)
   local fn = nil; pcall(function() fn = v:GetFullName() end)
   if not fn then return nil end

@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.383"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.384"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1234,6 +1234,20 @@ KEEPSIX = KEEPSIX or { on = false, untilT = 0 }
 -- «вошёл» → AddCameraZoom, номер в одну переменную; «вышел» → ClearCameraZoom(номер). Вошёл второй герой, пока первый внутри, —
 -- номер затёрт, первое приближение снять некому. Библиотека узнаёт место сценария (чей кадр и где в нём) и отдаёт номера,
 -- которые сценарий потерял; снимаем за то же время и по той же кривой, что у нового, — картинка не двигается
+-- v0.9.384: погибший забыт, когда игра пересоздала героев. По именам объектов (адрес у нового героя бывает прежним, v0.9.245)
+function heroNames()
+  local n = {}
+  for _, k in ipairs({ "mono", "six" }) do local x = "-"; pcall(function() if valid(S[k]) then x = S[k]:GetFName():ToString() end end); n[#n + 1] = x end
+  return n
+end
+function victimTick()
+  local v = WHO.victimOf
+  if not v then return end
+  local n = heroNames()
+  for i = 1, 2 do
+    if v[i] ~= "-" and n[i] ~= "-" and n[i] ~= v[i] then WHO.victimOf = nil; pcall(whoCall, { "victim=0" }); return end
+  end
+end
 function zoomLostTick()
   if not WHO.zoomOk then return end
   local r = directCall("z")
@@ -19300,6 +19314,7 @@ function deathHooksInit()
   pcall(function()
     RegisterHook("/Script/Helios.SpawningSystemsLibrary:RespawnPlayer", function()
       PRESPN = (PRESPN or 0) + 1   -- v8.44: счёт возрождений (для p2DeathTick)
+      if WHO and WHO.fn then pcall(whoCall, { "victim=0" }); WHO.victimOf = nil end   -- v0.9.384
       pcall(reloadPendingSet, "RespawnPlayer")   -- v0.9.261: каждый RespawnPlayer — заново
       pcall(respawnBegin, "RespawnPlayer")
     end)
@@ -19309,6 +19324,13 @@ function deathHooksInit()
       pcall(function()
         local p = pawn:get()
         S.killAt = S.frames
+        -- v0.9.384: «в библиотеке училка ловит Моно, а не последнего» (LVL_2_190). Голова с BP_DeathVolume10 коснулась Шестой и убила
+        -- её, а событие OnPlayerDeath не говорит кого; сценарий спросил «игрока» (байт-код 16296), получил Моно и прицепил к пасти его.
+        -- Библиотеке — кто погиб; сценарию, которому сказали «игрок погиб», она до возрождения отвечает погибшим (victimFor)
+        if WHO and WHO.fn and valid(p) then
+          local a = addrOf(p)
+          if (valid(S.mono) and a == addrOf(S.mono)) or (valid(S.six) and a == addrOf(S.six)) then pcall(whoCall, { string.format("victim=%x", a) }); WHO.victimOf = heroNames() end
+        end
         pcall(p2SpecSet, true, "смерть героя")   -- v0.9.242: игра пересоздаст героев
         pcall(sixWakeArm, "смерть героя")
         pcall(function() if S.coop then RSTP = { mono = valid(S.mono) and addrOf(S.mono) or nil, monoName = valid(S.mono) and S.mono:GetFName():ToString() or nil, sixName = valid(S.six) and S.six:GetFName():ToString() or "-", t = os.clock() } end end)
@@ -33190,6 +33212,7 @@ local function Tick()
   -- v7.21: база точек теперь из пака (docs/smartpoints, sp_categories.txt) — сбор в игре выключен (SPDB_ON)
   if SPDB_ON and S.frames % 10 == 5 then local okD, eD = pcall(spdbTick); if not okD then log("база умных точек: ошибка %s", tostring(eD)) end end
   SPT("такт: кто игрок")
+  pcall(victimTick)   -- v0.9.384
   do local okZ, eZ = pcall(zoomLostTick); if not okZ and not WHO.zoomErr then WHO.zoomErr = true; log("камера: потерянные приближения — ошибка %s", tostring(eZ)) end end
   do local okW, eW = pcall(whoTick); if not okW and not WHO.tickErr then WHO.tickErr = true; log("кто игрок (библиотека): ошибка %s", tostring(eW)) end end
   do local okC, eC = pcall(cpmTick); if not okC and not CPM.tickErr then CPM.tickErr = true; log("точки: ошибка меню %s", tostring(eC)) end end

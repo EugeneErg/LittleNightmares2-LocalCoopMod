@@ -729,6 +729,34 @@ static int classExcluded(void *actor)
 
 /* the "who is the player" decision for all hooked functions: fn 0 GetHeliosPlayerPawn, 2 GameplayStatics.GetPlayerPawn,
    3 GameplayStatics.GetPlayerCharacter. The answer changes only if the game answered Mono */
+/* v0.9.384: BP_DeathVolume kills the hero who touched it, then broadcasts OnPlayerDeath WITHOUT saying who; the level script asks
+   "the player" and acts on him (LVL_2_190: attaches him to the teacher's mouth). The script told "the player is dead" gets the
+   hero who died — from that event until the heroes are respawned (timelines and latent steps keep asking).
+   g_victim — the hero of the current DeathSystem.Kill (Lua pre-hook, before the broadcast); "victim=0" on RespawnPlayer */
+static void *g_victim = 0; static long long st_victim = 0;
+#define VM_MAX 8
+static struct { void *lsa, *who; } g_vm[VM_MAX]; static int g_nvm = 0;
+static void *victimFor(void *actor, const unsigned char *stack)
+{
+    if (!g_lsaCls || (!g_victim && !g_nvm) || !isA(actor, g_lsaCls)) return 0;
+    int k = -1;
+    for (int i = 0; i < g_nvm; i++) if (g_vm[i].lsa == actor) { k = i; break; }
+    if (g_victim && g_toStr) {
+        static const char *const ev[] = { "OnPlayerDeath", 0 };
+        const unsigned char *f = stack;
+        for (int d = 0; d < 5 && frameOk(f); d++) {
+            if (nameHas(nameOf(rdp(f, FRAME_NODE)), ev)) {
+                if (k < 0 && g_nvm < VM_MAX) { k = g_nvm++; g_vm[k].lsa = actor; }
+                if (k >= 0) g_vm[k].who = g_victim;
+                break;
+            }
+            f = (const unsigned char *)rdp(f, FRAME_PREV);
+        }
+    }
+    if (k < 0) return 0;
+    void *w = g_vm[k].who;
+    return (w == g_mono || w == g_clone) ? w : 0;
+}
 static void decide(int fn, unsigned char *stack, void *result)
 {
     st_calls++;
@@ -744,6 +772,10 @@ static void decide(int fn, unsigned char *stack, void *result)
     if (actor && g_ctlCls && g_ctlPawnOff > 0 && isA(actor, g_ctlCls) && !(g_pcCls && isA(actor, g_pcCls))) {
         void *pw = rdp(actor, g_ctlPawnOff);
         if (pw && readable(pw, 0x30)) { actor = pw; st_ctl++; }
+    }
+    if (actor) {
+        void *dead = victimFor(actor, stack);
+        if (dead) { *(void **)result = dead; st_victim++; spy(fn, R_PIN, dead, caller, actor, -1, -1); return; }
     }
     /* v0.9.306: предмет спрашивает «кто игрок», пока герой берётся за него (игра решает роль в Puzzle_RoleCheck и тут же
        сообщает предмету начало действия) — игрок тот, кто взялся. Иначе блок предохранителей отдавал анимацию вставки
@@ -1016,6 +1048,7 @@ static void whoAnswer(Buf *f, const char *msg)
     bufPrintf(f, "pawntype: hook=%d on=%d boy=%d traps=%d asked=%lld asBoy=%lld\n", g_slotPT != 0, g_ptOn, g_ptBoy, g_nPtSub, st_pt, st_ptKill);
     bufPrintf(f, "pawnmask: hook=%d asked=%lld asBoy=%lld\n", g_slotMT != 0, st_mt, st_mtKill);
     bufPrintf(f, "keepsix: hook=%d on=%d destroy=%lld skipped=%lld\n", g_slotDA != 0, g_keepSix, st_da, st_daSkip);
+    bufPrintf(f, "victim: set=%d scripts=%d answered=%lld\n", g_victim != 0, g_nvm, st_victim);
     bufPrintf(f, "zoom: hook=%d delay=%d added=%lld lost=%lld\n", g_slotAZ != 0, g_slotAD != 0, st_az, st_azLost);
     bufPrintf(f, "aictl: cls=%p pc=%p pawnoff=%d mapped=%lld\n", g_ctlCls, g_pcCls, g_ctlPawnOff, st_ctl);
 }
@@ -1089,6 +1122,7 @@ static void whoLine(char *line, char *msg, size_t msgn)
                     g_et[g_net].grab = (g && readable((char *)g + 0xC, 4)) ? g : 0; g_et[g_net].grabIdx = g_et[g_net].grab ? *(int *)((char *)g + 0xC) : -1;
                     g_net++; } }
         }
+        else if (!strcmp(k, "victim")) { g_victim = hexp(v); if (!g_victim) g_nvm = 0; }
         else if (!strcmp(k, "pin")) {   /* pin=<address hex>,<flags> */
             char *c = strchr(v, ','); int f = c ? atoi(c + 1) : 1; if (c) *c = 0;
             void *a = hexp(v);

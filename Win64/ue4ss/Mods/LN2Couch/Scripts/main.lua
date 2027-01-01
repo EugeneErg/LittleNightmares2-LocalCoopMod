@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.381"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.382"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1628,21 +1628,40 @@ function sixOwnDrop()
     if valid(a.mPawnReference) then SIXREST.own = nm; return end   -- его Шестая жива — не трогаем
     a:K2_DestroyActor() end) end
 end
+-- v0.9.382: создаст ли игра Шестую сама — по факту: у текущей точки игры есть живой спаунер Шестой (mLinkedSpawners). Ссылка может
+-- быть пустой (мост lk59: BP_HeliosPlayerStart_4, LVL_2_170 — место в списке одно, спаунера нет: по сюжету Моно там один)
+function startHasSix()
+  for _, st in ipairs(FindAllOf("BP_HeliosPlayerStart_C") or {}) do
+    local cur = false; pcall(function() cur = valid(st) and st:IsCurrentCheckpoint() == true end)
+    if cur then
+      local has = false
+      pcall(function()
+        local arr = st.mLinkedSpawners
+        for i = 1, arr:GetArrayNum() do pcall(function() local sp = arr[i]; if valid(sp) and cname(sp):find("PlaypalSixSpawner") then has = true end end) end
+      end)
+      return has
+    end
+  end
+  return nil   -- текущей точки не видно — не знаем
+end
 function sixRestoreTick()
   if not (SIX_PLAYER and S.coopWant and not S.coop and POS and POS.armed) then return end
   if S.frames % 10 ~= 5 then return end
   local m, s6 = findHeroes()
   if not valid(m) or valid(s6) then SIXREST.since = nil; return end
   if SIXREST.mono == addrOf(m) then return end
-  local grounded = false; pcall(function() grounded = m.CharacterMovement.MovementMode == 1 end)
-  if not grounded then SIXREST.since = nil; return end
+  -- v0.9.382: «После смерти Шестая не вернулась» (LVL_2_170): Моно прожил 17 с один. Отсчёт начинался заново каждый раз, когда
+  -- Моно отрывался от пола (прыжок, лазание), а «ждать нечего» не срабатывало никогда: сверялось с POS.loadAt, а он всегда nil
+  -- (перехват загрузки карты UE4SS здесь не работает). Теперь: отсчёт — от появления этого Моно, прыжки не мешают (пол
+  -- у места Шестой проверяется ниже); старый Моно до пересоздания героев — не в счёт (rstpBlocks)
+  if rstpBlocks(m) then SIXREST.since = nil; return end
   SIXREST.since = SIXREST.since or S.frames
   -- ~6 с даём игре создать её самой; у точки игры спаунера Шестой нет (preSpawnPlace видел) — ждать нечего (v0.9.235:
   -- без Шестой Моно не встаёт в поддержку — у игры стойка только при напарнице)
-  local waitF = (SIXREST.noSpawner and SIXREST.noSpawner == POS.loadAt) and 0 or 60
+  local waitF = startHasSix() == false and 0 or 60
   if S.frames - SIXREST.since < waitF then return end
   local p, hash = nil, nil; pcall(function() p, hash = posLookup() end)
-  if not (p and p.c) then SIXREST.mono = addrOf(m); return end
+  if not (p and p.c) then if S.frames - SIXREST.since >= 60 then SIXREST.mono = addrOf(m) end; return end   -- v0.9.382: сразу после появления запись может быть ещё не найдена
   local c = p.c
   local fz = nil; pcall(function() fz = floorZAt(c.x, c.y, c.z, { m }) end)
   if not fz then
@@ -3562,7 +3581,6 @@ function preSpawnPlace(start)
         end
       end
     end)
-    if sn == "-" then SIXREST = SIXREST or {}; SIXREST.noSpawner = POS.loadAt end   -- v0.9.235: у точки нет спаунера Шестой
     lv = preSpawnLevels({ X = p.c.x, Y = p.c.y, Z = p.c.z })
     POSST.movedHash = hash; POSST.movedAt = S.frames
   end

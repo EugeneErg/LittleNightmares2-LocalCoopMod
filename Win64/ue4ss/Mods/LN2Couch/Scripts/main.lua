@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.382"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.383"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1644,6 +1644,43 @@ function startHasSix()
   end
   return nil   -- текущей точки не видно — не знаем
 end
+-- v0.9.383: ФАТАЛ 20:48:37 (v0.9.382, загрузка сохранения): SpawnAI (exe+0x1301FA0) → событие блюпринта спаунера → вызов по адресу 0:
+-- класс BP_PlaypalSixSpawner_C уже создан загрузчиком, но не дочитан — у его функций UFunction.Func (+0xD8) ещё пуст. Факт
+-- «класс готов»: нет флагов NeedLoad/NeedPostLoad (UObject +8) у класса и у всех функций блюпринта, и Func у них стоит
+function bpClassReady(cls)
+  if not valid(cls) then return false end
+  local list, c = {}, cls
+  for _ = 1, 12 do
+    if not valid(c) or c:GetFullName():find("/Script/", 1, true) then break end
+    list[#list + 1] = { a = c:GetAddress() }
+    c:ForEachFunction(function(fn) list[#list + 1] = { a = fn:GetAddress(), fn = true } end)
+    c = c:GetSuperStruct()
+  end
+  local q = {}
+  for _, x in ipairs(list) do q[#q + 1] = { x.a + 8, 4 }; q[#q + 1] = { x.a + (x.fn and 0xD8 or 0), 8 } end
+  local o = peekRun(q)
+  if not o then return false end
+  for i = 1, #list do
+    local fl, p = o[i * 2 - 1], o[i * 2]
+    if not fl or fl == "ERR" or not p or p == "ERR" then return false end
+    if PK_u32(fl, 0) & 0x3400 ~= 0 or PK_u64(p, 0) == 0 then return false end   -- NeedLoad 0x400, NeedPostLoad 0x1000, NeedPostLoadSubobjects 0x2000
+  end
+  return true
+end
+-- части уровня, которые игра заказала, но ещё не дочитала
+function levelsPending()
+  local w = nil; pcall(function() w = UEHelpers.GetWorld() end)
+  if not valid(w) then return true end
+  local pend = false
+  pcall(function()
+    local arr = w.StreamingLevels
+    for i = 1, arr:GetArrayNum() do
+      pcall(function() local lv = arr[i]; if valid(lv) and lv.bShouldBeLoaded == true and lv:IsLevelLoaded() == false then pend = true end end)
+      if pend then break end
+    end
+  end)
+  return pend
+end
 function sixRestoreTick()
   if not (SIX_PLAYER and S.coopWant and not S.coop and POS and POS.armed) then return end
   if S.frames % 10 ~= 5 then return end
@@ -1660,6 +1697,8 @@ function sixRestoreTick()
   -- без Шестой Моно не встаёт в поддержку — у игры стойка только при напарнице)
   local waitF = startHasSix() == false and 0 or 60
   if S.frames - SIXREST.since < waitF then return end
+  -- v0.9.383: идёт загрузка — не создаём (после смерти мир уже загружен, и это не задерживает); дольше 60 тактов — как раньше
+  if S.frames - SIXREST.since < 60 and levelsPending() then return end
   local p, hash = nil, nil; pcall(function() p, hash = posLookup() end)
   if not (p and p.c) then if S.frames - SIXREST.since >= 60 then SIXREST.mono = addrOf(m) end; return end   -- v0.9.382: сразу после появления запись может быть ещё не найдена
   local c = p.c
@@ -1688,6 +1727,18 @@ function sixRestoreTick()
     end
     return
   end
+  local cls = nil
+  for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do if valid(a) then pcall(function() cls = a:GetClass() end); if valid(cls) then break end end end
+  if not valid(cls) then cls = StaticFindObject("/Game/GameplayLogic/Spawn/BP_PlaypalSixSpawner.BP_PlaypalSixSpawner_C") end
+  if not valid(cls) and S.frames - SIXREST.since < 60 then return end
+  -- v0.9.383: класс спаунера (с ним и классы, на которые он ссылается) дочитан? Нет — ждём (без отказа): см. bpClassReady
+  if valid(cls) then
+    local ok1, r1 = pcall(bpClassReady, cls)
+    if not (ok1 and r1) then
+      if SIXREST.rdySaid ~= SIXREST.since then SIXREST.rdySaid = SIXREST.since; log("Шестая из записи: класс её спаунера ещё загружается (%s) — жду", tostring(r1)) end
+      return
+    end
+  end
   SIXREST.mono = addrOf(m)
   LVHOLD.six = nil   -- v0.9.267: пол есть — Шестую создаём, держание её частей дальше — streamKeepTick (её S.six)
   -- v0.9.367: СВОЙ СПАУНЕР. Было: ближайший спаунер уровня переезжал на её место. Мост lk9/lk10 (30.12, точка LVL_2_130 после
@@ -1695,9 +1746,6 @@ function sixRestoreTick()
   -- никого не создаёт — «Моно убили, а Шестая не воскресилась». Свой создан в живом мире на её месте — Шестая появилась сразу.
   -- Спаунеры игры больше не двигаем
   sixOwnDrop()
-  local cls = nil
-  for _, a in ipairs(FindAllOf("BP_PlaypalSixSpawner_C") or {}) do if valid(a) then pcall(function() cls = a:GetClass() end); if valid(cls) then break end end end
-  if not valid(cls) then cls = StaticFindObject("/Game/GameplayLogic/Spawn/BP_PlaypalSixSpawner.BP_PlaypalSixSpawner_C") end
   if not valid(cls) then log("Шестая из записи: класс спаунера Шестой не загружен — не создаю"); return end
   local own, s7 = nil, nil
   local ok, e = pcall(function()

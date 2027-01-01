@@ -3,7 +3,7 @@
 -- F9 (на клавиатуре) — включить/выключить второго игрока.
 -- Игрок 2 управляет Шестой со второго геймпада (номер контроллера 1).
 local UEHelpers = require("UEHelpers")
-local VERSION = "v0.9.380"   -- до выпуска 1.0 версии 0.x
+local VERSION = "v0.9.381"   -- до выпуска 1.0 версии 0.x
 -- v6.61: ФАТАЛ 21:19:40 (exe+0x2BA59E0, чтение 0xB8; вызов из машины состояний зон подгрузки exe+0x1291752 → у
 -- ULevelStreaming нет загруженного уровня): за 0 с до этого мод «отпустил» части уровня, которые держал для Шестой,
 -- — выгрузил (SetShouldBeLoaded(false)) то, что машина зон игры уже считала своим. Теперь мод части уровня никогда не
@@ -1171,6 +1171,9 @@ function whoInstall()
   req[#req + 1] = "installmt=" .. tostring(addr("/Script/Helios.ControlledPawn:MatchesPawnTypeMask"))
   -- v0.9.216: Actor.K2_DestroyActor — пропуск удаления Шестой игрока 2 на время KEEP_SIX_TRANSITIONS (keepsix)
   req[#req + 1] = "installda=" .. tostring(addr("/Script/Engine.Actor:K2_DestroyActor"))
+  -- v0.9.381: приближения камеры, добавленные сценарием (zoomLostTick)
+  req[#req + 1] = "installaz=" .. tostring(addr("/Script/CameraSystemRuntime.CameraManager:AddCameraZoom") or 0)
+  req[#req + 1] = "installad=" .. tostring(addr("/Script/CameraSystemRuntime.CameraManager:AddCameraZoomAfterDelay") or 0)
   req[#req + 1] = "ptclear=1"
   for _, c in ipairs(PT_KILL_TRAPS) do req[#req + 1] = "ptkill=" .. c end
   local uoa = nil
@@ -1197,6 +1200,8 @@ function whoInstall()
   if uoa then local o2 = whoCall({ "uobjarr=" .. uoa }) or ""; WHO.uoaOk = o2:find("проверен") ~= nil; log("кто игрок (библиотека): %s", (o2:match("^[^\n]*") or "?")) end
   WHO.ptOk = out:find("pawntype: hook=1") ~= nil
   log("хулиганы: перехват маски типа пешки %s", out:find("pawnmask: hook=1") and "стоит" or "НЕ стоит")
+  WHO.zoomOk = out:find("zoom: hook=1") ~= nil
+  log("камера: перехват приближений сценария %s", WHO.zoomOk and "стоит" or "НЕ стоит")
   log("люк учительницы: перехват удаления Шестой %s", out:find("keepsix: hook=1") and "стоит" or "НЕ стоит")
   -- v0.9.306: «кто игрок» для части пазла — тот, кто начал с ней действие (ln2_pzact: Puzzle_RoleCheck/Puzzle_StartAction)
   pcall(function()
@@ -1224,6 +1229,24 @@ KEEP_SIX_SECONDS = 8
 -- v0.9.233: { уровень, зона } — вход в зону, после которого сценарий удаляет напарницу; у игрока 2 её не удалять
 KEEP_SIX_ZONES = { { "LVL_3_260_Prosthetics_HandIntro", "PawnTriggerVolume10_2" } }
 KEEPSIX = KEEPSIX or { on = false, untilT = 0 }
+-- v0.9.381: ПОТЕРЯННЫЕ ПРИБЛИЖЕНИЯ КАМЕРЫ. Пользователь: «Шестая и Моно вместе, камера слишком крупно». Мост lk51–lk56: камера в 690 см
+-- от Моно вместо 1200; в канале сценария 9 приближений по 0,2 (предел игры 0,5), в зоне никого. LVL_2_130, PawnTriggerVolume12_2:
+-- «вошёл» → AddCameraZoom, номер в одну переменную; «вышел» → ClearCameraZoom(номер). Вошёл второй герой, пока первый внутри, —
+-- номер затёрт, первое приближение снять некому. Библиотека узнаёт место сценария (чей кадр и где в нём) и отдаёт номера,
+-- которые сценарий потерял; снимаем за то же время и по той же кривой, что у нового, — картинка не двигается
+function zoomLostTick()
+  if not WHO.zoomOk then return end
+  local r = directCall("z")
+  if not r or r == "" then return end
+  for a, id, dur, ease in r:gmatch("(%x+) (%-?%d+) (%S+) (%d+)") do
+    local m = nil
+    for _, c in ipairs(FindAllOf("CameraManager") or {}) do if valid(c) and c:GetAddress() == tonumber(a, 16) then m = c end end
+    if m then
+      local ok, e = pcall(function() m:ClearCameraZoom(math.tointeger(tonumber(id)), tonumber(dur), math.tointeger(tonumber(ease))) end)
+      log("камера: приближение %s сценарий добавил ещё раз, не сняв прежнее (вошёл второй герой), — прежнее снимаю за %s с%s", id, dur, ok and "" or (" — ошибка " .. tostring(e)))
+    end
+  end
+end
 function whoTick()
   if KEEPSIX.on and (os.clock() > KEEPSIX.untilT or not ((SIXP and SIXP.on) or KEEPSIX.spawn)) then
     KEEPSIX.on = false; KEEPSIX.spawn = nil; pcall(whoCall, { "keepsix=0" })
@@ -33101,6 +33124,7 @@ local function Tick()
   -- v7.21: база точек теперь из пака (docs/smartpoints, sp_categories.txt) — сбор в игре выключен (SPDB_ON)
   if SPDB_ON and S.frames % 10 == 5 then local okD, eD = pcall(spdbTick); if not okD then log("база умных точек: ошибка %s", tostring(eD)) end end
   SPT("такт: кто игрок")
+  do local okZ, eZ = pcall(zoomLostTick); if not okZ and not WHO.zoomErr then WHO.zoomErr = true; log("камера: потерянные приближения — ошибка %s", tostring(eZ)) end end
   do local okW, eW = pcall(whoTick); if not okW and not WHO.tickErr then WHO.tickErr = true; log("кто игрок (библиотека): ошибка %s", tostring(eW)) end end
   do local okC, eC = pcall(cpmTick); if not okC and not CPM.tickErr then CPM.tickErr = true; log("точки: ошибка меню %s", tostring(eC)) end end
   SPT("такт: меню кооператива")

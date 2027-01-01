@@ -909,6 +909,57 @@ static void thunkDA(void *ctx, unsigned char *stack, void *result)
     g_prevDA(ctx, stack, result);
 }
 
+/* v0.9.381: ACameraManager.AddCameraZoom / AddCameraZoomAfterDelay — a script zone adds a zoom when a hero comes in, keeps the
+   returned number in ONE variable and clears it by that number when the hero leaves (LVL_2_130 PawnTriggerVolume12_2). Written
+   for one player: the second hero comes in while the first is inside — the same place in the script adds again, the number is
+   overwritten, and the first zoom can never be cleared (01.01.2027: 9 zooms of 0.2 in the channel, nobody in the zone, camera at
+   the 0.5 limit). The caller's frame says exactly which place asks: FFrame::Object + Code. The same place asks again while its
+   previous zoom still stands — that number is lost: it is queued, Lua clears it with the same time and easing as the new one
+   (sum of the two stays constant, the picture does not move).
+   Manager: 3 zoom channels (+0x2970, stride 0xB0: next id; +8 entries TArray). Entry 0x24: weak instigator 8, target @8,
+   current @C, from @10, start time @14, duration @18, easing @1C, id @20 */
+static NativeFn g_prevAZ = 0, g_prevAD = 0; static void **g_slotAZ = 0, **g_slotAD = 0;
+#define ZS_MAX 64
+static struct { void *mgr, *obj, *code; int id; } g_zs[ZS_MAX]; static int g_nzs = 0, g_zsPos = 0;
+#define ZL_MAX 32
+static struct { void *mgr; int id, ease; float dur; } g_zl[ZL_MAX]; static int g_nzl = 0;
+static long long st_az = 0, st_azLost = 0;
+static unsigned char *zoomEntry(void *mgr, int id)
+{
+    for (int c = 0; c < 3; c++) {
+        unsigned char *ch = (unsigned char *)mgr + 0x2970 + c * 0xB0;
+        if (!readable(ch, 0x18)) return 0;
+        unsigned char *a = *(unsigned char **)(ch + 8); int n = *(int *)(ch + 0x10);
+        if (!a || n <= 0 || n > 256 || !readable(a, (size_t)n * 0x24)) continue;
+        for (int i = 0; i < n; i++) if (*(int *)(a + i * 0x24 + 0x20) == id) return a + i * 0x24;
+    }
+    return 0;
+}
+static void zoomAdded(void *mgr, void *obj, void *code, void *result)
+{
+    if (!mgr || !obj || !code || !result) return;
+    int id = *(int *)result, k = -1;
+    st_az++;
+    for (int i = 0; i < g_nzs; i++) if (g_zs[i].mgr == mgr && g_zs[i].obj == obj && g_zs[i].code == code) { k = i; break; }
+    if (k >= 0 && g_zs[k].id != id && g_on) {
+        unsigned char *o = zoomEntry(mgr, g_zs[k].id), *w = zoomEntry(mgr, id);
+        if (o && w && *(float *)(o + 8) != 0.0f && g_nzl < ZL_MAX) {
+            g_zl[g_nzl].mgr = mgr; g_zl[g_nzl].id = g_zs[k].id; g_zl[g_nzl].dur = *(float *)(w + 0x18); g_zl[g_nzl].ease = *(int *)(w + 0x1C) & 0xFF;
+            g_nzl++; st_azLost++;
+        }
+    }
+    if (k < 0) { k = g_zsPos; g_zsPos = (g_zsPos + 1) % ZS_MAX; if (g_nzs < ZS_MAX) g_nzs++; }
+    g_zs[k].mgr = mgr; g_zs[k].obj = obj; g_zs[k].code = code; g_zs[k].id = id;
+}
+static void thunkAZ(void *ctx, unsigned char *stack, void *result) { void *o = rdp(stack, FRAME_OBJECT), *c = rdp(stack, 0x20); g_prevAZ(ctx, stack, result); zoomAdded(ctx, o, c, result); }
+static void thunkAD(void *ctx, unsigned char *stack, void *result) { void *o = rdp(stack, FRAME_OBJECT), *c = rdp(stack, 0x20); g_prevAD(ctx, stack, result); zoomAdded(ctx, o, c, result); }
+/* "z" of ln2_direct: lost zooms since the last call, "<manager hex> <id> <seconds> <easing>" per line */
+static void zoomDrain(Buf *f)
+{
+    for (int i = 0; i < g_nzl; i++) bufPrintf(f, "%llx %d %.4f %d\n", (unsigned long long)(uintptr_t)g_zl[i].mgr, g_zl[i].id, g_zl[i].dur, g_zl[i].ease);
+    g_nzl = 0;
+}
+
 static void *hexp(const char *s) { return (void *)(uintptr_t)_strtoui64(s, 0, 16); }
 
 /* ---- is the object alive: by the engine's own list of objects (GUObjectArray), not by memory —
@@ -965,6 +1016,7 @@ static void whoAnswer(Buf *f, const char *msg)
     bufPrintf(f, "pawntype: hook=%d on=%d boy=%d traps=%d asked=%lld asBoy=%lld\n", g_slotPT != 0, g_ptOn, g_ptBoy, g_nPtSub, st_pt, st_ptKill);
     bufPrintf(f, "pawnmask: hook=%d asked=%lld asBoy=%lld\n", g_slotMT != 0, st_mt, st_mtKill);
     bufPrintf(f, "keepsix: hook=%d on=%d destroy=%lld skipped=%lld\n", g_slotDA != 0, g_keepSix, st_da, st_daSkip);
+    bufPrintf(f, "zoom: hook=%d delay=%d added=%lld lost=%lld\n", g_slotAZ != 0, g_slotAD != 0, st_az, st_azLost);
     bufPrintf(f, "aictl: cls=%p pc=%p pawnoff=%d mapped=%lld\n", g_ctlCls, g_pcCls, g_ctlPawnOff, st_ctl);
 }
 static void writeWhoOut(const char *msg)
@@ -1012,6 +1064,8 @@ static void whoLine(char *line, char *msg, size_t msgn)
         else if (!strcmp(k, "installpt")) { char m2[64]; hookFunc(v, &g_slotPT, &g_prevPT, (void *)thunkPT, m2, sizeof m2); }
         else if (!strcmp(k, "installmt")) { char m2[64]; hookFunc(v, &g_slotMT, &g_prevMT, (void *)thunkMT, m2, sizeof m2); }
         else if (!strcmp(k, "installda")) { char m2[64]; hookFunc(v, &g_slotDA, &g_prevDA, (void *)thunkDA, m2, sizeof m2); }
+        else if (!strcmp(k, "installaz")) { char m2[64]; hookFunc(v, &g_slotAZ, &g_prevAZ, (void *)thunkAZ, m2, sizeof m2); }
+        else if (!strcmp(k, "installad")) { char m2[64]; hookFunc(v, &g_slotAD, &g_prevAD, (void *)thunkAD, m2, sizeof m2); }
         else if (!strcmp(k, "keepsix")) g_keepSix = atoi(v);
         else if (!strcmp(k, "pton")) g_ptOn = atoi(v);
         else if (!strcmp(k, "ptboy")) g_ptBoy = atoi(v);
@@ -1436,6 +1490,7 @@ __declspec(dllexport) int ln2_peek(void *L)
  *   ln2_direct("c<function>\n<x_req.txt>\n<request text>") -> runs any ln2_* function; for each answer file
  *                                             "<x_out.txt> <length>\n<text>"
  *   ln2_direct("m")                        -> state of the pads from pad_reader.ps1 (shared memory), "" if none
+ *   ln2_direct("z")                        -> camera zooms whose number the script has lost (zoomDrain)
  *   ln2_direct("t")                        -> "ok2" (self test)
  */
 typedef struct { const char *p; size_t n; } SView;
@@ -1536,6 +1591,7 @@ __declspec(dllexport) int ln2_direct(void *L)
     if (q.p[0] == 'p') peekText(q.p + 1, &out);
     else if (q.p[0] == 'w') whoText(q.p + 1, &out);
     else if (q.p[0] == 't') bufPrintf(&out, "ok2");
+    else if (q.p[0] == 'z') zoomDrain(&out);
     else if (q.p[0] == 'm') padsText(&out);
     else if (q.p[0] == 'c') { if (!callText(L, q.p + 1, &out)) { free(out.p); return 0; } }
     else { free(out.p); return 0; }
